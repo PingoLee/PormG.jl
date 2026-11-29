@@ -243,12 +243,16 @@ end
 @noinline _add_cte_columns_other!(cols::Set{String}, @nospecialize(v)) = _add_cte_columns!(cols, v)
 # One candidate model's part of `_from_column_names`: its columns when its table is in the FROM clause, and the models
 # its fields and relations reach, queued as further candidates.
+#
+# Each field is handed to `_add_from_field!` at its concrete type through `Models._with_any_field`. Iterating
+# `m.fields` (an `OrderedDict{String, AnyField}`) gives the field as the `AnyField` union on OrderedCollections 2, and
+# as `Any` on every OrderedCollections 1 release (its `iterate` is inferred to return a `Pair{String}`), so
+# `field_db_column` and `hasproperty` on it were run-time calls there, which a trimmed image has no code for. The
+# floor-resolve run found it; PormG keeps OrderedCollections 1 in `[compat]` for the apps capped at it.
 function _add_from_model!(cols::Set{String}, candidates::Vector{PormGModel}, m, tables::Set{String})
   in_from = _model_table_at(m) in tables
   for (k, fld) in m.fields
-    in_from && push!(cols, Models.field_db_column(fld, k))
-    to = hasproperty(fld, :to) ? getproperty(fld, :to) : nothing
-    to isa PormGModel && push!(candidates, to)
+    Models._with_any_field(_add_from_field!, fld, cols, candidates, k, in_from)
   end
   for rel in values(m.related_objects)
     for name in propertynames(rel)
@@ -260,6 +264,14 @@ function _add_from_model!(cols::Set{String}, candidates::Vector{PormGModel}, m, 
 end
 @noinline _add_from_model_other!(cols::Set{String}, candidates::Vector{PormGModel}, @nospecialize(m), tables::Set{String}) =
   _add_from_model!(cols, candidates, m, tables)
+# One field of `_add_from_model!`, at its concrete type: its column when the model's table is in the FROM clause, and
+# the model it points to, if any, queued as a candidate.
+function _add_from_field!(fld::PormGField, cols::Set{String}, candidates::Vector{PormGModel}, k::String, in_from::Bool)
+  in_from && push!(cols, Models.field_db_column(fld, k))
+  to = hasproperty(fld, :to) ? getproperty(fld, :to) : nothing
+  to isa PormGModel && push!(candidates, to)
+  return nothing
+end
 
 # The CTE names an `order_by` term reads, for `_from_column_names`: a `CTEReference` anywhere in it. A
 # path into a CTE is one by then, inside a window or a `When` condition too (`_resolve_cte_string_paths`).

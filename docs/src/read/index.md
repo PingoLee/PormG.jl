@@ -32,7 +32,7 @@ PormG provides several terminal methods to execute a query and return data in di
 | `.list(T)` | `Vector{T}` | Builds each row into a struct or `NamedTuple` type `T` you declare, so the code after the query is type-stable. See [Typed rows](#Typed-rows:-list(T)). |
 | `query \|> DataFrame` | `DataFrame` | Pipe to `DataFrame` (after `using DataFrames`) for tabular output (recommended for analysis). Temporal columns hold the same typed values as `.list()` on every engine. |
 | `.first()` | `PormGRow` or `nothing` | Returns the first matching row. |
-| `.last()` | `PormGRow` or `nothing` | Returns the last matching row (inverts `order_by`; falls back to primary-key descending when no ordering is set). |
+| `.last()` | `PormGRow` or `nothing` | Returns the last matching row (inverts `order_by`; falls back to primary-key descending when no ordering is set). An ordering term of a type you define (a subtype of `SQLTypeOrder`) raises `QueryBuildError`, since `last()` cannot reverse it. |
 | `.earliest(fields...)` | `PormGRow` | Returns the earliest row ordered by `fields`; raises `DoesNotExist` when empty. |
 | `.latest(fields...)` | `PormGRow` | Returns the latest row ordered by `fields`; raises `DoesNotExist` when empty. |
 | `.get(filters...)` | `PormGRow` | Returns exactly one row, or raises a typed exception. |

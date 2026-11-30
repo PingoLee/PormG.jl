@@ -285,7 +285,7 @@ PormG.config["orientation_guard_pg"] = PormG.Configuration.Settings(
 
   # What: `last(show_query = :sql)` for every built-in ORDER BY spelling: none (the primary-key fallback), a field
   #   name in both directions, on the model and across a relation, `SQLOrder` with each explicit NULLS placement
-  #   and across a relation, a mix of them, and a `CTE(...; desc = true)` handle.
+  #   and across a relation, a mix of them, a `CTE(...; desc = true)` handle and a `Joined(...; desc = true)` handle.
   # Expected: each statement exactly as main (4cfcc94c0) renders it, recorded there before the D-C3 change.
   # Why: the D-C3 refusal replaces `_invert_order`'s fallback only; every term PormG builds is an `SQLOrder` and
   #   takes the method that constructs the reversed term, so none of these may move.
@@ -304,6 +304,10 @@ PormG.config["orientation_guard_pg"] = PormG.Configuration.Settings(
       "mixed"                          => (qq -> qq.order_by("-year", SQLOrder("name"; nulls = :last), "raceid")),
       "CTE handle, desc"               => (qq -> (cte(qq); qq.values("year", "s" => PormG.CTE("c", "name"));
                                                   qq.order_by(PormG.CTE("c", "name"; desc = true), "year"))),
+      "Joined handle, desc"            => (qq -> (qq.cjoin_on("Circuit", alias = "c",
+                                                              on = [PormG.QueryBuilder.Joined("c", "circuitid") == PormG.QueryBuilder.F("circuitid")]);
+                                                  qq.values("year", "cname" => PormG.QueryBuilder.Joined("c", "name"));
+                                                  qq.order_by(PormG.QueryBuilder.Joined("c", "name"; desc = true), "year"))),
     )
     recorded = [
         ("no order_by", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\nORDER BY \"Tb\".\"raceid\" DESC NULLS FIRST\nLIMIT ? \n"),
@@ -316,6 +320,7 @@ PormG.config["orientation_guard_pg"] = PormG.Configuration.Settings(
         ("SQLOrder over a relation, DESC", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\n INNER JOIN \"orient_circuit\" AS \"Tb_1\" ON \"Tb\".\"circuitid\" = \"Tb_1\".\"circuitid\" \nORDER BY \"Tb_1\".\"name\" ASC NULLS LAST\nLIMIT ? \n"),
         ("mixed", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\nORDER BY \"Tb\".\"year\" ASC NULLS LAST, \n  \"Tb\".\"name\" DESC NULLS FIRST, \n  \"Tb\".\"raceid\" DESC NULLS FIRST\nLIMIT ? \n"),
         ("CTE handle, desc", "WITH \"c\" AS (\n  SELECT\n    \"Tb\".\"raceid\" as \"raceid\", \n  \"Tb\".\"name\" as \"name\"\nFROM \"orient_race\" as \"Tb\"\n\n)\nSELECT\n    \"R1\".\"year\" as \"year\", \n  \"R1_1\".\"name\" as \"s\"\nFROM \"orient_race\" as \"R1\"\n LEFT JOIN \"c\" AS \"R1_1\" ON \"R1\".\"raceid\" = \"R1_1\".\"raceid\" \nORDER BY \"R1_1\".\"name\" ASC NULLS LAST, \n  \"year\" DESC NULLS FIRST\nLIMIT ? \n"),
+        ("Joined handle, desc", "SELECT\n    \"Tb\".\"year\" as \"year\", \n  \"c\".\"name\" as \"cname\"\nFROM \"orient_race\" as \"Tb\"\n INNER JOIN \"orient_circuit\" AS \"c\" ON (\"c\".\"circuitid\" = \"Tb\".\"circuitid\") \nORDER BY \"c\".\"name\" ASC NULLS LAST, \n  \"year\" DESC NULLS FIRST\nLIMIT ? \n"),
     ]
     @test length(recorded) == length(builds)
     for (label, sql) in recorded

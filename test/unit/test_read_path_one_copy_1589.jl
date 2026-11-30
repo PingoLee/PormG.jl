@@ -63,8 +63,10 @@ end
 # was at least one whole copy (86 allocations for these handlers, two for `get(T)`); since, it is the
 # terminal's own fixed work (its limit, ordering, projection, message text, result shaping): 1–53
 # allocations when measured (#1599 round 10, Julia 1.13.3: `aggregate()` 53, `count(col)` 41). The margin
-# is a copy of the handler rather than a heavier handler, because a heavier handler grows the terminal
-# side too (`_get` renders every filter into its message text, `last` inverts every order term).
+# is one copy of the handler the terminal runs on. Filters grow that copy and leave the terminal's own work
+# as it is (`_get` renders its message only when it throws, since #1624; `last` inverts order terms, and
+# the filters add none), so a terminal whose own work is close to a light handler's copy runs on the
+# heavier `_oc_heavy_query` below.
 #
 # One whole copy, not the three quarters it was: #1599 round 10 typed `deepcopy(::OperObject)`, so a copy
 # of these handlers fell from 73 allocations to 70 while `aggregate()`'s extra stayed 53, which put the

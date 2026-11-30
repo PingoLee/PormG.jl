@@ -19,14 +19,15 @@ so `last()` now refuses the query before any SQL is built:
 | `q.order_by(MyOrder(...)); q.last()` | `first()`'s row | `QueryBuildError`: `last() cannot reverse an ordering term of type MyOrder: it reverses only PormG's own terms, …` |
 | `q.order_by("year", MyOrder(...)); q.last()` (beside PormG's own terms, in either position) | the row of an ordering reversed on `year` only | the same `QueryBuildError` |
 | `q.last(T)` (the typed read), with such a term | as above | the same `QueryBuildError` |
-| any of the above with `show_query = :sql` | `first()`'s statement | the same `QueryBuildError` |
+| any of the above with `show_query = :sql` | the statement each case above built: `first()`'s, or one reversed on `year` only | the same `QueryBuildError` |
 
 `first()`, `list()` and the other terminals over such a term build as before, and a term in a window's
 `WindowOver(order_by = …)` is not the ordering `last()` reverses, so it builds as before too.
 
 ### How to find the calls to migrate
 
-Look for types that subtype `SQLTypeOrder` and for `last` calls on queries ordered by them:
+Look for types that subtype `SQLTypeOrder`; only an app that defines one is affected. The second grep lists every
+`last(` call, `Base.last` included, so read it only for the queries those types order:
 
 ```
 grep -rn "SQLTypeOrder" --include=*.jl .

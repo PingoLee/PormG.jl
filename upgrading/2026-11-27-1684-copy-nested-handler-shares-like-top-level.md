@@ -1,6 +1,6 @@
 ## A copied query copies a nested query as it copies itself: values the caller passed to it stay shared (#1684)
 
-- **Version**: Unreleased
+- **Version**: 0.11.0
 - **PormG ref**: #1684 ; `src/querybuilder/types.jl`
 - **Recorded**: 2026-11-27
 - **Severity**: behavior change, only for a caller that changes a value it passed to a query nested inside another query

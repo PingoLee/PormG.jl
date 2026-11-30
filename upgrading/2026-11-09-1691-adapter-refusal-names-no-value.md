@@ -1,6 +1,6 @@
 ## `load` refuses an unknown `adapter:` without printing it (#1691)
 
-- **Version**: Unreleased
+- **Version**: 0.11.0
 - **PormG ref**: #1691, #1727, #1769 ; `src/Configuration.jl`, `src/Generator.jl`
 - **Recorded**: 2026-11-09
 - **Severity**: behavior change, for code that matches the text of these configuration refusals.

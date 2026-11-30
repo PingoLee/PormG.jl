@@ -1,6 +1,6 @@
 ## `bulk_insert` and `bulk_copy` raise `UnknownFieldError` for a `columns=` name the model has no field for (#1694)
 
-- **Version**: Unreleased
+- **Version**: 0.11.0
 - **PormG ref**: #1694, #1599 ; `src/querybuilder/execution_bulk.jl`
 - **Recorded**: 2026-11-23
 - **Severity**: behavior change, only for a `columns=` entry naming a field the model does not have. Every valid

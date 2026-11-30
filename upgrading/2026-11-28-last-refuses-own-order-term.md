@@ -1,6 +1,6 @@
 ## `last()` refuses an ordering term of a type the caller defines, where it returned `first()`'s row
 
-- **Version**: Unreleased
+- **Version**: 0.11.0
 - **PormG ref**: #1766 (recorded there as D-C3) ; `src/querybuilder/execution_read.jl` (`_invert_order`)
 - **Recorded**: 2026-11-28
 - **Severity**: behavior change, only for `last()` on a query ordered by a term of a type the caller defines (a

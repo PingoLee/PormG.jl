@@ -1,6 +1,6 @@
 ## `create` and `update_or_create` on PostgreSQL raise `StatementError` when the insert returns no row (#1694)
 
-- **Version**: Unreleased
+- **Version**: 0.11.0
 - **PormG ref**: #1694, #1599 ; `src/querybuilder/execution_write.jl`, `src/querybuilder/error_funnels.jl`
 - **Recorded**: 2026-11-23
 - **Severity**: behavior change, only when an `INSERT … RETURNING` returns no row: a trigger or rule skipped the row.

@@ -1,6 +1,6 @@
 ## `bulk_update` refuses a call that leaves nothing to set with a `QueryBuildError`, before any SQL (#1841)
 
-- **Version**: Unreleased
+- **Version**: 0.11.0
 - **PormG ref**: #1841 ; `src/querybuilder/execution_bulk.jl`
 - **Recorded**: 2026-11-24
 - **Severity**: behavior change, only for a `bulk_update` whose every field is a key. Every call with a field to set

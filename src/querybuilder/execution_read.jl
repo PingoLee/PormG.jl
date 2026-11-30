@@ -1905,15 +1905,20 @@ _first_of(res, format) = isempty(res) ? nothing : res[1]
 # stays default so the renderer keeps its orientation-derived NULLS placement). #540: `SQLOrder` is
 # an immutable struct, so this cannot write into the caller's term — which is the point: the term
 # is a value the caller may still hold, and `last()` works on a copy of the handler anyway.
-# Non-SQLOrder ordering terms are returned as-is (best effort). Reached from `last()` for a caller's own
-# `SQLTypeOrder` (`with_order_terms`' open arm, #1599 slice C), which `last()` therefore does not invert: it returns
-# `first()`'s row. That is a silent wrong answer kept as it was on main; changing it is decision D-C3 in the PR.
+# A term of any other type is refused (D-C3, 0.11.0). A caller's own `SQLTypeOrder` reaches here from `last()`
+# through `with_order_terms`' open arm (#1599 slice C); PormG cannot construct the caller's type reversed, and the
+# old fallback `_invert_order(o) = o` left it as it was, so `last()` rendered `first()`'s ORDER BY and returned
+# `first()`'s row: a silent wrong answer. A refusal names the spellings `last()` can reverse.
 function _invert_order(o::SQLOrder)::SQLOrder
   # One conditional, NOT two flips in sequence: :first→:last followed by :last→:first is a no-op.
   nulls = o.nulls === :first ? :last : o.nulls === :last ? :first : o.nulls
   return SQLOrder(o.field, o.order, o.orientation == "DESC" ? "ASC" : "DESC", o._as, nulls)
 end
-_invert_order(o) = o
+_invert_order(term) = _refuse_uninvertible_order(typeof(term))
+@noinline _refuse_uninvertible_order(::Type{T}) where {T} = throw(QueryBuildError(
+  "last() cannot reverse an ordering term of type $(nameof(T)): it reverses only PormG's own terms, a field " *
+  "name (\"surname\" or \"-surname\"), a CTE(...) or Joined(...) reference, or an SQLOrder. Order by one of " *
+  "those, or write the reversed ordering yourself and call first()."))
 _invert_orders_into!(terms, dest::Vector{SQLTypeOrder}) = map!(_invert_order, dest, terms)
 
 """
@@ -1928,7 +1933,8 @@ is always well-defined (matching Django). Like every read terminal, it runs on a
 the inverted ordering and `limit(1)` never leak into the caller's handler.
 
 On a query with `limit()` or `offset()` set, `last` raises `QueryBuildError`, as Django's does:
-reversing the ordering changes which rows the slice holds (#1053).
+reversing the ordering changes which rows the slice holds (#1053). So does an ordering term of a type
+you define (a subtype of `SQLTypeOrder`): `last` cannot construct it reversed.
 """
 last(objct::SQLObjectHandler; show_query::Symbol = :execute) = _last(objct, Val(:row); show_query=show_query)
 
@@ -1955,7 +1961,7 @@ Base.@constprop :aggressive function _last(objct::SQLObjectHandler, format; show
     # #540: rebuild the copy's own order list from constructed terms — nothing is written into an
     # `SQLOrder`, which is a `struct` now.
     # #1599 slice C: read through `with_order_terms`, so `_invert_order` is called at `SQLOrder`; a caller's own
-    # `SQLTypeOrder` takes the open arm, where `_invert_order(o) = o` leaves it as it was.
+    # `SQLTypeOrder` takes the open arm, where `_invert_order` refuses it (D-C3).
     with_order_terms(_invert_orders_into!, q.object, _order_terms(q.object))
   end
   q.limit(1)

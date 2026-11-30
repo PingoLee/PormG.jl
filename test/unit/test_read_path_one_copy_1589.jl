@@ -63,8 +63,10 @@ end
 # was at least one whole copy (86 allocations for these handlers, two for `get(T)`); since, it is the
 # terminal's own fixed work (its limit, ordering, projection, message text, result shaping): 1–53
 # allocations when measured (#1599 round 10, Julia 1.13.3: `aggregate()` 53, `count(col)` 41). The margin
-# is a copy of the handler rather than a heavier handler, because a heavier handler grows the terminal
-# side too (`_get` renders every filter into its message text, `last` inverts every order term).
+# is one copy of the handler the terminal runs on. Filters grow that copy and leave the terminal's own work
+# as it is (`_get` renders its message only when it throws, since #1624; `last` inverts order terms, and
+# the filters add none), so a terminal whose own work is close to a light handler's copy runs on the
+# heavier `_oc_heavy_query` below.
 #
 # One whole copy, not the three quarters it was: #1599 round 10 typed `deepcopy(::OperObject)`, so a copy
 # of these handlers fell from 73 allocations to 70 while `aggregate()`'s extra stayed 53, which put the
@@ -93,24 +95,28 @@ _oc_heavy_query() = (h = _oc_query(); for i in 1:12; h.filter("driverid__@gte" =
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "#1589: a terminal's show_query arm copies the handler once" begin
     q = _oc_query()
-    prepped(f) = (h = deepcopy(q); f(h); h)
+    # `last()`, `get(T)` and `list(T)` on the heavier handler, as `count("col")`/`aggregate()` below: their own work
+    # is 31–32 allocations on every OrderedCollections 1 release (floor-resolve, at -O0 with coverage), against a
+    # 31-allocation copy of `q`, while OrderedCollections 2 leaves room. A filter grows the copy, not that work.
+    qh = _oc_heavy_query()
+    prepped(base, f) = (h = deepcopy(base); f(h); h)
     cases = (
         ("first()",    () -> q.first(show_query = :sql),
-                       prepped(h -> h.limit(1))),
-        ("last()",     () -> q.last(show_query = :sql),
-                       prepped(h -> (h.order_by("-driverid"); h.limit(1)))),
+                       prepped(q, h -> h.limit(1)), q),
+        ("last()",     () -> qh.last(show_query = :sql),
+                       prepped(qh, h -> (h.order_by("-driverid"); h.limit(1))), qh),
         ("get()",      () -> q.get(show_query = :sql),
-                       prepped(h -> h.limit(2))),
-        ("get(T)",     () -> q.get(OcDriverRow; show_query = :sql),
-                       prepped(h -> (h.values("driverid", "surname"); h.limit(2)))),
+                       prepped(q, h -> h.limit(2)), q),
+        ("get(T)",     () -> qh.get(OcDriverRow; show_query = :sql),
+                       prepped(qh, h -> (h.values("driverid", "surname"); h.limit(2))), qh),
         ("earliest()", () -> q.earliest("surname"; show_query = :sql),
-                       prepped(h -> (h.order_by("surname"); h.limit(1)))),
-        ("list(T)",    () -> q.list(OcDriverRow; show_query = :sql),
-                       prepped(h -> h.values("driverid", "surname"))),
+                       prepped(q, h -> (h.order_by("surname"); h.limit(1))), q),
+        ("list(T)",    () -> qh.list(OcDriverRow; show_query = :sql),
+                       prepped(qh, h -> h.values("driverid", "surname")), qh),
     )
-    for (name, terminal, prepared) in cases
+    for (name, terminal, prepared, handler) in cases
         @test terminal() == PormG.QueryBuilder.show_query(prepared, :sql)   # the same SQL, so the same render
-        r = _oc_one_copy(terminal, () -> PormG.QueryBuilder.show_query(prepared, :sql), q)
+        r = _oc_one_copy(terminal, () -> PormG.QueryBuilder.show_query(prepared, :sql), handler)
         r.ok || @info "#1589 copy margin" terminal = name extra = r.extra copy = r.copy_allocs
         @test r.ok
     end

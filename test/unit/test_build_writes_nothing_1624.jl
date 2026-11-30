@@ -234,18 +234,20 @@ end
     pk1 = BW.Driver.objects.filter("driverid" => 1)
     prepared(base, prep) = (h = deepcopy(base); prep(h); h)
     render(h) = () -> _BW_QB._render_select(h; show_query = :sql)
+    # `last()`, `get(T)` and `list(T)` on `qh` too: their own work is 31–34 allocations on every OrderedCollections 1
+    # release (floor-resolve), against a 31-allocation copy of `q`, while OrderedCollections 2 leaves room.
     show_cases = (
-        ("show_query",  () -> _BW_QB.show_query(q),                  render(q)),
-        ("list(:sql)",  () -> q.list(show_query = :sql),             render(q)),
-        ("first()",     () -> q.first(show_query = :sql),            render(prepared(q, h -> h.limit(1)))),
-        ("last()",      () -> q.last(show_query = :sql),             render(prepared(q, h -> (h.order_by("-driverid"); h.limit(1))))),
-        ("get()",       () -> q.get(show_query = :sql),              render(prepared(q, h -> h.limit(2)))),
-        ("get(T)",      () -> q.get(BwDriverRow; show_query = :sql), render(prepared(q, h -> (h.values("driverid", "surname"); h.limit(2))))),
-        ("earliest()",  () -> q.earliest("surname"; show_query = :sql), render(prepared(q, h -> (h.order_by("surname"); h.limit(1))))),
-        ("list(T)",     () -> q.list(BwDriverRow; show_query = :sql), render(prepared(q, h -> h.values("driverid", "surname")))),
+        ("show_query",  () -> _BW_QB.show_query(q),                  render(q), q),
+        ("list(:sql)",  () -> q.list(show_query = :sql),             render(q), q),
+        ("first()",     () -> q.first(show_query = :sql),            render(prepared(q, h -> h.limit(1))), q),
+        ("last()",      () -> qh.last(show_query = :sql),            render(prepared(qh, h -> (h.order_by("-driverid"); h.limit(1)))), qh),
+        ("get()",       () -> q.get(show_query = :sql),              render(prepared(q, h -> h.limit(2))), q),
+        ("get(T)",      () -> qh.get(BwDriverRow; show_query = :sql), render(prepared(qh, h -> (h.values("driverid", "surname"); h.limit(2)))), qh),
+        ("earliest()",  () -> q.earliest("surname"; show_query = :sql), render(prepared(q, h -> (h.order_by("surname"); h.limit(1)))), q),
+        ("list(T)",     () -> qh.list(BwDriverRow; show_query = :sql), render(prepared(qh, h -> h.values("driverid", "surname"))), qh),
     )
-    for (name, terminal, baseline) in show_cases
-        @test _bw_no_deep_copy(name, terminal, baseline, q)
+    for (name, terminal, baseline, handler) in show_cases
+        @test _bw_no_deep_copy(name, terminal, baseline, handler)
     end
     # The baseline is the read composed by hand — render, fetch, parse — so it shares none of the code
     # under test: a copy put back anywhere in `list`/`_execute_select`/a terminal costs only that side.

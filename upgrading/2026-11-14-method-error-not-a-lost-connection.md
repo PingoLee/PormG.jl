@@ -1,6 +1,6 @@
 ## Error classification — a `MethodError` is never a lost connection or a SQLite lock (#1599)
 
-- **Version**: Unreleased
+- **Version**: 0.11.0
 - **PormG ref**: #1599, #1799 ; `src/Backend.jl`, `ext/PormGSQLiteExt.jl`
 - **Recorded**: 2026-11-14
 - **Severity**: behavior change, only for a `MethodError` whose function or arguments print one of the

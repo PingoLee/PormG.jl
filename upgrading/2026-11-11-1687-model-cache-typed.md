@@ -1,6 +1,6 @@
 ## `ModelType.cache` is a typed `ModelCache`, read by field, not by string key (#1687)
 
-- **Version**: Unreleased
+- **Version**: 0.11.0
 - **PormG ref**: #1687, #1599 ; `src/Models.jl`, `src/migrations/`
 - **Recorded**: 2026-11-11
 - **Severity**: breaking, for code that reads or writes `model.cache` by string key, or builds a

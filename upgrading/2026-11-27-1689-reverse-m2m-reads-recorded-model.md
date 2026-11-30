@@ -1,6 +1,6 @@
 ## A reverse many-to-many hop reads the model the relation recorded, not a model found by name (#1689)
 
-- **Version**: Unreleased
+- **Version**: 0.11.0
 - **PormG ref**: #1689 ; `src/querybuilder/join_conditions.jl`
 - **Recorded**: 2026-11-27
 - **Severity**: behavior change, only for a many-to-many declared across two model modules, traversed from the

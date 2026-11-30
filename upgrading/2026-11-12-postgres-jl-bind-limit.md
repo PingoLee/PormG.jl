@@ -1,6 +1,6 @@
 ## Postgres.jl statements bind up to 65535 parameters (#1662)
 
-- **Version**: Unreleased
+- **Version**: 0.11.0
 - **PormG ref**: #1662, #1447 ; `ext/PormGPostgresExt.jl`, `src/Backend.jl`
 - **Recorded**: 2026-11-12
 - **Severity**: behavior change, for code that counts the statements a Postgres.jl dry run returns.

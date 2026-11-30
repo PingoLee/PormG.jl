@@ -5796,14 +5796,84 @@ end
   @testset "the FROM columns of a MySQL order_by are read at ModelType (#1599 layer 5)" begin
     QB = PormG.QueryBuilder; K = PormG.Kernel
     @test _dynamic_calls(QB._model_table_at, (Any,)) == String[]
+    # Skipped: `Models._with_any_field`'s open arm, for a value outside `AnyField` (a model holds none since #1604), whose
+    # one dynamic call is the point. Where iterating `ModelType.fields` gives the field as `Any` (every OrderedCollections
+    # 1 release) the walk reaches it; on OrderedCollections 2 it does not.
     @test _dynamic_calls_deep(QB._add_from_model!, (Set{String}, Vector{K.PormGModel}, PormG.Models.ModelType, Set{String});
-                              depth = 3) == String[]
+                              depth = 3, skip = (PormG.Models._with_any_field_other,)) == String[]
     for V in (Vector{SubString{String}}, Vector{String})
       @test (V, _dynamic_calls(QB._add_hop_tables!, (Set{String}, QB.SQLObjectQuery, V))) == (V, String[])
     end
     src = read(joinpath(pkgdir(PormG), "src", "querybuilder", "select_nodes.jl"), String)
     body = src[findfirst("function _from_column_names", src).start:findfirst("function _add_from_model!", src).start]
     @test !occursin("Models.model_table_name(", body) && occursin("_add_from_model!(cols, candidates, m, tables)", body)
+  end
+
+  # What: `_add_from_model!`'s field loop hands each field to `_add_from_field!` through `Models._with_any_field`; the
+  #   field held as `Any` (what iterating `ModelType.fields` gives on every OrderedCollections 1 release) and each
+  #   member of `AnyField` reach `field_db_column` and `hasproperty` statically; and the columns and candidates it
+  #   collects are what the loop over the fields collected before (vendored), for every model of a set with a
+  #   ForeignKey, a OneToOneField, a ManyToManyField, a `db_column` and the reverse relations they make, with the
+  #   model's table in the FROM clause and out of it.
+  # Expected: no dynamic call but the helper's open arm (`_with_any_field_other`); identical `cols` and `candidates`.
+  # Why: the floor-resolve run (OrderedCollections 1.0.0) found `field_db_column` and `hasproperty` called at run time
+  #   in `_add_from_model!`: OrderedCollections 1's `iterate` is inferred to return a `Pair{String}`, so the field was
+  #   `Any`. PormG keeps OrderedCollections 1 in `[compat]`, and a trimmed MySQL `order_by` would stop there.
+  @testset "_add_from_model! reads each field at its type, on either OrderedCollections major (#1599 layer 5)" begin
+    QB = PormG.QueryBuilder; K = PormG.Kernel; Mo = PormG.Models
+    calls = _dynamic_calls(Mo._with_any_field, (typeof(QB._add_from_field!), Any, Set{String}, Vector{K.PormGModel}, String, Bool))
+    @test calls == String[]
+    for T in Base.uniontypes(Mo.AnyField)
+      @test (T, _dynamic_calls(QB._add_from_field!, (T, Set{String}, Vector{K.PormGModel}, String, Bool))) == (T, String[])
+    end
+    src = read(joinpath(pkgdir(PormG), "src", "querybuilder", "select_nodes.jl"), String)
+    body = src[findfirst("function _add_from_model!(", src).start:findfirst("function _add_from_field!(", src).start]
+    @test occursin("Models._with_any_field(_add_from_field!, fld, cols, candidates, k, in_from)", body)
+    @test !occursin("Models.field_db_column(fld", body[1:findfirst("_add_from_model_other!", body).start])
+    isdefined(Main, :TspFromColsModels) || Core.eval(Main, Meta.parseall("""
+      struct _TspFromColsSQLite <: PormG.PormGSQLite end
+      PormG.config["tsp_from_cols"] = PormG.Configuration.Settings(connections = _TspFromColsSQLite(),
+                                                                   change_data = true, db_def_folder = "tsp_from_cols")
+      module TspFromColsModels
+        import PormG
+        import PormG: Models
+        Circuit = Models.Model("tsp_fc_circuit", circuitid = Models.IDField(), name = Models.CharField(db_column = "circuit_name"))
+        Driver = Models.Model("tsp_fc_driver", driverid = Models.IDField(), surname = Models.CharField())
+        Race = Models.Model("tsp_fc_race", raceid = Models.IDField(), circuitid = Models.ForeignKey("Circuit"),
+                            pole = Models.OneToOneField("Driver"), drivers = Models.ManyToManyField("Driver"),
+                            year = Models.IntegerField())
+        Models.@models Circuit Driver Race
+        PormG.Models.set_models(@__MODULE__, "tsp_from_cols")
+      end"""))
+    fc = Base.invokelatest(getglobal, Main, :TspFromColsModels)
+    # The loop as it was before the change, over the same model.
+    function old_add!(cols, candidates, m, tables)
+      in_from = QB._model_table_at(m) in tables
+      for (k, fld) in m.fields
+        in_from && push!(cols, Mo.field_db_column(fld, k))
+        to = hasproperty(fld, :to) ? getproperty(fld, :to) : nothing
+        to isa K.PormGModel && push!(candidates, to)
+      end
+      for rel in values(m.related_objects), name in propertynames(rel)
+        target = getproperty(rel, name)
+        target isa K.PormGModel && push!(candidates, target)
+      end
+      return nothing
+    end
+    n = 0
+    for name in (:Circuit, :Driver, :Race), in_from in (true, false)
+      m = Base.invokelatest(getglobal, fc, name)
+      tables = in_from ? Set([QB._model_table_at(m)]) : Set(["elsewhere"])
+      new_cols, new_cand = Set{String}(), K.PormGModel[]
+      old_cols, old_cand = Set{String}(), K.PormGModel[]
+      QB._add_from_model!(new_cols, new_cand, m, tables)
+      old_add!(old_cols, old_cand, m, tables)
+      @test (name, in_from, new_cols, new_cand) == (name, in_from, old_cols, old_cand)
+      n += length(new_cols) + length(new_cand)
+    end
+    circuit = Base.invokelatest(getglobal, fc, :Circuit)
+    @test "circuit_name" in (c = Set{String}(); QB._add_from_model!(c, K.PormGModel[], circuit, Set([QB._model_table_at(circuit)])); c)
+    @test n > 10   # the set exercised every branch, not an empty walk
   end
 
   # What: an ORDER BY term's render call (`_order_term_at`, which `_render_order_terms` calls for every term).

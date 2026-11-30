@@ -179,8 +179,8 @@ PormG.config["orientation_guard_pg"] = PormG.Configuration.Settings(
     # Involution: inverting twice is the identity on every slot.
     rr = QB._invert_order(QB._invert_order(o))
     @test rr.orientation == o.orientation && rr.nulls === o.nulls
-    # A non-SQLOrder ordering term passes through untouched (best effort, as before).
-    @test QB._invert_order("surname") == "surname"
+    # A term of any other type is refused, not passed through (D-C3, 0.11.0): see the D-C3 testset below.
+    @test_throws PormG.QueryBuildError QB._invert_order("surname")
 
     # Through the public surface: `last()` renders the inverted term — ASC NULLS FIRST becomes
     # DESC NULLS LAST — while the caller's own query keeps the order it declared (`last()` copies).
@@ -197,8 +197,9 @@ PormG.config["orientation_guard_pg"] = PormG.Configuration.Settings(
   # What: an ordering term of a type the caller defines (`<: SQLTypeOrder`, which is exported), handed to
   #   `order_by` and to a window's `order_by`, through `list`, `last` and `first` (#1599 slice C).
   # Expected: what 7720d2b45 gives, measured there with these spellings: a term with `SQLOrder`'s slots renders
-  #   by them exactly as the `SQLOrder` would; `last()` leaves it un-inverted (`_invert_order(o) = o`); a term
-  #   missing a slot raises Julia's `FieldError` naming that slot, where the reader reads it.
+  #   by them exactly as the `SQLOrder` would; a term missing a slot raises Julia's `FieldError` naming that slot,
+  #   where the reader reads it. `last()` over such a term no longer gives what 7720d2b45 gives: it raises
+  #   `QueryBuildError` (D-C3, 0.11.0; the testset after this one).
   # Why: slice C reads `SQLObjectQuery.order` through a closed view of `SQLOrder` terms. Such a term is a public
   #   spelling that worked, so it keeps the old formula through an open arm (`with_order_terms`), and whether to
   #   refuse it is the maintainer's decision (D-C1), not a side effect of the typing.
@@ -210,11 +211,6 @@ PormG.config["orientation_guard_pg"] = PormG.Configuration.Settings(
     @test own_sql == pormg_sql == "SELECT\n    *\nFROM \"drivers_orientation\" as \"Tb\"\nORDER BY \"Tb\".\"surname\" DESC NULLS FIRST\n"
     @test (qq = q(); qq.order_by("id", mine); qq.list(show_query=:sql)) ==
           "SELECT\n    *\nFROM \"drivers_orientation\" as \"Tb\"\nORDER BY \"Tb\".\"id\" ASC NULLS LAST, \n  \"Tb\".\"surname\" DESC NULLS FIRST\n"
-    # `last()` does not invert a term it does not know, and `first()` renders the same order: a silent wrong
-    # answer on main, kept as it was (fixing it changes a result: decision D-C3 in the slice's PR).
-    last_sql = (qq = q(); qq.order_by(mine); qq.last(show_query=:sql))
-    @test last_sql == (qq = q(); qq.order_by(mine); qq.first(show_query=:sql))
-    @test occursin("ORDER BY \"Tb\".\"surname\" DESC NULLS FIRST", last_sql)
     @test (qq = q(); qq.values("id", "r" => Rank(over = WindowOver(order_by = [mine]))); qq.list(show_query=:sql)) ==
           (qq = q(); qq.values("id", "r" => Rank(over = WindowOver(order_by = [SQLOrder("surname"; orientation="DESC")]))); qq.list(show_query=:sql))
     # A slot missing: Julia's `FieldError`, naming it.
@@ -244,6 +240,95 @@ PormG.config["orientation_guard_pg"] = PormG.Configuration.Settings(
     # An aggregate over a join: the term's path is joined and grouped.
     @test sq((qq = F1.Race.objects; qq.values("year", "n" => Count("raceid")); qq.order_by("circuitid__country", own("circuitid__name")); qq)) ==
           ("SELECT\n    \"Tb\".\"year\" as \"year\", \n  COUNT(\"Tb\".\"raceid\") as \"n\"\nFROM \"orient_race\" as \"Tb\"\n INNER JOIN \"orient_circuit\" AS \"Tb_1\" ON \"Tb\".\"circuitid\" = \"Tb_1\".\"circuitid\" \nGROUP BY 1, \"Tb_1\".\"country\", \"Tb_1\".\"name\" \nORDER BY \"Tb_1\".\"country\" ASC NULLS LAST, \n  \"Tb_1\".\"name\" DESC NULLS FIRST\n", Any[])
+  end
+
+
+  # What: `last()` over an ordering term of a type the caller defines (`<: SQLTypeOrder`), alone, beside PormG's
+  #   own terms in either position, through the untyped and the typed read (`last(T)`), and in a window's
+  #   `order_by`.
+  # Expected: `QueryBuildError` naming the term's type and the spellings `last()` can reverse, raised before any
+  #   SQL is built; the caller's handler keeps its ordering; `first()` over the term builds as before, and so does
+  #   a window's `order_by` under `last()` (it is not the ordering `last()` reverses).
+  # Why: D-C3. `last()` reverses each term with `_invert_order`, and its fallback `_invert_order(o) = o` passed a
+  #   caller's term through unchanged, so `last()` rendered `first()`'s ORDER BY and returned `first()`'s row: a
+  #   silent wrong answer. PormG cannot construct the caller's type reversed, so it refuses.
+  @testset "last() refuses an ordering term it cannot reverse (D-C3)" begin
+    q() = DriverOrientModel.objects
+    mine = OrientOwnOrder(SQLField("surname", "surname"), nothing, "DESC", nothing, nothing)
+    msg = "last() cannot reverse an ordering term of type OrientOwnOrder: it reverses only PormG's own terms, a " *
+          "field name (\"surname\" or \"-surname\"), a CTE(...) or Joined(...) reference, or an SQLOrder. Order by " *
+          "one of those, or write the reversed ordering yourself and call first()."
+    # The old trigger: on main this rendered `first()`'s ORDER BY ("surname" DESC NULLS FIRST).
+    for sq in (:sql, :execute)
+      err = try (qq = q(); qq.order_by(mine); qq.last(show_query = sq)) catch e; e end
+      @test err isa PormG.QueryBuildError && err.msg == msg
+    end
+    # Beside PormG's own terms, in either position: reversing only the others would be a wrong answer too.
+    for terms in (("id", mine), (mine, "-id"), (SQLOrder("id"; nulls = :first), mine))
+      err = try (qq = q(); qq.order_by(terms...); qq.last(show_query = :sql)) catch e; e end
+      @test err isa PormG.QueryBuildError && err.msg == msg
+    end
+    # The typed read takes the same path.
+    err = try (qq = q(); qq.order_by(mine); qq.last(NamedTuple{(:id,), Tuple{Int}}; show_query = :sql)) catch e; e end
+    @test err isa PormG.QueryBuildError && err.msg == msg
+    # The caller's handler is untouched: `last()` works on a copy.
+    qq = q(); qq.order_by("id", mine)
+    try qq.last(show_query = :sql) catch e; e isa PormG.QueryBuildError || rethrow() end
+    @test length(qq.object.order) == 2 && qq.object.order[2] === mine && qq.object.order[1].orientation == "ASC"
+    # `first()` over the term is unchanged.
+    @test (qq = q(); qq.order_by(mine); qq.first(show_query = :sql)) ==
+          "SELECT\n    *\nFROM \"drivers_orientation\" as \"Tb\"\nORDER BY \"Tb\".\"surname\" DESC NULLS FIRST\nLIMIT \$1 \n"
+    # A window's `order_by` is not the ordering `last()` reverses: it builds, under the primary-key fallback.
+    @test (qq = q(); qq.values("id", "r" => Rank(over = WindowOver(order_by = [mine]))); qq.last(show_query = :sql)) ==
+          (qq = q(); qq.values("id", "r" => Rank(over = WindowOver(order_by = [SQLOrder("surname"; orientation = "DESC")]))); qq.last(show_query = :sql))
+  end
+
+  # What: `last(show_query = :sql)` for every built-in ORDER BY spelling: none (the primary-key fallback), a field
+  #   name in both directions, on the model and across a relation, `SQLOrder` with each explicit NULLS placement
+  #   and across a relation, a mix of them, a `CTE(...; desc = true)` handle and a `Joined(...; desc = true)` handle.
+  # Expected: each statement exactly as main (4cfcc94c0) renders it, recorded there before the D-C3 change.
+  # Why: the D-C3 refusal replaces `_invert_order`'s fallback only; every term PormG builds is an `SQLOrder` and
+  #   takes the method that constructs the reversed term, so none of these may move.
+  @testset "last() over every built-in ordering is unchanged by D-C3" begin
+    F1 = OrientF1
+    cte(qq) = qq.with("c" => (c = F1.Race.objects; c.values("raceid", "name"); c), join_field = "raceid" => "raceid")
+    builds = Dict(
+      "no order_by"                    => (qq -> qq),
+      "\"year\""                       => (qq -> qq.order_by("year")),
+      "\"-year\""                      => (qq -> qq.order_by("-year")),
+      "\"circuitid__name\""            => (qq -> qq.order_by("circuitid__name")),
+      "\"-circuitid__country\""        => (qq -> qq.order_by("-circuitid__country")),
+      "SQLOrder nulls=:first"          => (qq -> qq.order_by(SQLOrder("year"; nulls = :first))),
+      "SQLOrder DESC nulls=:last"      => (qq -> qq.order_by(SQLOrder("year"; orientation = "DESC", nulls = :last))),
+      "SQLOrder over a relation, DESC" => (qq -> qq.order_by(SQLOrder("circuitid__name"; orientation = "DESC"))),
+      "mixed"                          => (qq -> qq.order_by("-year", SQLOrder("name"; nulls = :last), "raceid")),
+      "CTE handle, desc"               => (qq -> (cte(qq); qq.values("year", "s" => PormG.CTE("c", "name"));
+                                                  qq.order_by(PormG.CTE("c", "name"; desc = true), "year"))),
+      "Joined handle, desc"            => (qq -> (qq.cjoin_on("Circuit", alias = "c",
+                                                              on = [PormG.QueryBuilder.Joined("c", "circuitid") == PormG.QueryBuilder.F("circuitid")]);
+                                                  qq.values("year", "cname" => PormG.QueryBuilder.Joined("c", "name"));
+                                                  qq.order_by(PormG.QueryBuilder.Joined("c", "name"; desc = true), "year"))),
+    )
+    recorded = [
+        ("no order_by", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\nORDER BY \"Tb\".\"raceid\" DESC NULLS FIRST\nLIMIT ? \n"),
+        ("\"year\"", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\nORDER BY \"Tb\".\"year\" DESC NULLS FIRST\nLIMIT ? \n"),
+        ("\"-year\"", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\nORDER BY \"Tb\".\"year\" ASC NULLS LAST\nLIMIT ? \n"),
+        ("\"circuitid__name\"", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\n INNER JOIN \"orient_circuit\" AS \"Tb_1\" ON \"Tb\".\"circuitid\" = \"Tb_1\".\"circuitid\" \nORDER BY \"Tb_1\".\"name\" DESC NULLS FIRST\nLIMIT ? \n"),
+        ("\"-circuitid__country\"", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\n INNER JOIN \"orient_circuit\" AS \"Tb_1\" ON \"Tb\".\"circuitid\" = \"Tb_1\".\"circuitid\" \nORDER BY \"Tb_1\".\"country\" ASC NULLS LAST\nLIMIT ? \n"),
+        ("SQLOrder nulls=:first", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\nORDER BY \"Tb\".\"year\" DESC NULLS LAST\nLIMIT ? \n"),
+        ("SQLOrder DESC nulls=:last", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\nORDER BY \"Tb\".\"year\" ASC NULLS FIRST\nLIMIT ? \n"),
+        ("SQLOrder over a relation, DESC", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\n INNER JOIN \"orient_circuit\" AS \"Tb_1\" ON \"Tb\".\"circuitid\" = \"Tb_1\".\"circuitid\" \nORDER BY \"Tb_1\".\"name\" ASC NULLS LAST\nLIMIT ? \n"),
+        ("mixed", "SELECT\n    *\nFROM \"orient_race\" as \"Tb\"\nORDER BY \"Tb\".\"year\" ASC NULLS LAST, \n  \"Tb\".\"name\" DESC NULLS FIRST, \n  \"Tb\".\"raceid\" DESC NULLS FIRST\nLIMIT ? \n"),
+        ("CTE handle, desc", "WITH \"c\" AS (\n  SELECT\n    \"Tb\".\"raceid\" as \"raceid\", \n  \"Tb\".\"name\" as \"name\"\nFROM \"orient_race\" as \"Tb\"\n\n)\nSELECT\n    \"R1\".\"year\" as \"year\", \n  \"R1_1\".\"name\" as \"s\"\nFROM \"orient_race\" as \"R1\"\n LEFT JOIN \"c\" AS \"R1_1\" ON \"R1\".\"raceid\" = \"R1_1\".\"raceid\" \nORDER BY \"R1_1\".\"name\" ASC NULLS LAST, \n  \"year\" DESC NULLS FIRST\nLIMIT ? \n"),
+        ("Joined handle, desc", "SELECT\n    \"Tb\".\"year\" as \"year\", \n  \"c\".\"name\" as \"cname\"\nFROM \"orient_race\" as \"Tb\"\n INNER JOIN \"orient_circuit\" AS \"c\" ON (\"c\".\"circuitid\" = \"Tb\".\"circuitid\") \nORDER BY \"c\".\"name\" ASC NULLS LAST, \n  \"year\" DESC NULLS FIRST\nLIMIT ? \n"),
+    ]
+    @test length(recorded) == length(builds)
+    for (label, sql) in recorded
+      qq = F1.Race.objects; builds[label](qq)
+      got = qq.last(show_query = :sql)
+      @test got == sql
+      got == sql || @info "last() moved for a built-in ordering" label got
+    end
   end
 
 end

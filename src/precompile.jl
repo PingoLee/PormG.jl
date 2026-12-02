@@ -142,12 +142,13 @@ end
 _workload_precompile(@nospecialize(f), @nospecialize(sig::Tuple))::Nothing =
   (precompile(f, sig) || throw(AssertionError("PormG precompile workload: no single method of $(f) matches $(sig)")); nothing)
 
-# ── The PostgreSQL terminals, warmed from the driver extensions (#1702, #1732) ─
+# ── The server engines' terminals, warmed from the driver extensions (#1702, #1732, #1737) ─
 #
-# Since #1693 a terminal infers its body once per concrete pool. This function compiles a PostgreSQL
-# pool's terminals: it renders each one with `show_query = :sql` on an offline key, which opens no
-# connection and needs no database. PormG's own workload above does NOT call it: `PormGPostgresExt`
-# and `PormGLibPQExt` call it from their workloads, once each, on their own pool type.
+# Since #1693 a terminal infers its body once per concrete pool. `_offline_terminal_workload` compiles a
+# server pool's terminals: it renders each one with `show_query = :sql` on an offline key, which opens no
+# connection and needs no database. PormG's own workload above does NOT call it: `PormGPostgresExt` and
+# `PormGLibPQExt` call it through `_offline_postgres_workload`, and `PormGMySQLExt` through
+# `_offline_mysql_workload`, once each, on their own pool type.
 #
 # Why there and not here (#1732): code compiled in PormG's image, before any driver loads, is
 # invalidated when one loads. The driver's dependencies (DBInterface, DataDecimals, Reseau,
@@ -168,16 +169,29 @@ _workload_precompile(@nospecialize(f), @nospecialize(sig::Tuple))::Nothing =
 #
 # Each entry is the `Settings` `register_offline` builds, written out: `register_offline` builds the
 # LibPQ pool only, and it refuses to run while a non-incremental image (a sysimage, a `juliac` build)
-# is being built, which also runs extension workloads.
+# is being built, which also runs extension workloads. `register_offline` has no MySQL adapter; the MySQL
+# entry is written out the same way, with the settings `_offline_config_settings(:mysql, nothing)` builds.
 #
-# test/performance/offline_first_calls.jl measures the first calls this is for.
+# test/performance/offline_first_calls.jl measures the PostgreSQL first calls this is for; #1855's first-call
+# script measures them on every engine.
 function _offline_postgres_workload(mod::Module, key::String, driver::Symbol)
+  pool = ConnectionPool.PostgresConnectionPool(Configuration._OFFLINE_CONNECTION; pool_size = 1, driver = driver)
+  return _offline_terminal_workload(mod, key, pool, :postgres)
+end
+
+function _offline_mysql_workload(mod::Module, key::String)
+  pool = ConnectionPool.MySQLConnectionPool(Configuration._OFFLINE_CONNECTION; pool_size = 1)
+  return _offline_terminal_workload(mod, key, pool, :mysql)
+end
+
+function _offline_terminal_workload(mod::Module, key::String,
+                                    pool::Union{ConnectionPool.PostgresConnectionPool, ConnectionPool.MySQLConnectionPool},
+                                    adapter::Symbol)
   config[key] = Configuration.Settings(
     app_env = Configuration.DEV, db_def_folder = key,
-    db_config_settings = Configuration._offline_config_settings(:postgres, nothing),
-    change_data = true,
-    connections = ConnectionPool.PostgresConnectionPool(Configuration._OFFLINE_CONNECTION;
-                                                        pool_size = 1, driver = driver))
+    # `"offline" => true` is what refuses a connect on this key (`ensure_before_connect!`).
+    db_config_settings = Configuration._offline_config_settings(adapter, nothing),
+    change_data = true, connections = pool)
   try
     # Plain globals, unlike an application's typed ones (#1650): the `finally` resets them to
     # `nothing`, and `set_models` does not warn while output is being generated.
@@ -185,7 +199,8 @@ function _offline_postgres_workload(mod::Module, key::String, driver::Symbol)
       import PormG.Models
       Driver = Models.Model("driver",
         driverid = Models.IDField(),
-        code = Models.CharField(max_length = 3, null = true),
+        # Unique: MySQL's `get_or_create` finds the row by the lookup's unique key and refuses another lookup.
+        code = Models.CharField(max_length = 3, null = true, unique = true),
         forename = Models.CharField(max_length = 255),
         surname = Models.CharField(max_length = 255),
         dob = Models.DateField(null = true))
@@ -258,7 +273,7 @@ function _offline_postgres_workload(mod::Module, key::String, driver::Symbol)
     # application's `update_or_create(…; defaults)` and `bulk_update(…; columns, match_on)`; nothing above calls
     # `update_or_create`, `bulk_insert` or `bulk_update` at all. An offline key cannot execute them, so they are
     # compiled by signature: inference follows each one through the terminal's pool walk, as an application's first
-    # call does, PostgreSQL's arm included. A terminal's closure type depends only on `ObjectHandler`, never on the
+    # call does, every pool's arm included. A terminal's closure type depends only on `ObjectHandler`, never on the
     # model, and a bulk write's pipeline past its source is compiled once for every table type (#1814, #1821), so
     # an application's own models and row types reuse that pipeline; what still compiles at their first call is the
     # entry point for their row type and its column arrays. Measured with one driver loaded, each first call in a

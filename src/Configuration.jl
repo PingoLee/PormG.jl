@@ -2727,8 +2727,13 @@ end
 _is_offline(settings::Settings)::Bool = get(settings.db_config_settings, "offline", false) === true
 _is_offline_key(key::Union{Nothing,String})::Bool = key !== nothing && _is_offline(config[key])
 
+# `register_offline` admits `:postgres` and `:sqlite`; `:mysql` is for the MySQL extension's precompile workload
+# (#1737). An adapter with no arm raises rather than becoming another engine's entry.
 function _offline_config_settings(adapter::Symbol, server_version::Union{Nothing, Integer})::Dict{String, Any}
-  settings = Dict{String, Any}("adapter" => (adapter === :postgres ? "PostgreSQL" : "SQLite"), "offline" => true)
+  name = adapter === :postgres ? "PostgreSQL" : adapter === :sqlite ? "SQLite" : adapter === :mysql ? "MySQL" :
+    throw(InvalidConfigurationError(
+      "_offline_config_settings: only :postgres, :sqlite and :mysql have an offline entry."))
+  settings = Dict{String, Any}("adapter" => name, "offline" => true)
   server_version === nothing || (settings["server_version"] = Int(server_version))
   return settings
 end

@@ -1,7 +1,7 @@
 # Guards for PormG's precompilation: the directives in src/precompile.jl, the SQLite extension's
-# end-to-end workload (the end of ext/PormGSQLiteExt.jl), and the PostgreSQL extensions' offline
-# terminal workload (`_offline_postgres_workload` in src/precompile.jl, run by PormGPostgresExt and
-# PormGLibPQExt, #1732).
+# end-to-end workload (the end of ext/PormGSQLiteExt.jl), and the server extensions' offline
+# terminal workload (`_offline_terminal_workload` in src/precompile.jl, run by PormGPostgresExt and
+# PormGLibPQExt, #1732, and by PormGMySQLExt, #1737).
 #
 # Both halves fail QUIETLY without this file. `Base.precompile` returns `false` on a signature that
 # no longer matches rather than throwing, so a stale directive costs nothing at build time and
@@ -135,16 +135,16 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
-# The PostgreSQL extensions: their workload ran, and left nothing in their images (#1732)
+# The server extensions: their terminal workload ran, and left nothing in their images (#1732, #1737)
 # `PormGPostgresExt` and `PormGLibPQExt` each call `PormG._offline_postgres_workload` from their
-# workload, with an offline key and their submodule `_PrecompileModels`, which IS serialized. A
-# throwing step blocks the extension from loading, quietly (`using Postgres` still succeeds), so the
-# lookup is the check. The `finally` clears the module's registration record and model set (#1607,
-# #1606) and resets the model bindings to `nothing`; a model left behind would ship a Model object
-# bound to a key that no longer exists, which no other test reads.
+# workload, and `PormGMySQLExt` calls `PormG._offline_mysql_workload`, with an offline key and their
+# submodule `_PrecompileModels`, which IS serialized. A throwing step blocks the extension from loading,
+# quietly (`using Postgres` still succeeds), so the lookup is the check. The `finally` clears the module's
+# registration record and model set (#1607, #1606) and resets the model bindings to `nothing`; a model left
+# behind would ship a Model object bound to a key that no longer exists, which no other test reads.
 # ─────────────────────────────────────────────────────────────────────────────
-@testset "PostgreSQL extension $name loaded, and its image carries no workload state (#1732)" for name in
-    (:PormGPostgresExt, :PormGLibPQExt)
+@testset "Server extension $name loaded, and its image carries no workload state (#1732, #1737)" for name in
+    (:PormGPostgresExt, :PormGLibPQExt, :PormGMySQLExt)
   ext = Base.get_extension(PormG, name)
   @test ext !== nothing
   if ext !== nothing
@@ -165,7 +165,7 @@ end
 # Postgres` / `using LibPQ` invalidated it: a Nitro app's first `list` cost 17.9 s, tagged
 # `# recompile`. It belongs to the extensions' workloads, which compile after the driver.
 # ─────────────────────────────────────────────────────────────────────────────
-@testset "PormG workload does not run the PostgreSQL terminal workload (#1732)" begin
+@testset "PormG workload does not run the server terminal workload (#1732, #1737)" begin
   # Nothing in src/ calls it: the one occurrence of the call spelling is its own definition.
   calls = String[]
   for (root, _, files) in walkdir(joinpath(pkgdir(PormG), "src")), f in files
@@ -175,10 +175,24 @@ end
     end
   end
   @test length(calls) == 1 && occursin("function _offline_postgres_workload(", only(calls))
+  # The MySQL wrapper likewise (#1737), and the body they share is called from those two wrappers only.
+  mysql_calls, body_calls = String[], String[]
+  for (root, _, files) in walkdir(joinpath(pkgdir(PormG), "src")), f in files
+    endswith(f, ".jl") || continue
+    for (n, line) in enumerate(eachline(joinpath(root, f)))
+      occursin("_offline_mysql_workload(", line) && push!(mysql_calls, "$(f):$(n): $(strip(line))")
+      occursin("_offline_terminal_workload(", line) && push!(body_calls, "$(f):$(n): $(strip(line))")
+    end
+  end
+  @test length(mysql_calls) == 1 && occursin("function _offline_mysql_workload(", only(mysql_calls))
+  @test length(body_calls) == 3 && count(l -> occursin("function _offline_terminal_workload(", l), body_calls) == 1 &&
+        count(l -> occursin("return _offline_terminal_workload(mod, key, pool, :", l), body_calls) == 2
   for ext in ("PormGPostgresExt.jl", "PormGLibPQExt.jl")
     src = read(joinpath(pkgdir(PormG), "ext", ext), String)
     @test occursin("PormG._offline_postgres_workload(_PrecompileModels", src)
   end
+  @test occursin("PormG._offline_mysql_workload(_PrecompileModels",
+                 read(joinpath(pkgdir(PormG), "ext", "PormGMySQLExt.jl"), String))
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -483,4 +497,90 @@ println("_bulk_update_frame on the pool\t", native_at(QB._bulk_update_frame, 5, 
     @test length(lines) == 5
     @test filter(l -> !endswith(l, "\ttrue"), lines) == String[]
   end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MySQL: the terminals and write shapes are in the extension's image (#1737)
+# `PormGMySQLExt` compiled only the typed read's cell readers, so a MySQL session's first `list`, `create`,
+# `update_or_create` or bulk write compiled the terminal's whole chain on the MySQL pool at run time: 22–48 s
+# each (#1855's first-call script). Its workload now runs the server terminal workload on an offline MySQL key
+# (`_offline_mysql_workload`). In a fresh process that has loaded only PormG and MySQL and called nothing,
+# each of these instances must hold a code instance valid in this world with native code: the untyped read's
+# `fetch` on the pool with its parameters and its row decoder (the path a filtered `list()` runs; matched by
+# its argument types, since it is `fetch`'s keyword body), a single-row insert's (`_prepare_row_insert!`), the
+# upsert's statement runner (`_run_update_or_create`), the bulk insert's frame (`_bulk_insert_frame`), and
+# `_bulk_update`'s per-chunk statement on the pool. `_bulk_update_frame` on the pool is not checked: it is not
+# in the image (MySQL's first `bulk_update` still costs 6 s, #1737). The rest are matched by the pool's
+# position, as in the #1854 check above; against the extension before #1737 none of them exists. Skipped under
+# code coverage, as above.
+# ─────────────────────────────────────────────────────────────────────────────
+const _MYSQL_TERMINALS_1737 = raw"""
+using PormG, MySQL
+const QB = PormG.QueryBuilder
+valid(mi) = isdefined(mi, :cache) && mi.cache.max_world == typemax(UInt) && mi.cache.invoke != C_NULL
+function native_at(f, pos, T)
+  for m in methods(f), mi in Base.specializations(m)
+    mi isa Core.MethodInstance || continue
+    st = Base.unwrap_unionall(mi.specTypes)
+    st isa DataType || continue
+    params = st.parameters
+    length(params) >= pos && params[pos] === T && valid(mi) && return true
+  end
+  return false
+end
+# Any instance of a function in `mod` whose signature holds every type in `Ts`.
+function native_with(mod, Ts...)
+  for n in names(mod; all = true)
+    isdefined(mod, n) || continue
+    f = getglobal(mod, n)
+    f isa Function || continue
+    for m in methods(f), mi in Base.specializations(m)
+      mi isa Core.MethodInstance || continue
+      st = Base.unwrap_unionall(mi.specTypes)
+      st isa DataType || continue
+      all(T -> T in st.parameters, Ts) && valid(mi) && return true
+    end
+  end
+  return false
+end
+const Pool = PormG.ConnectionPool.MySQLConnectionPool
+println("PormGMySQLExt loaded\t", Base.get_extension(PormG, :PormGMySQLExt) !== nothing)
+println("the read's fetch on the pool\t",
+        native_with(PormG.ConnectionPool, Pool, QB.MySQLParameterizedQuery, QB._ProjectionRowDecoder))
+println("_prepare_row_insert! on the pool\t", native_at(QB._prepare_row_insert!, 5, Pool))
+println("_run_update_or_create on the pool\t", native_at(QB._run_update_or_create, 2, Pool))
+println("_bulk_insert_frame on the pool\t", native_at(QB._bulk_insert_frame, 5, Pool))
+println("_bulk_update on the pool\t", native_at(QB._bulk_update, 4, Pool))
+"""
+
+@testset "MySQL: the terminals and the write shapes are in the extension's image (#1737)" begin
+  if Base.JLOptions().code_coverage != 0
+    @test_skip "the check needs the package images' native code, which coverage turns off"
+  else
+    script = tempname() * ".jl"
+    write(script, _MYSQL_TERMINALS_1737)
+    out, err = IOBuffer(), IOBuffer()
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`
+    ok = success(pipeline(cmd; stdout = out, stderr = err))
+    rm(script; force = true)
+    @test ok || (@info "the image check's process failed" stderr = String(take!(err)); false)
+    lines = filter(!isempty, split(String(take!(out)), '\n'))
+    @test length(lines) == 6
+    @test filter(l -> !endswith(l, "\ttrue"), lines) == String[]
+  end
+end
+
+# The offline entry's settings per adapter (#1737). The MySQL workload's key must be a MySQL entry that refuses
+# a connect (`"offline" => true`, read by `ensure_before_connect!`). Before #1737 any adapter other than
+# `:postgres` became a SQLite entry; an adapter with no arm now raises instead, naming the ones that have one.
+@testset "_offline_config_settings: a MySQL arm, and no silent fallback to SQLite (#1737)" begin
+  C = PormG.Configuration
+  @test C._offline_config_settings(:mysql, nothing) == Dict{String, Any}("adapter" => "MySQL", "offline" => true)
+  @test C._offline_config_settings(:postgres, nothing) == Dict{String, Any}("adapter" => "PostgreSQL", "offline" => true)
+  err = try
+    C._offline_config_settings(:oracle, nothing); nothing
+  catch e
+    e
+  end
+  @test err isa PormG.InvalidConfigurationError && occursin("only :postgres, :sqlite and :mysql", err.msg)
 end

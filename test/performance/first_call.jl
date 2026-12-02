@@ -279,9 +279,9 @@ function child(args)
   t_setup = time() - t1
   tag = string(getpid())
   GC.gc()
-  println(stderr, "#FC_BEGIN")
+  Core.println(Core.stderr, "#FC_BEGIN")   # the trace's own channel: Base.stderr is buffered
   s1 = @timed Base.invokelatest(run_shape, PormG, M, shape, tag)
-  println(stderr, "#FC_END")
+  Core.println(Core.stderr, "#FC_END")
   s2 = @timed Base.invokelatest(run_shape, PormG, M, shape, tag * "b")
   @printf("RESULT\t%.3f\t%.3f\t%.4f\t%.4f\t%.4f\t%.4f\t%.3f\n", t_using, t_setup, s1.time,
           s1.compile_time, s1.recompile_time, s1.gctime, s2.time * 1000)

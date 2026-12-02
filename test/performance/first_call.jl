@@ -18,16 +18,20 @@
 ## From the repository root, two checkouts (a worktree each, e.g. the base and the branch):
 ##
 ##   julia --project=test/integration test/performance/first_call.jl \
-##     --checkout base=../PormG-base --checkout branch=. --work ~/scratch/first_call
+##     --checkout base=../PormG-base --checkout branch=. --work ~/scratch/first_call \
+##     --database pormg_perf --db-root <a checkout whose test/integration has db_2/ and db_my/ configured>
+##
+## The default driver sets include Postgres.jl alone, which runs on PostgreSQL, so `--database` is
+## required unless `--drivers` names only sets that load SQLite.
 ##
 ## Options:
-##   --checkout LABEL=PATH  a PormG checkout to measure; repeat it (one or more). Rounds alternate
-##                          between them cell by cell: A B, then B A, …
+##   --checkout LABEL=PATH  a PormG checkout to measure; repeat it (one or more). The order alternates
+##                          cell by cell (A B, then B A, …), so each checkout goes first in half the cells.
 ##   --drivers LIST         comma-separated driver sets. Default: sqlite,sqlite+postgres,postgres,all.
 ##                          A set is drivers joined by `+` (sqlite, postgres, libpq, mysql); `all` is
 ##                          libpq+postgres+sqlite+mysql. Each child runs `using <drivers…>, PormG`.
 ##   --shapes LIST          comma-separated shapes (below). Default: all of them.
-##   -n N                   fresh processes per cell (default 3).
+##   -n N, --n N            fresh processes per cell (default 3).
 ##   --engine E             the database the shapes run on: sqlite, postgres or mysql. Default: SQLite
 ##                          for a set that loads SQLite, else the set's server driver.
 ##   --precompile           per round and checkout, delete PormG's compiled cache (and its extensions')
@@ -40,7 +44,9 @@
 ##                          test/integration. Their connection.yml is loaded in place and never printed.
 ##   --database NAME        the server database the shapes write to, required for a server engine. Its
 ##                          name must contain `perf` or `trim`: the script drops and creates `perf_*`
-##                          tables there, so never point it at the integration suite's F1 database.
+##                          tables there, so never point it at the integration suite's F1 database. A
+##                          folder whose block sets `url:` is refused (the url would win over the name),
+##                          and the setup checks the database it is connected to before any DROP.
 ##   --max-load L           wait (up to 10 min) before a child while the 1-minute load average is above
 ##                          L (default 1.5): a foreign process is running.
 ##
@@ -65,12 +71,13 @@
 ## and `bulk_insert` only add rows. A SQLite child gets a fresh copy of the seeded file.
 ##
 ## The table cell is the median [min–max] of the first call, in seconds, over N processes. The second
-## call and the compile/recompile/GC time of the first are in the raw TSV. A shape a checkout cannot run
+## call and the compile/recompile/GC time of the first are in the raw TSV. A child loads Dates, Printf,
+## Statistics and TOML (this script's own imports) before the timed `using`, on every side alike. A shape a checkout cannot run
 ## (an API it does not have) shows `n/a`, and the child's error is in its log.
 ##
 ## Duration: a child costs Julia's start, the `using`, the configuration and the call, 5–40 s depending on
-## the driver set. The default run (4 sets × 11 rows × 3 processes × 2 checkouts, 240 children) takes
-## about 1.5–2.5 h, plus ~7 min per checkout and round for `--precompile` with every driver.
+## the driver set. The default run (4 sets × 10 shapes × 3 processes × 2 checkouts, 240 children) took
+## 139 min on a Ryzen 7 5825U with `--precompile` (~7 min per checkout and round of it).
 ##
 ## Measure on a quiet machine: nothing else heavy running, the load average in the header and the TSV.
 ## Identical source measures slightly differently from one checkout path to another; to know the size of
@@ -150,7 +157,9 @@ function parse_opts(args)
     elseif a == "--checkout"
       label, path = split(args[i += 1], "="; limit = 2)
       push!(o["checkout"], String(label) => abspath(expanduser(String(path))))
-    elseif a == "-n"
+    elseif i == length(args) && a != "--precompile" && a != "--trace"
+      error("first_call.jl: $(a) needs a value")
+    elseif a in ("-n", "--n")
       o["n"] = parse(Int, args[i += 1])
     elseif a == "--max-load"
       o["max-load"] = parse(Float64, args[i += 1])
@@ -192,6 +201,8 @@ function _load_server!(PormG, engine::String, db_root::String, database::String,
     PormG.Configuration.load(folder; env = "dev")
     key = only(k for (k, s) in PormG.config if realpath(abspath(s.db_def_folder)) == realpath(folder))
     settings = PormG.config[key]
+    haskey(settings.db_config_settings, "url") && error("first_call.jl: $(basename(folder)) sets `url:`, " *
+      "which would win over --database; give the folder host/port/user/password keys instead")
     settings.db_config_settings["database"] = database
     PormG.ConnectionPool.close_pool!(settings.connections)
     PormG.Configuration._build_connection_pool!(settings, folder)
@@ -288,14 +299,18 @@ function setup(args)
   Core.eval(Main, Meta.parse("using $(drv), PormG"))
   PormG = Core.eval(Main, :PormG)
   M = Base.invokelatest(connect_models!, PormG, engine, work, db_root, database, "Postgres")
-  Base.invokelatest(_seed!, PormG, M, engine, work)
+  Base.invokelatest(_seed!, PormG, M, engine, work, database)
 end
 
-function _seed!(PormG, M, engine, work)
+function _seed!(PormG, M, engine, work, database)
   pool = PormG.config[M.Status.connect_key].connections
   CP = PormG.ConnectionPool
   order = (M.Status, M.Circuit, M.Race, M.Driver, M.Constructor, M.Result)
   if engine != "sqlite"
+    # The database this pool is connected to, checked before anything is dropped.
+    current = string(first(CP.fetch(pool, engine == "mysql" ? "SELECT DATABASE() AS d" : "SELECT current_database() AS d")).d)
+    current == database && occursin(r"perf|trim"i, current) ||
+      error("first_call.jl: connected to another database than --database; nothing was dropped")
     for m in reverse(order)
       CP.fetch(pool, "DROP TABLE IF EXISTS $(PormG.Kernel.model_table_name(m))" * (engine == "postgres" ? " CASCADE" : ""))
     end
@@ -468,14 +483,21 @@ function main(args)
         compiled = joinpath(work, "depot-$(label)", "compiled", "v$(VERSION.major).$(VERSION.minor)")
         isdir(compiled) && foreach(d -> startswith(d, "PormG") && rm(joinpath(compiled, d); recursive = true), readdir(compiled))
         t0 = time()
-        ok = success(julia_cmd(o, label, envs[label], ["-e", using_expr(copy(ALL_ORDER))]))
+        ok = success(run(ignorestatus(julia_cmd(o, label, envs[label], ["-e", using_expr(copy(ALL_ORDER))]))))
         dt = time() - t0
+        ok || error("first_call.jl: the precompile of $(label) failed (round $(r)); its output is above")
+        # Julia reads caches from every depot in the path: a valid PormG cache in a default depot would
+        # make this a load, not a compile. The compile writes PormG's cache into this checkout's depot.
+        fresh = joinpath(compiled, "PormG")
+        isdir(fresh) && any(f -> mtime(joinpath(fresh, f)) >= t0, readdir(fresh)) ||
+          error("first_call.jl: the precompile of $(label) wrote no cache into its depot: it loaded one from " *
+                "another depot. Remove PormG's cache for $(o["checkout"][findfirst(==(label), first.(o["checkout"]))][2]) there.")
         push!(get!(cells, (label, "all", "precompile"), Float64[]), dt)
-        println(io, "$(r)\t$(label)\tall\t-\tprecompile\t\t\t$(round(dt; digits = 1))\t\t\t\t\t\t$(loadavg()[1])\tok=$(ok)")
+        println(io, "$(r)\t$(label)\tall\t-\tprecompile\t\t\t$(round(dt; digits = 1))\t\t\t\t\t$(round(dt; digits = 1))\t$(loadavg()[1])")
         flush(io)
       end
     end
-    for set in sets, shape in shapes, label in order
+    for (k, (set, shape)) in enumerate(Iterators.product(sets, shapes)), label in (isodd(r + k) ? reverse(labels) : labels)
       engine = default_engine(set, o["engine"])
       wait_quiet(o["max-load"])
       l1 = loadavg()[1]
@@ -501,8 +523,9 @@ cell(v) = isempty(v) ? "n/a" : length(v) == 1 ? @sprintf("%.2f", v[1]) :
           @sprintf("%.2f [%.2f–%.2f]", median(v), minimum(v), maximum(v))
 
 function report(io, o, sets, shapes, labels, cells, usings, failed, envs, load_start, loads, elapsed, tsv)
-  commit(p) = strip(read(`git -C $(p) describe --tags --always`, String)) * " (" *
-              strip(read(`git -C $(p) rev-parse --short HEAD`, String)) * ")"
+  git(p, args...) = (out = IOBuffer(); success(pipeline(ignorestatus(`git -C $(p) $(args)`); stdout = out, stderr = devnull)) ?
+                     strip(String(take!(out))) : "not a git checkout")
+  commit(p) = git(p, "describe", "--tags", "--always") * " (" * git(p, "rev-parse", "--short", "HEAD") * ")"
   println(io, "## first_call.jl — first call in a fresh process, seconds: median [min–max] over $(o["n"])\n")
   println(io, "- Julia $(VERSION) ($(Base.GIT_VERSION_INFO.commit_short)), $(Sys.cpu_info()[1].model), $(Sys.CPU_THREADS) threads")
   for (label, path) in o["checkout"]

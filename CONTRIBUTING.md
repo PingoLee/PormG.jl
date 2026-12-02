@@ -158,12 +158,15 @@ per checkout and driver set, and prints the table to paste (its header lists the
 and how long a run takes). Two worktrees, the base and the branch:
 
 ```
-julia --project=test/integration test/performance/first_call.jl --checkout base=../PormG-base --checkout branch=. --work ~/scratch/first_call
+julia --project=test/integration test/performance/first_call.jl --checkout base=../PormG-base --checkout branch=. --work ~/scratch/first_call --database pormg_perf
 ```
 
-A workload or walk change also adds `--precompile`, which times PormG's precompile with every driver.
-The PostgreSQL and MySQL sets write to a scratch database named by `--database` (its name must contain
-`perf` or `trim`), never to the suite's F1 database.
+The default sets include Postgres.jl alone, which runs on PostgreSQL: `--database` names a scratch
+database on `db_2`'s server (its name must contain `perf` or `trim`; the script creates `perf_*` tables
+there), never the suite's F1 database. `db_2` is read from `--db-root`, this checkout's
+`test/integration` by default; from a worktree without the connection files, point it at a checkout
+that has them. A workload or walk change also adds `--precompile`, which times PormG's precompile with
+every driver.
 
 **Compat floors.** The `Floor resolve` workflow (`.github/workflows/floor-resolve.yml`) resolves
 every `[compat]` range at its minimum and runs the unit suite there (#574). It runs when a release is

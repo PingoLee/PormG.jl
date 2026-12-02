@@ -150,6 +150,24 @@ and runs against `db_my` on a MySQL `GET_LOCK` taken there too (`PORMG_TEST_LOCK
 the wait, default 900; `PORMG_TEST_LOCK=0` opts out); SQLite is exempt because `f1.sqlite` is per
 checkout.
 
+**First-call latency.** A change to the query build, the reads or the writes reports what a fresh
+process pays for its first calls, base against branch, with one driver loaded and with more than one:
+loading a second driver can invalidate code that is fast with one, so a one-driver gain does not show
+that the other case held (#1853). `test/performance/first_call.jl` starts one process per first call,
+per checkout and driver set, and prints the table to paste (its header lists the shapes, the options
+and how long a run takes). Two worktrees, the base and the branch:
+
+```
+julia --project=test/integration test/performance/first_call.jl --checkout base=../PormG-base --checkout branch=. --work ~/scratch/first_call --database pormg_perf
+```
+
+The default sets include Postgres.jl alone, which runs on PostgreSQL: `--database` names a scratch
+database on `db_2`'s server (its name must contain `perf` or `trim`; the script creates `perf_*` tables
+there), never the suite's F1 database. `db_2` is read from `--db-root`, this checkout's
+`test/integration` by default; from a worktree without the connection files, point it at a checkout
+that has them. A workload or walk change also adds `--precompile`, which times PormG's precompile with
+every driver.
+
 **Compat floors.** The `Floor resolve` workflow (`.github/workflows/floor-resolve.yml`) resolves
 every `[compat]` range at its minimum and runs the unit suite there (#574). It runs when a release is
 cut, on a version tag push, not on pull requests. A change to a `[compat]` range, or a new call into a

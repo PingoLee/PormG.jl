@@ -302,13 +302,17 @@ function setup(args)
   Base.invokelatest(_seed!, PormG, M, engine, work, database)
 end
 
+# The first column of a raw `fetch`'s first row: a SQLite or PostgreSQL row has named columns, a MySQL
+# row is a plain `Tuple`.
+_first_cell(rows, name::Symbol) = (row = first(rows); row isa Tuple ? row[1] : getproperty(row, name))
+
 function _seed!(PormG, M, engine, work, database)
   pool = PormG.config[M.Status.connect_key].connections
   CP = PormG.ConnectionPool
   order = (M.Status, M.Circuit, M.Race, M.Driver, M.Constructor, M.Result)
   if engine != "sqlite"
     # The database this pool is connected to, checked before anything is dropped.
-    current = string(first(CP.fetch(pool, engine == "mysql" ? "SELECT DATABASE() AS d" : "SELECT current_database() AS d")).d)
+    current = string(_first_cell(CP.fetch(pool, engine == "mysql" ? "SELECT DATABASE() AS d" : "SELECT current_database() AS d"), :d))
     current == database && occursin(r"perf|trim"i, current) ||
       error("first_call.jl: connected to another database than --database; nothing was dropped")
     for m in reverse(order)
@@ -340,7 +344,7 @@ function _seed!(PormG, M, engine, work, database)
       PormG.resync_sequences(m.objects)
     end
   end
-  v = first(CP.fetch(pool, engine == "sqlite" ? "SELECT sqlite_version() AS v" : "SELECT version() AS v")).v
+  v = _first_cell(CP.fetch(pool, engine == "sqlite" ? "SELECT sqlite_version() AS v" : "SELECT version() AS v"), :v)
   ver = (engine == "sqlite" ? "SQLite " : engine == "mysql" ? "MySQL " : "") * first(split(string(v), " on "))
   write(joinpath(work, "server-$(engine).txt"), ver)
   println("SETUP\t$(engine)\t$(ver)")

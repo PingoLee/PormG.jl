@@ -137,6 +137,11 @@ using PrecompileTools
   end
 end
 
+# `precompile(f, sig)`, checked: it returns `false` when no single method matches, and a directive that
+# matches nothing warms nothing and says nothing (#348).
+_workload_precompile(@nospecialize(f), @nospecialize(sig::Tuple))::Nothing =
+  (precompile(f, sig) || throw(AssertionError("PormG precompile workload: no single method of $(f) matches $(sig)")); nothing)
+
 # ── The PostgreSQL terminals, warmed from the driver extensions (#1702, #1732) ─
 #
 # Since #1693 a terminal infers its body once per concrete pool. This function compiles a PostgreSQL
@@ -248,6 +253,26 @@ function _offline_postgres_workload(mod::Module, key::String, driver::Symbol)
       r isa Union{String, Dict, Vector} || throw(AssertionError(
         "PormG precompile workload: a show_query = :sql call on $(key) rendered a $(typeof(r))"))
     end
+    # The shapes an application calls without `show_query` (#1854). A keyword set is part of a call's
+    # specialization, so the calls above, which all pass `show_query = :sql`, compile other `Core.kwcall`s than an
+    # application's `update_or_create(…; defaults)` and `bulk_update(…; columns, match_on)`; nothing above calls
+    # `update_or_create`, `bulk_insert` or `bulk_update` at all. An offline key cannot execute them, so they are
+    # compiled by signature: inference follows each one through the terminal's pool walk, as an application's first
+    # call does, PostgreSQL's arm included. A terminal's closure type depends only on `ObjectHandler`, never on the
+    # model, and a bulk write's pipeline past its source is compiled once for every table type (#1814, #1821), so
+    # an application's own models and row types reuse that pipeline; what still compiles at their first call is the
+    # entry point for their row type and its column arrays. Measured with one driver loaded, each first call in a
+    # fresh process (#1855's first-call script): with Postgres.jl, `update_or_create` 1.4 s → 0.13 s, `bulk_insert`
+    # 9.3 s → 0.24 s, `bulk_update` 9.6 s → 0.28 s; with LibPQ, 3.0 s → 1.7 s, 9.8 s → 1.2 s, 10.6 s → 1.3 s (the
+    # rest is LibPQ's floor, which every first call there pays, #1732). With a second driver loaded, its
+    # dependencies still invalidate what this compiles (#1853, #1824).
+    _workload_precompile(Core.kwcall, (NamedTuple{(:defaults,), Tuple{Vector{Pair{String, Any}}}},
+                                       typeof(Driver.objects.update_or_create), Pair{String, String}))
+    _workload_precompile(QueryBuilder.bulk_insert, (QueryBuilder.ObjectHandler,
+                                                    Vector{NamedTuple{(:code, :forename, :surname), Tuple{String, String, String}}}))
+    _workload_precompile(Core.kwcall, (NamedTuple{(:columns, :match_on), Tuple{Vector{String}, Vector{String}}},
+                                       typeof(QueryBuilder.bulk_update), QueryBuilder.ObjectHandler,
+                                       Vector{NamedTuple{(:driverid, :forename), Tuple{Int64, String}}}))
   finally
     Core.eval(mod, :(Driver = Constructor = Race = Result = nothing))
     record = Base.invokelatest(Models._model_set, mod)

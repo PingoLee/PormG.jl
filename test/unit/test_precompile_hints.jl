@@ -422,3 +422,65 @@ println("DataAPI.defaultarray Date\t", native(DataAPI.defaultarray, (Type{Dates.
     @test filter(l -> !endswith(l, "\ttrue"), lines) == String[]
   end
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PostgreSQL: the call shapes an application makes without `show_query` are in the extension's image (#1854)
+# `_offline_postgres_workload` renders every terminal with `show_query = :sql`, and a keyword set is part of a call's
+# specialization: an application's `update_or_create(…; defaults)` is another `Core.kwcall` than the workload's, and
+# the workload never called `bulk_insert` or `bulk_update`. With Postgres.jl the only driver, those first calls
+# compiled at run time: 1.4 s, 9.3 s and 9.6 s (#1855's first-call script). The workload now compiles them by
+# signature. In a fresh process that has loaded only PormG and Postgres.jl and called nothing, each instance must hold
+# a code instance valid in this world with native code: the `update_or_create` closure's `Core.kwcall` with a
+# `defaults` vector of `Pair{String,Any}` and the statement runner it reaches on the PostgreSQL pool
+# (`_run_update_or_create`, where the 1.4 s was), and the PostgreSQL pool's arm of the bulk pipelines,
+# `_bulk_insert_frame` and `_bulk_update_frame`, which are compiled once for every table type (#1814, #1821). Without the workload's
+# statements none of them exists there. The pool is matched by its position, not by the whole signature, so a new
+# argument elsewhere does not turn this red for nothing. Skipped under code coverage, as above.
+# ─────────────────────────────────────────────────────────────────────────────
+const _POSTGRES_CALL_SHAPES_1854 = raw"""
+using PormG, Postgres
+const QB = PormG.QueryBuilder
+const CP = PormG.ConnectionPool
+valid(mi) = isdefined(mi, :cache) && mi.cache.max_world == typemax(UInt) && mi.cache.invoke != C_NULL
+# An instance of `f` whose argument at `pos` (1 is the function) is `T`, with native code valid now.
+function native_at(f, pos, T)
+  for m in methods(f), mi in Base.specializations(m)
+    mi isa Core.MethodInstance || continue
+    params = mi.specTypes.parameters
+    length(params) >= pos && params[pos] === T && valid(mi) && return true
+  end
+  return false
+end
+function native_exact(f, sig)
+  for mi in Base.specializations(which(f, Tuple{sig...}))
+    mi isa Core.MethodInstance && mi.specTypes == Tuple{Core.Typeof(f), sig...} && valid(mi) && return true
+  end
+  return false
+end
+const Pool = CP.PostgresConnectionPool{:postgres}
+model = PormG.Models.Model("driver", driverid = PormG.Models.IDField())
+uoc = typeof(QB.object(model).update_or_create)
+println("PormGPostgresExt loaded\t", Base.get_extension(PormG, :PormGPostgresExt) !== nothing)
+println("update_or_create kwcall (defaults)\t",
+  native_exact(Core.kwcall, (NamedTuple{(:defaults,), Tuple{Vector{Pair{String, Any}}}}, uoc, Pair{String, String})))
+println("_run_update_or_create on the pool\t", native_at(QB._run_update_or_create, 2, Pool))
+println("_bulk_insert_frame on the pool\t", native_at(QB._bulk_insert_frame, 5, Pool))
+println("_bulk_update_frame on the pool\t", native_at(QB._bulk_update_frame, 5, Pool))
+"""
+
+@testset "PostgreSQL: update_or_create(; defaults) and the bulk writes are in the extension's image (#1854)" begin
+  if Base.JLOptions().code_coverage != 0
+    @test_skip "the check needs the package images' native code, which coverage turns off"
+  else
+    script = tempname() * ".jl"
+    write(script, _POSTGRES_CALL_SHAPES_1854)
+    out, err = IOBuffer(), IOBuffer()
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`
+    ok = success(pipeline(cmd; stdout = out, stderr = err))
+    rm(script; force = true)
+    @test ok || (@info "the image check's process failed" stderr = String(take!(err)); false)
+    lines = filter(!isempty, split(String(take!(out)), '\n'))
+    @test length(lines) == 5
+    @test filter(l -> !endswith(l, "\ttrue"), lines) == String[]
+  end
+end

@@ -228,6 +228,7 @@ const _OKR_MENTIONS = Dict(
   "src/Backend.jl" => 1,                 # docstring: the mock pools are not `PostgresConnectionPool{D}`
   "src/trim_roots.jl" => 6,              # trim_entrypoints' docstring and refusal texts name the pool types; no branch (#1599)
   "src/Configuration.jl" => 2,           # `_is_offline_pool`'s docstring
+  "src/precompile.jl" => 2,              # `_offline_terminal_workload`'s argument type: the two server pools its wrappers build (#1737); a signature, no branch
   # the three struct definitions, plus the reviewed methods above (`_version_at_hand` names its type
   # three times: the signature, the live fallthrough, the version text)
   "src/ConnectionPool.jl" => 40,         # + `with_pool` (#1622): its four arms and its docstring's three names; + `_with_terminal_pool`'s four arms (#1693); + the three settings walks' four arms each (#1599 layer 7)

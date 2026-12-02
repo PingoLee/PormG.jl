@@ -1108,11 +1108,27 @@ function _typed_read_cells(fields::Tuple, site::PormG.QueryBuilder._TypedReadSit
   return _typed_read_cells(Base.tail(fields), site)
 end
 
+# The terminals on an offline `MySQLConnectionPool` key (#1737), as the PostgreSQL extensions compile
+# theirs: `PormG._offline_mysql_workload` (src/precompile.jl, where the why is written down) renders each
+# terminal with `show_query = :sql` and compiles the write shapes an application calls without it, with no
+# connection and no server. It runs here, after MySQL.jl and its dependencies have loaded, so the code
+# lands in this extension's image. Measured with MySQL.jl the only driver, each first call in a fresh process
+# (#1855's first-call script): a read 32–34 s → 7–9 s, `create` and `update_or_create` 22–23 s → 0.1 s,
+# `bulk_insert` 24 s → 0.2 s, `bulk_update` 48 s → 6 s. Per `--trace-compile`, what a read still compiles at its
+# first call is its terminal's closure (5.8–7.0 s) and the filter render's closure (1.6 s), and `bulk_update`'s
+# frame on this pool is not in the image (#1737).
+#
+# The module name is imported with the macros, for the reason `ext/PormGSQLiteExt.jl` gives (#574).
 using PrecompileTools: PrecompileTools, @setup_workload, @compile_workload
+
+# Where the terminal workload registers its models; left inert by the workload's `finally` (#1607).
+module _PrecompileModels
+end
 
 @setup_workload begin
   @compile_workload begin
     _typed_read_workload()
+    PormG._offline_mysql_workload(_PrecompileModels, "__pormg_precompile_mysql")
   end
 end
 

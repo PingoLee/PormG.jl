@@ -163,7 +163,8 @@ end
 #   which is the check #1451/#1452/#1453 never had.
 # ─────────────────────────────────────────────────────────────────────────────
 const _OKR_POOL = raw"(?:[\w.]+\.)?(?:Postgres|SQLite|MySQL)ConnectionPool\b"
-const _OKR_METHOD = Regex(raw"^\s*(?:function\s+)?([\w.!]+)\s*\([^)]*::(?:Type\{<:|Union\{[^}]*)?" * _OKR_POOL)
+# `Type\{(?:<:)?`: a `backend_handle_type` method names its pool type exactly, `::Type{X}` (#1858).
+const _OKR_METHOD = Regex(raw"^\s*(?:function\s+)?([\w.!]+)\s*\([^)]*::(?:Type\{(?:<:)?|Union\{[^}]*)?" * _OKR_POOL)
 const _OKR_ISA = Regex(raw"isa\s+" * _OKR_POOL)
 const _OKR_ALIAS = Regex(raw"^\s*const\s+(\w+)\s*=\s*" * _OKR_POOL)
 

@@ -225,6 +225,15 @@ Not in the missing-driver loop above: the answer for a pool with no driver is a 
 Each extension adds one method, keyed on the pool type it serves (`_Pool`, its alias for that type):
 
     PormG.backend_handle_type(::Type{_Pool}) = MySQL.Connection
+
+The method names that concrete type exactly, `::Type{_Pool}`, never `::Type{<:_Pool}` (#1858). A
+closed pool walk keeps an open arm for a stand-in pool (`_with_unlisted_pool` hands `f` a pool known
+only to be a `_SQLEngine`), so the code downstream of it is compiled for an abstract pool type
+(`_SQLEngine`, or an engine marker such as `PormGMySQL`). In that instance `P` is not a constant, and
+the call here is inferred as `backend_handle_type(::Type{<:PormGMySQL})`. A method on `Type{<:X}`, for
+any `X`, intersects that through `Type{Union{}}`, so one written that way invalidated every other
+engine's open arms when its extension loaded. `test/unit/test_trim_shape_pins.jl` checks every
+method's signature.
 """
 backend_handle_type(@nospecialize(P::Type)) = Any
 

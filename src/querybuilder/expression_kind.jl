@@ -1178,6 +1178,11 @@ function _unapplied_window_default(x::WindowFunction, k, instruc::SQLInstruction
 end
 
 function _literal_read_kind(x)
+  # #1665: a duration literal is typed by the walk's rule (`_literal_kind(::_DurationOperand)`), so the
+  # recorded kind keeps a month or a year as the walk does, and an `Interval` literal, which
+  # `literal_canonical_kind` does not type, records an interval too. Not `literal_canonical_kind`: that
+  # keys the binders, and a stored interval is `CInterval()`.
+  x isa _DurationOperand && return CInterval(_has_calendar_part(x))
   k = literal_canonical_kind(x)
   k === nothing && x isa Bool && return CBool()
   return k

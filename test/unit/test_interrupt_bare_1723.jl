@@ -197,31 +197,39 @@ end
     mktempdir() do dir
       PormG.Configuration.register_connection("interrupt1723", joinpath(dir, "interrupt1723.sqlite");
                                               adapter = "SQLite", env = "dev")
-      pool = PormG.config["interrupt1723"].connections
-      sql = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 150000000) " *
-            "SELECT count(*) AS n FROM c"
-      ft = CP1723.fetch_async(pool, sql)
-      me = current_task()
-      # The SQLite worker gives no signal that the statement started, so the interrupt follows a
-      # fixed delay; the await is the only place this task parks in that time. `@async`, sticky to
-      # this thread: a default-pool task could wait behind the worker's C call.
-      @async (sleep(1.0); schedule(me, InterruptException(); error = true))
-      t0 = time()
-      err = try
-        CP1723.await_result(ft)
-        nothing
-      catch e
-        e
+      try
+        pool = PormG.config["interrupt1723"].connections
+        sql = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 150000000) " *
+              "SELECT count(*) AS n FROM c"
+        ft = CP1723.fetch_async(pool, sql)
+        me = current_task()
+        # The SQLite worker gives no signal that the statement started, so the interrupt follows a
+        # fixed delay; the await is the only place this task parks in that time. `@async`, sticky to
+        # this thread: a default-pool task could wait behind the worker's C call. `awaited` stands it
+        # down if the await ended first, so it never lands in a later line; on this one thread nothing
+        # runs between its check and its `schedule`.
+        awaited = Base.RefValue{Bool}(false)
+        @async (sleep(1.0); awaited[] || schedule(me, InterruptException(); error = true))
+        t0 = time()
+        err = try
+          CP1723.await_result(ft)
+          nothing
+        catch e
+          e
+        end
+        awaited[] = true
+        raised_after = time() - t0
+        @test err isa InterruptException
+        @test !(err isa PormG.DatabaseError)
+        @test raised_after < 10.0
+        # The interrupted statement's connection is recovered in the background (#315); the next query
+        # waits for it, so it runs on that connection and nothing is left recovering at cleanup.
+        @test _wait_until1723(() -> Base.lock(() -> all(pool.available), pool.lock); timeout = 15.0)
+        rows = CP1723.fetch(pool, "SELECT 2 AS two")
+        @test rows[1][:two] == 2
+      finally
+        PormG.Configuration.unregister_connection("interrupt1723")
       end
-      raised_after = time() - t0
-      @test err isa InterruptException
-      @test !(err isa PormG.DatabaseError)
-      @test raised_after < 10.0
-      t1 = time()
-      rows = CP1723.fetch(pool, "SELECT 2 AS two")
-      @test rows[1][:two] == 2
-      @test time() - t1 < 15.0
-      PormG.Configuration.unregister_connection("interrupt1723")
     end
   end
 end

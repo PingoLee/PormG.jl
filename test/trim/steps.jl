@@ -274,7 +274,10 @@ function interrupt_step()::Bool
         ft = CP.fetch_async(pool, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c " *
                                   "WHERE x < 150000000) SELECT count(*) AS n FROM c")
         me = current_task()
-        @async (sleep(0.5); schedule(me, InterruptException(); error = true))
+        # `awaited` stands the interrupter down if the await ended first, so it never lands in a later step; it runs
+        # on this thread, so nothing runs between its check and its `schedule`.
+        awaited = Base.RefValue{Bool}(false)
+        @async (sleep(0.5); awaited[] || schedule(me, InterruptException(); error = true))
         raised = try
             CP.await_result(ft)
             "nothing"
@@ -282,6 +285,7 @@ function interrupt_step()::Bool
             e isa InterruptException ? "InterruptException" :
             e isa PormG.DatabaseError ? "a DatabaseError" : string(nameof(typeof(e)))
         end
+        awaited[] = true
         # The interrupted statement's connection is recovered on a background task (#315), and stays leased until the
         # worker is off it. Wait for it, so the read below reuses it instead of opening a second connection.
         t0 = time_ns()

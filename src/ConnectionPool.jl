@@ -461,6 +461,9 @@ function _as_database_error(pool, @nospecialize(e); fields = nothing)
   interrupt = _interrupt_in(e)
   interrupt === nothing || return interrupt
   root = _unwrap_async_exception(e)
+  # The unwrap has no depth bound and `_interrupt_in` stops at 8 levels: an interrupt deeper than that
+  # is still never wrapped.
+  root isa InterruptException && return root
   root isa PormGError && return root
   adapter = _backend_name(pool)
   kind = backend_classify_error(pool, root)

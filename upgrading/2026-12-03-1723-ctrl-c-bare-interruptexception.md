@@ -20,13 +20,17 @@ It now leaves PormG as the bare `InterruptException`, as Julia raised it:
 | `e isa InterruptException && rethrow()` | `false`: the Ctrl-C is swallowed | `true`: it is rethrown |
 
 A Ctrl-C is the user stopping the program, not a failure of the statement, so it stays outside the error taxonomy.
-Django, SQLAlchemy and ActiveRecord do the same. A `catch e::DatabaseError` retry loop now lets a Ctrl-C through,
-which is the point of the change.
+Django, SQLAlchemy and ActiveRecord do the same. A retry loop that catches `e isa DatabaseError` and tries again now
+lets a Ctrl-C through, which is the point of the change.
 
 Everything that happens before the raise is unchanged. The interrupted statement is still cancelled (on MySQL with
 `KILL QUERY`), an open transaction is still rolled back, and the connection is still recovered, renewed or dropped.
 `StackOverflowError` and `OutOfMemoryError` raised by a driver are failures, and are still wrapped in a
 `DatabaseError`.
+
+PormG's own code that already let an interrupt through now sees it too. One visible case: `inspectdb` on SQLite
+reads each view and lists a view it cannot read as unreadable. A Ctrl-C during that read used to arrive as a
+`StatementError`, so the view was listed as unreadable and the import went on; it now stops the import.
 
 ### How to find the calls to migrate
 

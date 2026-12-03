@@ -4501,6 +4501,29 @@ end
     end
   end
 
+  # What: every `backend_handle_type` method a driver extension adds, against the three engine markers.
+  # Expected: each names one concrete pool type exactly (`::Type{X}`), so its signature meets `Type{<:A}`
+  #   for one marker only, the engine `X` belongs to.
+  # Why: every pool walk's open arm is compiled for an abstract pool type, and there `_with_handle`'s
+  #   `backend_handle_type(P)` is a call on `Type{<:A}`. A method written `Type{<:X}` meets that for every
+  #   `A`, through `Type{Union{}}`, so loading its extension invalidated the other engines' open arms:
+  #   SQLite's, written that way, invalidated 3,421 PormG instances when Postgres.jl loaded after it (#1858).
+  @testset "backend_handle_type names its pool type exactly (#1858)" begin
+    K = PormG.Kernel
+    markers = (K.PormGSQLite, K.PormGPostgres, K.PormGMySQL)
+    exts = Tuple(Base.get_extension(PormG, s) for s in (:PormGSQLiteExt, :PormGLibPQExt, :PormGPostgresExt, :PormGMySQLExt))
+    @test all(!isnothing, exts)
+    ms = [m for m in methods(PormG.backend_handle_type) if m.module in exts]
+    @test sort([nameof(m.module) for m in ms]) == [:PormGLibPQExt, :PormGMySQLExt, :PormGPostgresExt, :PormGSQLiteExt]
+    for m in ms
+      T = m.sig.parameters[2]
+      exact = T isa DataType && T.name === Type.body.name && isconcretetype(T.parameters[1])
+      @test (nameof(m.module), exact) == (nameof(m.module), true)
+      hits = [nameof(A) for A in markers if typeintersect(T, Type{<:A}) !== Union{}]
+      @test (nameof(m.module), length(hits)) == (nameof(m.module), 1)
+    end
+  end
+
   # What: the calls that hand a driver handle, read from a pool's untyped `Vector{Any}` slot, to the
   #   driver: release (and its retire-on-return close), the liveness probe, renewal, close, the
   #   transaction's finalize, and the statement dispatch, on each pool type PormG builds.

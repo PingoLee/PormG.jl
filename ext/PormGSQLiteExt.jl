@@ -329,7 +329,12 @@ end
 
 # #1683: the handle type this extension's pool holds, so `ConnectionPool._with_handle` calls the
 # driver at its concrete type (`backend_handle_type`'s docstring).
-PormG.backend_handle_type(::Type{<:PormG.ConnectionPool.SQLiteConnectionPool}) = SQLite.DB
+# The exact type, not `Type{<:…}` (#1858): `Type{<:X}` intersects every `Type{<:A}` through `Type{Union{}}`,
+# so this method would match, to inference, the `backend_handle_type(P)` call that `_with_handle` makes in
+# an instance compiled for an abstract pool type (a walk's open arm), whatever engine `A` is. Loading this
+# extension then invalidated those instances in another driver's image whenever a second driver loaded
+# after it. The pool type is concrete, so `<:` added nothing a call could reach.
+PormG.backend_handle_type(::Type{PormG.ConnectionPool.SQLiteConnectionPool}) = SQLite.DB
 
 PormG.backend_connect(pool::PormGSQLite; read_only::Bool = false) =
   _create_sqlite_connection(pool.connection_string; read_only = read_only)

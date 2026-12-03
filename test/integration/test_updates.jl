@@ -1,6 +1,11 @@
 if !isdefined(Main, :PormG)
     include("common_setup.jl")
 end
+# The bulk-update testsets seed through the shared bulk scratch helpers. runtests.jl includes them at
+# top level, so load them only when this file runs on its own (#1783, as #1764 did for test_inserts.jl).
+if !isdefined(Main, :_seed_bulk_update_scratch_parents!)
+    include("common_bulk_scratch_setup.jl")
+end
 import Decimals   # #1279: the Decimal a DecimalField reads back as
 
 @testset "Single and Bulk Insert/Update" begin

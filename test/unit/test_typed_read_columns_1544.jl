@@ -137,14 +137,28 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 # The column path allocates O(columns), not O(rows × columns) (#1544)
 # Expected: `_typed_rows` over a PostgreSQL-shaped table allocates the same COUNT at 1 000 and 10 000
-# rows, with and without a parser, and at most a handful (the output vector, the parser tuple).
+# rows, with and without a parser, and at most a handful (the output vector, the parser tuple). Each
+# count is the least of five measurements (#1809: noise from other threads only adds).
 # Matters: this is the issue's acceptance criterion; step 1 allocated ~23 per row on this shape
 # (`test/performance/read_path_list.jl`), and an `Int32` or nullable cell boxed is how it regresses.
 # ─────────────────────────────────────────────────────────────────────────────
 # Measured inside a function: at testset scope the timing itself allocates through globals.
+#
+# The least of five measurements, 1 ms apart (#1809). `@timed`'s count is the difference of two reads of
+# the process-wide GC counters, so an allocation on another thread inside the window is counted too, and
+# such noise only adds. On CI it inflated one 10 000-row measurement by 170-285 now and then. The decode's
+# own count never varies (1 600 measurements in a CI-like process, every one 3 or 15), and a task
+# allocating in bursts on a default thread reproduces the inflation: 23 of 300 single measurements, 0 of
+# 300 minima. No `GC.gc()` before measuring: it resumes every thread at once, which lined such a burst up
+# with the window every time. The minimum is still exact, so a per-row allocation still fails below.
 function _alloc_count1544(cols, parsers)
     _step2_1544(Tc1544Row, cols, parsers)        # compile
-    return Base.gc_alloc_count(@timed(_step2_1544(Tc1544Row, cols, parsers)).gcstats)
+    best = typemax(Int)
+    for _ in 1:5
+        sleep(0.001)
+        best = min(best, Base.gc_alloc_count(@timed(_step2_1544(Tc1544Row, cols, parsers)).gcstats))
+    end
+    return best
 end
 
 @testset "the column path allocates O(columns) (#1544)" begin

@@ -29,13 +29,22 @@
 ##                          cell by cell (A B, then B A, …), so each checkout goes first in half the cells.
 ##   --drivers LIST         comma-separated driver sets. Default: sqlite,sqlite+postgres,postgres,all.
 ##                          A set is drivers joined by `+` (sqlite, postgres, libpq, mysql); `all` is
-##                          libpq+postgres+sqlite+mysql. Each child runs `using <drivers…>, PormG`.
+##                          libpq+postgres+sqlite+mysql. Each child runs `using <drivers…>, PormG`, in the
+##                          set's order. The token `pormg` places PormG itself: `pormg+sqlite+postgres`
+##                          runs `using PormG, SQLite, Postgres`. Loaded last, PormG loads its extensions
+##                          with every driver already in place; loaded first, an extension loads before the
+##                          next driver, whose load can then invalidate its code (#1853).
 ##   --shapes LIST          comma-separated shapes (below). Default: all of them.
 ##   -n N, --n N            fresh processes per cell (default 3).
 ##   --engine E             the database the shapes run on: sqlite, postgres or mysql. Default: SQLite
 ##                          for a set that loads SQLite, else the set's server driver.
 ##   --precompile           per round and checkout, delete PormG's compiled cache (and its extensions')
 ##                          in the checkout's depot and time `using LibPQ, Postgres, SQLite, MySQL, PormG`.
+##   --precompile-drivers LIST
+##                          implies --precompile: time the precompile with each of these driver sets
+##                          instead (comma-separated, as --drivers; default `all`), each from deleted
+##                          caches. A set that loads fewer drivers builds fewer extensions, so after the
+##                          last timed set an untimed `all` load rebuilds the rest before any child runs.
 ##   --trace                run the children with `--trace-compile=stderr --trace-compile-timing` and keep
 ##                          each child's log; the op's window lies between `#FC_BEGIN` and `#FC_END`.
 ##   --work DIR             scratch: one environment and one depot per checkout, the SQLite files, logs
@@ -50,10 +59,16 @@
 ##   --max-load L           wait (up to 10 min) before a child while the 1-minute load average is above
 ##                          L (default 1.5): a foreign process is running.
 ##
-## Each checkout gets an environment `<work>/env-<label>` with PormG from that path (`[sources]`) and the
-## four drivers pinned to the versions this script's own environment resolved, so both sides load the
-## same drivers; any other package whose version differs between the environments is printed. Each one
-## also gets its own depot `<work>/depot-<label>`, stacked on the default ones.
+## Each checkout gets an environment `<work>/env-<label>` with PormG from that path (`[sources]`), and
+## its own depot `<work>/depot-<label>`, stacked on Julia's bundled depots but not on `~/.julia`, so
+## each depot installs every package itself. The first checkout's environment pins the four drivers to
+## the versions this script's own environment resolved, and resolves the rest. Every other checkout's
+## environment starts from that Manifest and keeps every version in it (`Pkg.resolve()` on a copy, with
+## PormG's path changed): identical packages on every side, so a dependency release between two builds
+## cannot move one column (TimeZones 1.22.4 against 1.22.5 confounded a precompile comparison in #1856).
+## When a checkout's `[compat]` refuses that set (`Pkg.resolve` fails rather than move a version), its
+## environment pins only the drivers, and the header says so. The header prints every package whose
+## version differs between the environments.
 ##
 ## Shapes (each first call is the shape's own fresh process; the models are F1's, in `perf_*` tables):
 ##   typed       Race.objects.filter("year" => 2021).list(NamedTuple{(:raceid, :name), …})
@@ -80,6 +95,10 @@
 ## 139 min on a Ryzen 7 5825U with `--precompile` (~7 min per checkout and round of it).
 ##
 ## Measure on a quiet machine: nothing else heavy running, the load average in the header and the TSV.
+## Each timed step (a child, a precompile) reads the logged-in user count `uptime` reports before and
+## after it; the TSV records the larger, and the header names the rounds in which it rose above the
+## count at the start: redo such a round. A precompile row's load average is read after the step, a
+## child's before it.
 ## Identical source measures slightly differently from one checkout path to another; to know the size of
 ## that offset, run the same commit in both paths once (an A/A run) and read it as the table's yardstick.
 
@@ -148,7 +167,7 @@ function parse_opts(args)
                         "shapes" => join(SHAPES, ","), "n" => 3, "engine" => "", "precompile" => false,
                         "trace" => false, "work" => joinpath(tempdir(), "pormg_first_call"),
                         "db-root" => normpath(joinpath(@__DIR__, "..", "integration")), "database" => "",
-                        "max-load" => 1.5)
+                        "max-load" => 1.5, "precompile-drivers" => "all")
   i = 1
   while i <= length(args)
     a = args[i]
@@ -161,6 +180,9 @@ function parse_opts(args)
       error("first_call.jl: $(a) needs a value")
     elseif a in ("-n", "--n")
       o["n"] = parse(Int, args[i += 1])
+    elseif a == "--precompile-drivers"
+      o["precompile-drivers"] = args[i += 1]
+      o["precompile"] = true
     elseif a == "--max-load"
       o["max-load"] = parse(Float64, args[i += 1])
     elseif startswith(a, "--") && haskey(o, a[3:end])
@@ -186,7 +208,16 @@ function default_engine(set::Vector{String}, override::String)
   error("first_call.jl: driver set $(join(set, "+")) loads no driver")
 end
 
-using_expr(set::Vector{String}) = "using " * join([DRIVER_PKGS[d] for d in set], ", ") * ", PormG"
+# `using <drivers…>, PormG`, in the set's order; the `pormg` token puts PormG at its own position.
+using_expr(set::Vector{String}) =
+  "using " * join([d == "pormg" ? "PormG" : DRIVER_PKGS[d] for d in ("pormg" in set ? set : vcat(set, "pormg"))], ", ")
+
+function check_set(set::Vector{String})
+  bad = filter(d -> d != "pormg" && !haskey(DRIVER_PKGS, d), set)
+  isempty(bad) || error("first_call.jl: unknown driver $(join(bad, ", ")) in a set; known: $(join(sort(collect(keys(DRIVER_PKGS))), ", ")), pormg")
+  count(==("pormg"), set) <= 1 || error("first_call.jl: `pormg` appears twice in $(join(set, "+"))")
+  return set
+end
 
 # ── Connection (child and setup) ─────────────────────────────────────────────────────────────────
 
@@ -354,6 +385,12 @@ end
 
 loadavg() = parse.(Float64, split(read("/proc/loadavg", String))[1:3])
 
+# The logged-in user count `uptime` prints (its sessions); -1 when its output carries none.
+function logged_in()
+  m = match(r"(\d+)\s+users?", read(`uptime`, String))
+  return m === nothing ? -1 : parse(Int, m[1])
+end
+
 function write_folders(work::String)
   for (engine, key) in KEYS
     dir = joinpath(work, key)
@@ -391,28 +428,80 @@ function julia_cmd(o, label, env_dir, args::Vector{String}; flags::Vector{String
                 "PORMG_POSTGRES_DRIVER" => nothing)
 end
 
-function make_env(o, label, path, pins)
+env_project(path::String) = """
+  [deps]
+  PormG = "$(PORMG_UUID)"
+  $(join(["$(n) = \"$(u)\"" for (n, u) in sort(collect(DRIVER_UUIDS))], "\n"))
+
+  [sources]
+  PormG = {path = "$(path)"}
+  """
+
+# Builds `<work>/env-<label>` and returns it with how its packages were pinned. `base` is the first
+# checkout's environment, or `nothing` for that one: it resolves with the drivers pinned. Every other
+# one copies `base`'s Manifest, PormG's path changed, and `Pkg.resolve()` keeps each version in it or
+# fails; on a failure (the checkout's `[compat]` refuses the set) it pins only the drivers, as the
+# first one does.
+function make_env(o, label, path, pins, base::Union{Nothing, Tuple{String, String}})
   env_dir = joinpath(o["work"], "env-$(label)")
   mkpath(env_dir)
-  project = """
-    [deps]
-    PormG = "$(PORMG_UUID)"
-    $(join(["$(n) = \"$(u)\"" for (n, u) in sort(collect(DRIVER_UUIDS))], "\n"))
-
-    [sources]
-    PormG = {path = "$(path)"}
-    """
+  project = env_project(path)
   stamp = joinpath(env_dir, "pins.txt")
-  want = project * string(sort(collect(pins)))
-  if !(isfile(stamp) && read(stamp, String) == want && isfile(joinpath(env_dir, "Manifest.toml")))
+  refused = joinpath(env_dir, "refused.txt")
+  manifest = joinpath(env_dir, "Manifest.toml")
+  # The checkout's own Project.toml is in both keys: its [compat] decides what resolves.
+  key(s) = string(hash(s); base = 16)
+  own = key(read(joinpath(path, "Project.toml"), String))
+  if base !== nothing
+    base_label, base_dir = base
+    copied = "every package as `$(base_label)`"
+    want = project * own * " copy of " * key(read(joinpath(base_dir, "Manifest.toml"), String))
+    isfile(stamp) && read(stamp, String) == want && isfile(manifest) && return env_dir, copied
+    # A set this checkout already refused is not resolved again: it goes straight to the drivers' pins,
+    # whose stamp below then finds the environment built.
+    if !(isfile(refused) && read(refused, String) == want)
+      rm(stamp; force = true)
+      rm(refused; force = true)
+      write(joinpath(env_dir, "Project.toml"), project)
+      base_manifest = TOML.parsefile(joinpath(base_dir, "Manifest.toml"))
+      base_manifest["deps"]["PormG"][1]["path"] = path
+      open(io -> TOML.print(io, base_manifest; sorted = true), manifest, "w")
+      # A fresh depot has no registry, and `Pkg.resolve` does not install one as `Pkg.add` does. Only a
+      # resolver error (the checkout's `[compat]` refuses a version) leads to the fallback, exit code 3.
+      code = """
+        using Pkg
+        isempty(Pkg.Registry.reachable_registries()) && Pkg.Registry.add("General")
+        try
+          Pkg.resolve()
+        catch e
+          e isa Pkg.Resolve.ResolverError || rethrow()
+          showerror(stderr, e); println(stderr)
+          exit(3)
+        end
+        Pkg.instantiate()
+        """
+      proc = run(ignorestatus(julia_cmd(o, label, env_dir, ["-e", code])))
+      if success(proc)
+        write(stamp, want)
+        return env_dir, copied
+      end
+      proc.exitcode == 3 || error("first_call.jl: building the environment for $(label) from the first one's Manifest failed; its output is above")
+      write(refused, want)
+      println(stderr, "first_call.jl: $(label)'s [compat] refuses the first environment's package set " *
+                      "(the resolve error is above); its environment pins only the drivers")
+    end
+  end
+  want = project * own * string(sort(collect(pins)))
+  if !(isfile(stamp) && read(stamp, String) == want && isfile(manifest))
     write(joinpath(env_dir, "Project.toml"), project)
-    rm(joinpath(env_dir, "Manifest.toml"); force = true)
+    rm(manifest; force = true)
     specs = join(["Pkg.PackageSpec(name = \"$(n)\", version = v\"$(v)\")" for (n, v) in pins], ", ")
     checked_run(julia_cmd(o, label, env_dir, ["-e", "using Pkg; Pkg.add([$(specs)]); Pkg.instantiate()"]),
                 "building the environment for $(label)")
     write(stamp, want)
   end
-  return env_dir
+  return env_dir, base === nothing ? "the drivers pinned, the rest resolved" :
+                  "only the drivers pinned: its [compat] refuses the first environment's set"
 end
 
 function env_versions(env_dir)
@@ -450,7 +539,11 @@ function main(args)
   mkpath(work)
   logdir = joinpath(work, "logs-" * Dates.format(now(), "yyyymmdd-HHMMSS"))
   mkpath(logdir)
-  sets = [driver_set(s) for s in split(o["drivers"], ",")]
+  sets = [check_set(driver_set(s)) for s in split(o["drivers"], ",")]
+  # Each timed precompile set, by its name in the list; `all` last when it is there, so its load rebuilds
+  # every extension a smaller set left out.
+  psets = [(String(n), check_set(driver_set(n))) for n in split(o["precompile-drivers"], ",")]
+  sort!(psets; by = p -> p[1] == "all")
   shapes = [String(s) for s in split(o["shapes"], ",")]
   all(in(SHAPES), shapes) || error("first_call.jl: unknown shape in --shapes; known: $(join(SHAPES, ", "))")
   engines = unique(default_engine(s, o["engine"]) for s in sets)
@@ -459,7 +552,11 @@ function main(args)
   write_folders(work)
   pins = driver_pins()
   println(stderr, "first_call.jl: environments (drivers pinned to $(join(["$(k) $(v)" for (k, v) in sort(collect(pins))], ", ")))")
-  envs = Dict(label => make_env(o, label, path, pins) for (label, path) in o["checkout"])
+  labels = first.(o["checkout"])
+  envs, pinning = Dict{String, String}(), Dict{String, String}()
+  for (label, path) in o["checkout"]
+    envs[label], pinning[label] = make_env(o, label, path, pins, isempty(envs) ? nothing : (labels[1], envs[labels[1]]))
+  end
   # Setup: the seeded SQLite file, the server tables; then one load per checkout and set so every
   # cache exists before anything is timed.
   for engine in engines
@@ -472,33 +569,48 @@ function main(args)
   end
   tsv = joinpath(work, "results-" * Dates.format(now(), "yyyymmdd-HHMMSS") * ".tsv")
   io = open(tsv, "w")
-  println(io, "round\tcheckout\tset\tengine\tshape\tusing_s\tsetup_s\tfirst_s\tcompile_s\trecompile_s\tgc_s\tsecond_ms\twall_s\tload1")
-  load_start, t_start = loadavg(), time()
-  loads = Float64[]
+  println(io, "round\tcheckout\tset\tengine\tshape\tusing_s\tsetup_s\tfirst_s\tcompile_s\trecompile_s\tgc_s\tsecond_ms\twall_s\tload1\tusers")
+  load_start, t_start, users_start = loadavg(), time(), logged_in()
+  loads, users = Float64[], Int[]
+  busy_rounds = Set{Int}()   # rounds in which a timed step ran with more logins than at the start
+  # Read before and after every timed step: a login that comes and goes during a step is seen. -1
+  # (`uptime` printed no count) is recorded but flags nothing.
+  function note_users!(r)
+    n = logged_in()
+    n >= 0 && push!(users, n)
+    users_start >= 0 && n > users_start && push!(busy_rounds, r)
+    return n
+  end
   cells = Dict{Tuple{String, String, String}, Vector{Float64}}()
   usings = Dict{Tuple{String, String}, Vector{Float64}}()
   failed = Dict{Tuple{String, String, String}, Int}()
-  labels = first.(o["checkout"])
   for r in 1:o["n"]
     order = isodd(r) ? labels : reverse(labels)
     if o["precompile"]
       for label in order
-        wait_quiet(o["max-load"])
-        compiled = joinpath(work, "depot-$(label)", "compiled", "v$(VERSION.major).$(VERSION.minor)")
-        isdir(compiled) && foreach(d -> startswith(d, "PormG") && rm(joinpath(compiled, d); recursive = true), readdir(compiled))
-        t0 = time()
-        ok = success(run(ignorestatus(julia_cmd(o, label, envs[label], ["-e", using_expr(copy(ALL_ORDER))]))))
-        dt = time() - t0
-        ok || error("first_call.jl: the precompile of $(label) failed (round $(r)); its output is above")
-        # Julia reads caches from every depot in the path: a valid PormG cache in a default depot would
-        # make this a load, not a compile. The compile writes PormG's cache into this checkout's depot.
-        fresh = joinpath(compiled, "PormG")
-        isdir(fresh) && any(f -> mtime(joinpath(fresh, f)) >= t0, readdir(fresh)) ||
-          error("first_call.jl: the precompile of $(label) wrote no cache into its depot: it loaded one from " *
-                "another depot. Remove PormG's cache for $(o["checkout"][findfirst(==(label), first.(o["checkout"]))][2]) there.")
-        push!(get!(cells, (label, "all", "precompile"), Float64[]), dt)
-        println(io, "$(r)\t$(label)\tall\t-\tprecompile\t\t\t$(round(dt; digits = 1))\t\t\t\t\t$(round(dt; digits = 1))\t$(loadavg()[1])")
-        flush(io)
+        for (pname, pset) in psets
+          wait_quiet(o["max-load"])
+          u = note_users!(r)
+          compiled = joinpath(work, "depot-$(label)", "compiled", "v$(VERSION.major).$(VERSION.minor)")
+          isdir(compiled) && foreach(d -> startswith(d, "PormG") && rm(joinpath(compiled, d); recursive = true), readdir(compiled))
+          t0 = time()
+          ok = success(run(ignorestatus(julia_cmd(o, label, envs[label], ["-e", using_expr(pset)]))))
+          dt = time() - t0
+          u = max(u, note_users!(r))
+          ok || error("first_call.jl: the precompile of $(label) with $(pname) failed (round $(r)); its output is above")
+          # Julia reads caches from every depot in the path: a valid PormG cache in a default depot would
+          # make this a load, not a compile. The compile writes PormG's cache into this checkout's depot.
+          fresh = joinpath(compiled, "PormG")
+          isdir(fresh) && any(f -> mtime(joinpath(fresh, f)) >= t0, readdir(fresh)) ||
+            error("first_call.jl: the precompile of $(label) wrote no cache into its depot: it loaded one from " *
+                  "another depot. Remove PormG's cache for $(o["checkout"][findfirst(==(label), first.(o["checkout"]))][2]) there.")
+          push!(get!(cells, (label, pname, "precompile"), Float64[]), dt)
+          println(io, "$(r)\t$(label)\t$(pname)\t-\tprecompile\t\t\t$(round(dt; digits = 1))\t\t\t\t\t$(round(dt; digits = 1))\t$(loadavg()[1])\t$(u)")
+          flush(io)
+        end
+        # A smaller set built only its own extensions: the children must not pay for the rest.
+        issubset(ALL_ORDER, last(psets)[2]) ||
+          checked_run(julia_cmd(o, label, envs[label], ["-e", using_expr(copy(ALL_ORDER))]), "rebuilding every cache for $(label)")
       end
     end
     for (k, (set, shape)) in enumerate(Iterators.product(sets, shapes)), label in (isodd(r + k) ? reverse(labels) : labels)
@@ -506,27 +618,30 @@ function main(args)
       wait_quiet(o["max-load"])
       l1 = loadavg()[1]
       push!(loads, l1)
+      u = note_users!(r)
       res, wall = run_child(o, label, envs[label], set, engine, shape, logdir, r)
+      u = max(u, note_users!(r))
       s = join(set, "+")
       if res === nothing
         failed[(label, s, shape)] = get(failed, (label, s, shape), 0) + 1
-        println(io, "$(r)\t$(label)\t$(s)\t$(engine)\t$(shape)\tn/a\t\t\t\t\t\t\t$(round(wall; digits = 1))\t$(l1)")
+        println(io, "$(r)\t$(label)\t$(s)\t$(engine)\t$(shape)\tn/a\t\t\t\t\t\t\t$(round(wall; digits = 1))\t$(l1)\t$(u)")
       else
         push!(get!(cells, (label, s, shape), Float64[]), parse(Float64, res[4]))
         push!(get!(usings, (label, s), Float64[]), parse(Float64, res[2]))
-        println(io, "$(r)\t$(label)\t$(s)\t$(engine)\t$(shape)\t", join(res[2:end], "\t"), "\t$(round(wall; digits = 1))\t$(l1)")
+        println(io, "$(r)\t$(label)\t$(s)\t$(engine)\t$(shape)\t", join(res[2:end], "\t"), "\t$(round(wall; digits = 1))\t$(l1)\t$(u)")
       end
       flush(io)
     end
   end
   close(io)
-  report(stdout, o, sets, shapes, labels, cells, usings, failed, envs, load_start, loads, time() - t_start, tsv)
+  ulog = (start = users_start, seen = users, busy = sort(collect(busy_rounds)))
+  report(stdout, o, sets, shapes, labels, cells, usings, failed, envs, pinning, psets, load_start, loads, ulog, time() - t_start, tsv)
 end
 
 cell(v) = isempty(v) ? "n/a" : length(v) == 1 ? @sprintf("%.2f", v[1]) :
           @sprintf("%.2f [%.2f–%.2f]", median(v), minimum(v), maximum(v))
 
-function report(io, o, sets, shapes, labels, cells, usings, failed, envs, load_start, loads, elapsed, tsv)
+function report(io, o, sets, shapes, labels, cells, usings, failed, envs, pinning, psets, load_start, loads, ulog, elapsed, tsv)
   git(p, args...) = (out = IOBuffer(); success(pipeline(ignorestatus(`git -C $(p) $(args)`); stdout = out, stderr = devnull)) ?
                      strip(String(take!(out))) : "not a git checkout")
   commit(p) = git(p, "describe", "--tags", "--always") * " (" * git(p, "rev-parse", "--short", "HEAD") * ")"
@@ -538,17 +653,24 @@ function report(io, o, sets, shapes, labels, cells, usings, failed, envs, load_s
   vers = Dict(l => env_versions(envs[l]) for l in labels)
   first_env = vers[first(labels)]
   println(io, "- Drivers: ", join(["$(n) $(get(first_env, n, "-"))" for n in sort(collect(keys(DRIVER_UUIDS)))], ", "))
-  diffs = [n for n in keys(first_env) if any(get(vers[l], n, nothing) != first_env[n] for l in labels) && n != "PormG"]
-  isempty(diffs) || println(io, "- Packages whose version differs between the environments: ",
+  println(io, "- Environments: ", join(["`$(l)` $(pinning[l])" for l in labels], "; "))
+  diffs = [n for n in union((keys(v) for v in values(vers))...) if any(get(vers[l], n, nothing) != get(first_env, n, nothing) for l in labels) && n != "PormG"]
+  println(io, "- Packages whose version differs between the environments: ", isempty(diffs) ? "none" :
                             join(["$(n) (" * join(["$(l) $(get(vers[l], n, "-"))" for l in labels], ", ") * ")" for n in sort(diffs)], "; "))
   for f in sort(filter(f -> startswith(f, "server-"), readdir(o["work"])))
     println(io, "- Server: ", strip(read(joinpath(o["work"], f), String)))
   end
   println(io, "- Load average at start $(join(load_start, " ")); before each child min $(minimum(loads; init = Inf)), max $(maximum(loads; init = -Inf))")
+  println(io, "- Logged-in users (`uptime`) at start $(ulog.start < 0 ? "unknown" : ulog.start); " *
+              (isempty(ulog.seen) ? "around each timed step unknown" :
+               "before and after each timed step min $(minimum(ulog.seen)), max $(maximum(ulog.seen))") *
+              (isempty(ulog.busy) ? "" : "; **more than at the start in round(s) $(join(ulog.busy, ", ")): redo them**"))
   println(io, "- Elapsed $(round(elapsed / 60; digits = 1)) min; raw results `$(tsv)`")
   if o["precompile"]
-    println(io, "- Precompile with every driver (PormG's and its extensions' caches deleted), s: ",
-            join(["`$(l)` " * cell(get(cells, (l, "all", "precompile"), Float64[])) for l in labels], ", "))
+    for (pname, _) in psets
+      println(io, "- Precompile with $(pname == "all" ? "every driver" : pname) (PormG's and its extensions' caches deleted), s: ",
+              join(["`$(l)` " * cell(get(cells, (l, pname, "precompile"), Float64[])) for l in labels], ", "))
+    end
   end
   println(io)
   header = ["shape"]

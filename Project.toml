@@ -33,6 +33,7 @@ PormGMySQLExt = "MySQL"
 PormGPostgresExt = "Postgres"
 PormGReviseExt = "Revise"
 PormGSQLiteExt = "SQLite"
+PormGSQLitePostgresExt = ["SQLite", "Postgres"]
 
 [compat]
 Aqua = "0.8.14"

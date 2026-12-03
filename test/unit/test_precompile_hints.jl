@@ -160,12 +160,35 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# The SQLite + Postgres.jl combination extension: it loaded, and its two submodules are inert (#1853)
+# `PormGSQLitePostgresExt` re-runs the SQLite workload and the PostgreSQL terminal workload once both
+# drivers have loaded, each on its own submodule, which IS serialized. A throwing step blocks the extension
+# from loading, as quietly as the others (`using SQLite, Postgres` still succeeds), so the lookup is the
+# check; each workload's `finally` must leave its submodule as the single-driver extensions' are.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "SQLite + Postgres.jl extension loaded, and its image carries no workload state (#1853)" begin
+  ext = Base.get_extension(PormG, :PormGSQLitePostgresExt)
+  @test ext !== nothing
+  if ext !== nothing
+    for pm in (ext._SQLiteModels, ext._PostgresModels)
+      record = PormG.Models._model_set(pm)
+      @test record isa PormG.Models.ModelSet
+      @test record.key === nothing && record.load_root === nothing && record.folder === nothing
+      @test isempty(record.models) && isempty(record.bindings)
+      for n in (:Driver, :Constructor, :Race, :Result)
+        @test isdefined(pm, n) && getglobal(pm, n) === nothing
+      end
+    end
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # The PostgreSQL terminal workload stays out of PormG's own workload (#1732)
 # Run from PormG's workload (#1712's step 6), it compiled before any driver loaded, and `using
 # Postgres` / `using LibPQ` invalidated it: a Nitro app's first `list` cost 17.9 s, tagged
 # `# recompile`. It belongs to the extensions' workloads, which compile after the driver.
 # ─────────────────────────────────────────────────────────────────────────────
-@testset "PormG workload does not run the server terminal workload (#1732, #1737)" begin
+@testset "PormG workload does not run the server terminal workload or the SQLite one (#1732, #1737, #1853)" begin
   # Nothing in src/ calls it: the one occurrence of the call spelling is its own definition.
   calls = String[]
   for (root, _, files) in walkdir(joinpath(pkgdir(PormG), "src")), f in files
@@ -193,6 +216,21 @@ end
   end
   @test occursin("PormG._offline_mysql_workload(_PrecompileModels",
                  read(joinpath(pkgdir(PormG), "ext", "PormGMySQLExt.jl"), String))
+  # The SQLite workload executes statements, so only an extension with SQLite loaded can run it (#1853):
+  # src/ holds its definition and nothing else, and both SQLite extensions call it.
+  sqlite_calls = String[]
+  for (root, _, files) in walkdir(joinpath(pkgdir(PormG), "src")), f in files
+    endswith(f, ".jl") || continue
+    for (n, line) in enumerate(eachline(joinpath(root, f)))
+      occursin("_sqlite_executed_workload(", line) && push!(sqlite_calls, "$(f):$(n): $(strip(line))")
+    end
+  end
+  @test length(sqlite_calls) == 1 && occursin("function _sqlite_executed_workload(", only(sqlite_calls))
+  @test occursin("PormG._sqlite_executed_workload(_PrecompileModels",
+                 read(joinpath(pkgdir(PormG), "ext", "PormGSQLiteExt.jl"), String))
+  combo = read(joinpath(pkgdir(PormG), "ext", "PormGSQLitePostgresExt.jl"), String)
+  @test occursin("PormG._sqlite_executed_workload(_SQLiteModels)", combo)
+  @test occursin("PormG._offline_postgres_workload(_PostgresModels", combo)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -213,9 +251,20 @@ end
   i6 = findfirst("function _offline_postgres_workload", _PRECOMPILE_SRC)
   @test i6 !== nothing
   if i6 !== nothing
-    body = split(_PRECOMPILE_SRC[first(i6):end], "# ── Snoop-generated precompile hints")[1]
+    body = split(split(_PRECOMPILE_SRC[first(i6):end], "# ── Snoop-generated precompile hints")[1],
+                 "# ── The SQLite workload, executed")[1]
     # Its one `try` is the cleanup's `try … finally`; no `catch` swallows a failed render.
     @test !occursin(r"^\s*catch\b"m, body)
+  end
+  # The SQLite workload (moved here from its extension, #1853) reaches the two failures every application
+  # meets, so it has two `catch`es; each rethrows anything but the one error it is there to reach.
+  i7 = findfirst("function _sqlite_executed_workload", _PRECOMPILE_SRC)
+  @test i7 !== nothing
+  if i7 !== nothing
+    sqlite = split(_PRECOMPILE_SRC[first(i7):end], "# ── Snoop-generated precompile hints")[1]
+    catches = collect(eachmatch(r"^\s*catch\b.*\n\s*(.*)$"m, sqlite))
+    @test length(catches) == 2
+    @test all(m -> occursin(r"^e isa \w+ \|\| rethrow\(\)$", strip(m[1])), catches)
   end
 end
 
@@ -496,6 +545,104 @@ println("_bulk_update_frame on the pool\t", native_at(QB._bulk_update_frame, 5, 
     lines = filter(!isempty, split(String(take!(out)), '\n'))
     @test length(lines) == 5
     @test filter(l -> !endswith(l, "\ttrue"), lines) == String[]
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SQLite + Postgres.jl: the typed read's chain and the bulk update survive the second driver (#1853)
+# With SQLite alone, a first typed read took 1.3 s and a first `bulk_update` 0.05 s; with Postgres.jl
+# loaded beside it, 28 s each (#1855's first-call script). Loading the second driver invalidated about
+# 800 PormG instances the first read then compiled again: the query build's nodes (`_get_filter_query`,
+# `_select_field_part`, `_render_on_conditions`, which take no pool type, so one copy serves both pools),
+# `get_settings` on each pool, and the bulk update's pipeline on the SQLite pool. `PormGSQLitePostgresExt`
+# compiles them again once both drivers have loaded. In a fresh process that has loaded only PormG, SQLite
+# and Postgres.jl and called nothing, each must hold a code instance valid in this world with native
+# code. The extensions' images each provide one for the same instance, so the valid one is not
+# always first: the check walks the instance's whole chain (`ci.next`), which a check of `mi.cache` alone
+# would find invalid on this branch too. Four load orders are checked, PormG first or last and either driver
+# first: the order decides which images' code instances a later load invalidates. Three hold every line. The
+# fourth, PormG then Postgres.jl then SQLite, does not: there the build nodes and `_bulk_update_frame` have
+# no valid native code, so it is `@test_broken`, recorded until a change covers it (#1853). On main every
+# line is false in all four orders, and with SQLite alone every one is true. A matched instance holding only inference results (no native code) fails
+# the check: that is the safe side, and a future harmless change of that kind turns it red. Skipped under
+# code coverage, as above.
+# ─────────────────────────────────────────────────────────────────────────────
+const _SQLITE_POSTGRES_IMAGE_1853 = raw"""
+const QB = PormG.QueryBuilder
+const CP = PormG.ConnectionPool
+function valid(mi)
+  isdefined(mi, :cache) || return false
+  ci = mi.cache
+  while true
+    ci.max_world == typemax(UInt) && ci.invoke != C_NULL && return true
+    isdefined(ci, :next) || return false
+    ci = ci.next
+  end
+end
+function native_exact(f, sig)
+  for m in methods(f), mi in Base.specializations(m)
+    mi isa Core.MethodInstance && mi.specTypes == Tuple{Core.Typeof(f), sig...} && return valid(mi)
+  end
+  return false
+end
+# Every instance of a method of `mod` named `name` (its keyword body `#name#N` included) whose signature
+# holds each of `Ts`: at least one, and each with native code.
+function native_named(mod, name, Ts...)
+  found = false
+  for n in names(mod; all = true)
+    isdefined(mod, n) || continue
+    f = getglobal(mod, n)
+    f isa Function || continue
+    for m in methods(f)
+      replace(string(m.name), r"^#+|#\d+$" => "") == name || continue
+      for mi in Base.specializations(m)
+        mi isa Core.MethodInstance || continue
+        st = Base.unwrap_unionall(mi.specTypes)
+        st isa DataType && all(T -> T in st.parameters, Ts) || continue
+        valid(mi) || return false
+        found = true
+      end
+    end
+  end
+  return found
+end
+const I = QB.InstructionObject
+println("PormGSQLitePostgresExt loaded\t", Base.get_extension(PormG, :PormGSQLitePostgresExt) !== nothing)
+println("_get_filter_query OperObject\t", native_exact(QB._get_filter_query, (QB.OperObject, I)))
+println("_get_filter_query String\t", native_exact(QB._get_filter_query, (String, I)))
+println("_select_field_part FObject\t", native_exact(QB._select_field_part, (QB.FObject, I, Nothing)))
+println("_render_on_conditions ModelJoin\t", native_exact(QB._render_on_conditions, (I, QB.ModelJoin)))
+for (label, P) in (("SQLite", CP.SQLiteConnectionPool), ("Postgres.jl", CP.PostgresConnectionPool{:postgres})),
+    H in (QB.ObjectHandler, QB.SQLObjectQuery)
+  println("get_settings($(nameof(H))) on the $(label) pool\t", native_named(QB, "get_settings", P, H))
+end
+println("_bulk_update_frame on the SQLite pool\t", native_named(QB, "_bulk_update_frame", CP.SQLiteConnectionPool))
+println("_bulk_update on the SQLite pool\t", native_named(QB, "_bulk_update", CP.SQLiteConnectionPool))
+"""
+
+@testset "SQLite + Postgres.jl: the typed read's chain and the bulk update are valid with both drivers loaded (#1853)" begin
+  if Base.JLOptions().code_coverage != 0
+    @test_skip "the check needs the package images' native code, which coverage turns off"
+  else
+    for (order, covered) in (("PormG, SQLite, Postgres", true), ("SQLite, Postgres, PormG", true),
+                             ("Postgres, SQLite, PormG", true), ("PormG, Postgres, SQLite", false))
+      script = tempname() * ".jl"
+      write(script, "using $(order)\n" * _SQLITE_POSTGRES_IMAGE_1853)
+      out, err = IOBuffer(), IOBuffer()
+      cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`
+      ok = success(pipeline(cmd; stdout = out, stderr = err))
+      rm(script; force = true)
+      @test ok || (@info "the image check's process failed" order stderr = String(take!(err)); false)
+      lines = filter(!isempty, split(String(take!(out)), '\n'))
+      @test (order, length(lines)) == (order, 11)
+      # Printed on a failure, so the red run names each instance the image does not carry, and the order.
+      missing_code = filter(l -> !endswith(l, "\ttrue"), lines)
+      if covered
+        @test (order, missing_code) == (order, String[])
+      else
+        @test_broken isempty(missing_code)
+      end
+    end
   end
 end
 

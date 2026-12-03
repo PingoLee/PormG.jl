@@ -303,6 +303,213 @@ function _offline_terminal_workload(mod::Module, key::String,
   return nothing
 end
 
+# ── The SQLite workload, executed (#1694, #1853) ────────────────────────────
+#
+# Real statements against a throwaway SQLite file: every write, bulk write, read format, update and
+# delete an application starts with, and the two failures every application meets. `PormGSQLiteExt`
+# runs it from its own workload, after SQLite and its dependencies have loaded, and so does
+# `PormGSQLitePostgresExt`, after SQLite AND Postgres.jl have loaded (#1853): Postgres.jl's dependencies
+# (DataDecimals, WeakRefStrings, ConcurrentUtilities, …) add methods to generics this chain calls with
+# arguments inference cannot name, so loading Postgres.jl beside SQLite invalidated what `PormGSQLiteExt`
+# compiled here, and every first read in that process recompiled the build and read chains (26–29 s).
+# Run again in the combination's workload, the code is compiled against the final method table, and the
+# combination's image holds it. A driver loaded after both can still invalidate it; that case is not
+# covered (#1853).
+#
+# Here and not in the extension so both workloads run the same statements: a copy would drift. It
+# needs no driver name: the pool is PormG's `SQLiteConnectionPool`, and its statements reach SQLite
+# through the extension's `backend_*` methods, which are loaded wherever this runs.
+#
+# This runs in the precompile worker for the EXTENSION's cache — the one place PormG can execute a
+# statement at precompile time, because only here is a driver guaranteed to be loaded.
+# PormG's own workload (the top of this file) has no driver, so it stops at `show_query`: it compiles no
+# parameter binding, no async fetch path, no row assembly, no `:row`/`:dict`/`:json` shaper and no
+# transaction. Running here also means the code is compiled after SQLite and its dependencies have
+# loaded, so their methods cannot invalidate it; the PostgreSQL extensions run their workload here
+# for that reason (#1732).
+#
+# The approach is Nitro.jl's (`src/precompile.jl` there): drive the PUBLIC surface end to end, the
+# way an application does, instead of naming internal methods. Nitro drives `internalrequest`
+# without a socket; this drives `Model.objects` against a temp file with no server. What that buys
+# over snooped `precompile(...)` directives is that nothing here can go stale silently — the hints
+# this replaced referred to anonymous closures by generated number (`#106#107`), and by the time
+# they were removed three of the four no longer existed and the fourth named a different closure.
+# A renamed method here is an error at precompile time, and so is a workload step that throws:
+# PrecompileTools lets it propagate and Julia declines to load the extension. That last part is
+# quiet — `using SQLite` still succeeds — so `test/unit/test_precompile_hints.jl` asserts the
+# extension loaded, which is what turns a broken workload into a red unit run.
+#
+# Measured on Julia 1.12.7 with `test/performance/time_to_first_query.jl`, one fresh process per
+# run, against models this workload does NOT define, registered the way `@import_models` registers
+# them (so what it reports is what carries over to an application's own models): first-use
+# latency across 15 steps — DDL, model definition and registration, 12 query operations — fell
+# from 24.5 s to 2.3 s (median of three processes each side, on a machine running other sessions:
+# before 23.6–25.5 s, after 2.30–2.39 s). The price: the extension's precompile went from ~3 s to
+# ~40 s (38–48 s with that load), paid once per install, and `using PormG, SQLite` loads ~0.1–0.2 s
+# slower from the larger cache image — paid every start, and under 1% of what the first requests
+# save.
+#
+# Honest scope, the same split Nitro's file documents:
+#   * SQLite rows arrive as `NamedTuple`s typed by the query's column names and types, so code
+#     specialized on a row is specialized on ONE query shape. The remaining ~2 s is spread over
+#     the first `create`s, the first `:json`, the first joined and aggregate reads — the steps
+#     that materialize a row type this workload never produced — which is the per-application
+#     share no workload can pay in advance. The shared machinery no longer costs anything.
+#   * PostgreSQL gets the query build and the terminals from its own extensions' workloads
+#     (`PormG._offline_postgres_workload`, #1732), rendered with `show_query = :sql` on an offline
+#     key. Statement execution cannot be driven there without a server, which is this workload's
+#     version of Nitro's "no socket" rule: warming it is worth doing, doing it with a live
+#     connection is not.
+#
+# Temp directory and pool are created and torn down INSIDE the workload: a module-body side effect
+# would run only in the precompile worker (#203), and the config key must not be serialized.
+#
+# `mod` is a submodule of the calling extension, for the reasons its `_PrecompileModels` comment gives.
+function _sqlite_executed_workload(mod::Module)
+  mktempdir() do dir
+    key = dir   # `set_models(mod, dir)` resolves its connection by this folder
+    pool = ConnectionPool.SQLiteConnectionPool(joinpath(dir, "precompile.sqlite"); pool_size = 1)
+    config[key] = Configuration.Settings(
+      connections = pool, db_def_folder = dir, change_data = true)
+    try
+      Core.eval(mod, quote
+        import PormG.Models
+        Driver = Models.Model("driver",
+          driverid = Models.IDField(),
+          code = Models.CharField(max_length = 3, null = true),
+          forename = Models.CharField(max_length = 255),
+          surname = Models.CharField(max_length = 255),
+          dob = Models.DateField(null = true))
+        Constructor = Models.Model("constructor",
+          constructorid = Models.IDField(),
+          name = Models.CharField(max_length = 255, unique = true))
+        Race = Models.Model("race",
+          raceid = Models.IDField(),
+          year = Models.IntegerField(),
+          name = Models.CharField(max_length = 255),
+          date = Models.DateField(),
+          start_at = Models.DateTimeField(null = true))
+        Result = Models.Model("result",
+          resultid = Models.IDField(),
+          driverid = Models.ForeignKey(Driver, pk_field = "driverid", on_delete = "CASCADE"),
+          constructorid = Models.ForeignKey(Constructor, pk_field = "constructorid", on_delete = "RESTRICT"),
+          grid = Models.IntegerField(),
+          points = Models.FloatField())
+        # #1602: the set `set_models` reads. Interpolated: the block's macros expand before its
+        # `import PormG.Models` runs, so `Models.@models` would not resolve here.
+        $(Models._model_set_declaration([:Driver, :Constructor, :Race, :Result]))
+      end)
+      # `invokelatest`: the bindings are newer than this code's world, the rule `@import_models`
+      # handles the same way (#211).
+      Base.invokelatest(Models.set_models, mod, dir)
+      Driver, Constructor, Race, Result =
+        (Base.invokelatest(getglobal, mod, n) for n in (:Driver, :Constructor, :Race, :Result))
+
+      # The tables come from PormG's own DDL, not a hand-written CREATE: the first draft of this
+      # workload wrote its own, left out AUTOINCREMENT, and `bulk_insert` then failed on the
+      # missing `sqlite_sequence` table. A workload must exercise the schema migrations produce.
+      for m in (Driver, Constructor, Race, Result)
+        ConnectionPool.fetch(pool, Dialect.create_table(pool, m))
+      end
+
+      # ── Writes: row-level, bulk, and inside a transaction ──
+      Driver.objects.create("driverid" => 1, "code" => "SEN", "forename" => "Ayrton",
+                            "surname" => "Senna", "dob" => Dates.Date(1960, 3, 21))
+      Driver.objects.create("driverid" => 2, "forename" => "Alain", "surname" => "Prost")
+      run_in_transaction(key) do
+        Constructor.objects.create("constructorid" => 1, "name" => "McLaren")
+        # Any Tables.jl table (#1344); the pipeline past `_bulk_frame` does not specialize on its type.
+        QueryBuilder.bulk_insert(Result.objects,
+          (resultid = [1, 2], driverid = [1, 2], constructorid = [1, 1], grid = [1, 2], points = [9.0, 6.0]))
+      end
+      # A float through `create`, and a `DateTime` on insert and on update (#1732): each value type is
+      # its own `validate_field_data` specialization. PormG's own workload compiled the float one
+      # before #1732 moved the PostgreSQL terminals into their extensions.
+      Result.objects.create("resultid" => 3, "driverid" => 1, "constructorid" => 1, "grid" => 3, "points" => 4.0)
+      Race.objects.create("raceid" => 1, "year" => 1988, "name" => "Japanese Grand Prix",
+                          "date" => Dates.Date(1988, 10, 30), "start_at" => Dates.DateTime(1988, 10, 30, 4, 0))
+      Race.objects.filter("raceid" => 1).update("start_at" => Dates.DateTime(1988, 10, 30, 5, 0))
+      # `defaults` built at run time is a `Vector{Pair{String,Any}}` (#1732), on a text lookup and an
+      # integer one; both miss and insert.
+      Constructor.objects.get_or_create("name" => "Williams"; defaults = Pair{String, Any}["constructorid" => 2])
+      Driver.objects.get_or_create("driverid" => 3;
+        defaults = Pair{String, Any}["forename" => "Lewis", "surname" => "Hamilton", "dob" => Dates.Date(1985, 1, 7)])
+      # The bulk writes from a `Vector` of `NamedTuple`s, and `update_or_create` on a miss and then a hit (#1694).
+      # Since #1814 and #1821 a bulk write's pipeline past its source is compiled once for every table type, and
+      # `update_or_create`'s statement runner once for every model, so these calls pay an application's first
+      # ones on its own models (test/unit/test_precompile_hints.jl pins it). Measured with SQLite the only driver,
+      # each first call in a fresh process: `bulk_insert` 0.44 → 0.11 s, `bulk_update` 4.1 → 0.11 s,
+      # `update_or_create` 1.19 → 0.01 s; this extension's precompile +7 s, its image +5.2 MB, `using PormG,
+      # SQLite` +0.02 s. With a second driver loaded none of the three gains: their first calls cost 8–29 s there,
+      # on the base too.
+      QueryBuilder.bulk_insert(Race.objects, [(raceid = 2, year = 1989, name = "Japanese Grand Prix", date = Dates.Date(1989, 10, 22))])
+      QueryBuilder.bulk_update(Result.objects, [(resultid = 1, points = 10.0), (resultid = 2, points = 7.0)];
+                     columns = ["points"], match_on = ["resultid"])
+      for _ in 1:2
+        Driver.objects.update_or_create("driverid" => 4;
+          defaults = Pair{String, Any}["forename" => "Nigel", "surname" => "Mansell", "dob" => Dates.Date(1953, 8, 8)])
+      end
+
+      # ── Reads: every list() format, over a plain and a joined projection ──
+      Driver.objects.filter("surname" => "Senna").list()
+      Driver.objects.filter(QueryBuilder.Qor("code" => "SEN", "code__@isnull" => true)).order_by("-dob").list(:dict)
+      joined = Result.objects.filter("driverid__surname" => "Senna", "points__@gte" => 1.0).
+        values("resultid", "driverid__forename", "driverid__dob", "constructorid__name", "points")
+      joined.list()
+      joined.list(:dict)
+      joined.list(:json)
+      Result.objects.values("constructorid__name", "total" => QueryBuilder.Sum("points"), "n" => QueryBuilder.Count("resultid")).list()
+      Result.objects.values("resultid", "adjusted" => QueryBuilder.F("points") * 1.1).order_by("resultid").limit(5).offset(0).list(:json)
+      Driver.objects.get("driverid" => 1)
+      Driver.objects.filter("forename__@icontains" => "ayr").count()
+      Result.objects.exists()
+
+      # ── Updates and deletes ──
+      Result.objects.filter("resultid" => 1).update("points" => QueryBuilder.F("points") + 1)
+      Driver.objects.filter("driverid" => 2).update("code" => "PRO")
+      # Checked, not just called: a count without `result` means the collector never saw the
+      # reverse relation — the row would still vanish, through SQLite's own ON DELETE CASCADE,
+      # so nothing else here would notice. An `AssertionError`, not `error(...)`: it is an internal
+      # invariant no user can reach, and PormG raises no untyped errors
+      # (test/unit/test_docs_error_type_drift.jl).
+      _, per_table = Driver.objects.filter("driverid" => 2).delete()
+      get(per_table, "result", 0) == 1 || throw(AssertionError(
+        "PormG precompile workload: delete() did not cascade through the collector ($per_table)"))
+
+      # ── The two failures every application meets ──
+      # Each rethrows anything but the error it is here to reach: a catch-all would keep this
+      # green while warming some other failure, which is the #348 shape (a workload that only
+      # ever compiled its own error path).
+      try
+        Driver.objects.create("driverid" => 1, "forename" => "Dup", "surname" => "Dup")
+      catch e
+        e isa IntegrityError || rethrow()
+      end
+      try
+        Driver.objects.get("driverid" => 99)
+      catch e
+        e isa DoesNotExist || rethrow()
+      end
+    finally
+      # The models must not reach the cache image through `mod`, nor this machine's
+      # temp folder through its registration record (#1607).
+      Core.eval(mod, :(Driver = Constructor = Race = Result = nothing))
+      # `invokelatest`: the set is a global the `Core.eval` above made, newer than this code's world.
+      record = Base.invokelatest(Models._model_set, mod)
+      # The set holds the models themselves (#1606), so its lists are emptied too, or the bindings
+      # reset above would still reach the image through it.
+      if record !== nothing
+        record.key = record.load_root = record.folder = nothing
+        empty!(record.models)
+        empty!(record.bindings)
+      end
+      delete!(config, key)
+      ConnectionPool.close_pool!(pool)
+    end
+  end
+  return nothing
+end
+
 # ── Snoop-generated precompile hints ─────────────────────────────────────────
 #
 # Named-method directives from a SnoopCompile run (test/performance/snoop_compile.jl) for inference

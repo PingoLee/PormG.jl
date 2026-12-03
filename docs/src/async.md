@@ -154,8 +154,19 @@ The same recovery covers an interrupt while a transaction is being **opened** (`
 
     If the pause matters, avoid the situation rather than the keystroke: keep transactions short, and run a slow query before the block rather than inside it.
 
-!!! warning "An interrupt currently arrives as a `StatementError`"
-    Today the `InterruptException` reaches you wrapped in a `StatementError`, carried on its `cause` — so a `catch DatabaseError` around a query swallows your `Ctrl+C`. That wrapping is a known wart rather than a designed contract, and it is expected to change: a cancellation will propagate past `catch DatabaseError` altogether, which is what you want from `Ctrl+C`. So write the `catch` you would want *after* that change — let the interrupt escape — rather than reaching for `e.cause isa InterruptException` today, because that test will stop matching silently once the interrupt no longer arrives as a `DatabaseError` at all.
+!!! note "What a `Ctrl+C` raises"
+    The interrupt reaches you as the bare `InterruptException`, as Julia raised it — never as a `DatabaseError` (#1723). A `Ctrl+C` is you stopping the program, not a failure of the statement, so it stays outside PormG's error taxonomy: a `catch` that handles `DatabaseError` or `PormGError` lets it through, and Julia's own idiom keeps it from being swallowed:
+
+    ```julia
+    try
+        M.Result.objects.filter("raceid__@gte" => 1000).list()
+    catch e
+        e isa InterruptException && rethrow()
+        @warn "could not read results" exception = e
+    end
+    ```
+
+    Before #1723 the interrupt arrived wrapped in a `StatementError`, on its `cause`; `upgrade_guide` has the migration.
 
 ## Transactions and concurrency
 

@@ -553,16 +553,24 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
     # the slot renewed or released — rather than leaving a slot whose driver is still busy.
     # SQL: `SELECT SLEEP(20) AS abandoned_1130` through `fetch_async`, the awaiting task interrupted.
     # Why: #315 on MySQL. The interrupt lands on the awaiting task here, which is recognised over TLS
-    # too. An interrupt that lands inside the driver's own TLS read is the next testset.
+    # too. An interrupt that lands inside the driver's own TLS read is the next testset. The await
+    # raises the bare `InterruptException` (#1723), never a `DatabaseError` wrapping it.
     @testset "an abandoned await is recovered and its statement stopped (#315)" begin
         sql = "SELECT SLEEP(20) AS abandoned_1130"
         running() = rows("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE INFO = ?"; params = Any[sql]).n[1]
         ft = PormG.fetch_async(pool, sql)
-        waiter = @async PormG.await_result(ft)
+        waiter = @async try
+            PormG.await_result(ft)
+            nothing
+        catch err
+            err
+        end
         sleep(1.0)
         @test running() == 1
         schedule(waiter, InterruptException(); error = true)
-        @test_throws Exception fetch(waiter)
+        e = fetch(waiter)
+        @test e isa InterruptException
+        @test !(e isa PormG.DatabaseError)
         @test ft.abandoned === true
         deadline = time() + 10
         while running() > 0 && time() < deadline
@@ -600,6 +608,7 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
             stopped = running() == 0
             if fixed
                 @test PormG.ConnectionPool._await_abandoned(e)
+                @test e isa InterruptException          # bare, never wrapped (#1723)
                 @test ft.abandoned === true
                 @test stopped
             else

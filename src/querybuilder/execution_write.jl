@@ -1218,15 +1218,6 @@ function _update_sequence(model::PormGModel, connection::PormGPostgres, pk_field
         ignore_tx=ignore_tx,
       )
     catch e
-      # A cancellation is never ours to swallow. `e isa InterruptException` would NOT catch it:
-      # every driver failure crosses `_as_database_error`, which wraps the interrupt in a
-      # `StatementError`. `_await_abandoned` sees through that wrapper.
-      #
-      # This MUST stay ahead of the allowlist below, and the order is not stylistic: a cancellation
-      # arrives as `StatementError(…, InterruptException())`, which IS a `DatabaseError`, so an
-      # allowlist running first would swallow every Ctrl-C on this path.
-      _await_abandoned(e) && rethrow()
-
       # Swallow ONLY what this block set out to tolerate: a failure of the database round-trip
       # itself. Widening the `try` to the whole loop body also brought `quote_identifier` and
       # `safe_table_identifier` inside it, and those are PormG's fail-closed identifier guards —
@@ -1242,7 +1233,9 @@ function _update_sequence(model::PormGModel, connection::PormGPostgres, pk_field
       # Anything raised on THIS task — a bug in this function, PormG's fail-closed identifier
       # guards — propagates. Note the limit of that claim: a failure raised inside the driver task
       # is wrapped into a `DatabaseError` before it arrives, so it is tolerated regardless of what
-      # it originally was. That is the intended reading of "the round-trip failed".
+      # it originally was. That is the intended reading of "the round-trip failed". A Ctrl-C is the
+      # one exception: it arrives as the bare `InterruptException` (#1723), which is neither type,
+      # so this line rethrows it and a cancellation is never swallowed here.
       !(e isa DatabaseError || e isa PoolError) && rethrow()
 
       # Inside a transaction this failure is NOT recoverable and must propagate. PostgreSQL poisons

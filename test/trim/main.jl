@@ -49,6 +49,7 @@ function (@main)(args::Vector{String})::Cint
     lock_step(TrimF1.KEY) || return Cint(44)
     raw_fetch_step(TrimF1.KEY) || return Cint(45)
     tables_step() || return Cint(46)
+    interrupt_step() || return Cint(58)   # a Ctrl-C during a statement raises bare (`steps.jl`, #1723)
     write_step(1) || return Cint(2)   # the Monaco circuit `prep.jl` seeds first
     query_step() || return Cint(3)
     update_step() || return Cint(7)

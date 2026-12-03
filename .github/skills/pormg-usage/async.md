@@ -91,6 +91,7 @@ result = await_result(task)          # a FetchTask; releases its pooled connecti
 
 ## Ctrl+C
 
-Interrupting a query is safe: PormG cancels it and recovers the connection in the background. An
-interrupt currently reaches you wrapped in a `StatementError` (a `DatabaseError`). Do not build
-logic on `e.cause isa InterruptException`, because that wrapping is expected to change.
+Interrupting a query is safe: PormG cancels it and recovers the connection in the background. The
+interrupt reaches you as the bare `InterruptException`, not a `DatabaseError`, so a `catch` that
+handles `DatabaseError` or `PormGError` lets it through, and `e isa InterruptException && rethrow()`
+keeps a Ctrl-C from being swallowed.

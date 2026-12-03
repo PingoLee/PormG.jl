@@ -339,11 +339,11 @@ end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Sequence Sync: a CANCELLATION is never swallowed (#344)
-# The warn path must not eat a Ctrl-C. The subtlety is that the obvious guard,
-# `e isa InterruptException`, is unreachable: every failure leaving the pool crosses
-# `_as_database_error`, which wraps the interrupt in a `StatementError`. So the guard
-# has to see through the taxonomy wrapper — `_await_abandoned` is the helper that does
-# (ConnectionPool.jl:176, "It sees through a DatabaseError too").
+# The warn path must not eat a Ctrl-C. A Ctrl-C leaves the pool as the bare `InterruptException`
+# (#1723), which is neither a `DatabaseError` nor a `PoolError`, so the resync's allowlist rethrows it.
+# Until #1723 it arrived as `StatementError(…, InterruptException())`, a `DatabaseError`, and a
+# separate `_await_abandoned` check had to run before the allowlist; the mock throws the shape the
+# pool raises now.
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "A cancellation during resync is never swallowed (#344)" begin
   empty!(SEQUENCE_SYNC_SQL)
@@ -354,11 +354,8 @@ end
   )
 
   original = SETVAL_DENIED[]
-  SETVAL_DENIED[] = PormG.StatementError("PostgreSQL", InterruptException())
+  SETVAL_DENIED[] = InterruptException()
   try
-    # The premise: this value is NOT an InterruptException, so a naive `e isa InterruptException`
-    # guard reads false and drops through to the warning. That is the bug being pinned.
-    @test !(SETVAL_DENIED[] isa InterruptException)
 
     # No transaction context here, so the ONLY thing that can make this raise is the
     # cancellation check — otherwise it takes the warn-and-continue path.
@@ -369,8 +366,7 @@ end
       e
     end
 
-    @test thrown !== nothing
-    @test PormG.ConnectionPool._await_abandoned(thrown)
+    @test thrown isa InterruptException
   finally
     SETVAL_DENIED[] = original
   end

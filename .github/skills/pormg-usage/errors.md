@@ -34,6 +34,10 @@ end
   fields and **no** `msg`, so `e.msg` throws on exactly the errors you tested least.
 - Driver failures are wrapped too: never name `LibPQ.Errors.*` or `SQLite.SQLiteException`. The
   driver's own exception stays on `e.cause`.
+- **A Ctrl-C is not wrapped.** An interrupt during a query arrives as the bare `InterruptException`,
+  never as a `DatabaseError`, so `e isa PormGError || rethrow()` lets it through and
+  `e isa InterruptException && rethrow()` works. Do not test `e.cause isa InterruptException`: no
+  PormG error carries an interrupt (before PingoLee/PormG.jl#1723 a `StatementError` did).
 
 ## The taxonomy
 

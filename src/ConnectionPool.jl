@@ -312,22 +312,39 @@ Was this await cut short by a *cancellation*, rather than by the database refusi
 The distinction is what decides the connection's fate: a refused statement leaves the connection
 clean, an abandoned one does not.
 
+It is [`_interrupt_in`](@ref) asked as a yes/no. A [`DatabaseError`](@ref) never carries an interrupt
+(#1723: [`_as_database_error`](@ref) hands it back bare), so a caller on either side of the taxonomy
+seam asks the same question and gets the same answer.
+"""
+_await_abandoned(@nospecialize(e))::Bool = _interrupt_in(e) !== nothing
+
+"""
+    _interrupt_in(e) -> Union{Nothing, InterruptException}
+
+The `InterruptException` inside `e`, through the async envelopes a driver or a spawned task puts
+around it (`TaskFailedException`, `CompositeException`), or `nothing` when there is none.
+
 Deliberately **not** built on [`_unwrap_async_exception`](@ref). That helper stops at a
 `CompositeException` carrying more than one exception — which is exactly what LibPQ's
 `handle_result` throws when several results errored, one of which can be the interrupt. The
-recursion below finds it anywhere in the tree. It sees through a [`DatabaseError`](@ref) too, so a
-caller that already crossed the taxonomy seam can ask the same question.
+recursion below finds it anywhere in the tree.
 """
-function _await_abandoned(@nospecialize(e), depth::Int = 0)::Bool
-  depth > 8 && return false                       # cheap guard against pathological nesting
-  e isa InterruptException && return true
+function _interrupt_in(@nospecialize(e), depth::Int = 0)::Union{Nothing, InterruptException}
+  depth > 8 && return nothing                     # cheap guard against pathological nesting
+  e isa InterruptException && return e
   if e isa TaskFailedException
     nested = e.task.exception
-    return nested !== e && _await_abandoned(nested, depth + 1)
+    return nested === e ? nothing : _interrupt_in(nested, depth + 1)
   end
-  e isa CompositeException && return any(x -> x !== e && _await_abandoned(x, depth + 1), e.exceptions)
-  e isa DatabaseError && return _await_abandoned(_driver_cause(e), depth + 1)
-  return false
+  if e isa CompositeException
+    # A loop, not `any(closure, e.exceptions)`: over the `Vector{Any}` that is a dynamic call (#1714).
+    for x in e.exceptions
+      x === e && continue
+      found = _interrupt_in(x, depth + 1)
+      found === nothing || return found
+    end
+  end
+  return nothing
 end
 
 """
@@ -410,6 +427,15 @@ and relabelling a user's `BoundsError` — or an `InterruptException` — as a `
 worse than the raw-driver-error problem this solves. Those bodies wrap their own BEGIN/COMMIT/
 ROLLBACK statements individually instead (`_await_tx_statement`).
 
+**An interrupt comes back bare** (#1723). When `e` holds an `InterruptException` — as it is, or inside
+the async envelopes [`_interrupt_in`](@ref) opens — this returns that `InterruptException`, so the
+caller throws it as Julia raised it. A Ctrl-C is the user stopping the program, not a failure of the
+statement: it stays outside the taxonomy, so `catch DatabaseError` and `e isa PormGError || rethrow()`
+let it through, and `e isa InterruptException && rethrow()` sees it. Django, SQLAlchemy and
+ActiveRecord do the same. Everything the caller does before the raise is unchanged: the cancel of an
+abandoned statement, the rollback, the connection's return or renewal. `StackOverflowError` and
+`OutOfMemoryError` are failures, and are wrapped like any other exception.
+
 **Throw the result after the `catch` block, never inside it** (#987). An exception thrown inside a
 `catch` keeps the one being handled on the task's exception stack, and `showerror` of a
 `TaskFailedException` — what `fetch(Threads.@spawn …)` raises — prints that whole stack: the raw
@@ -431,6 +457,9 @@ function _as_database_error(pool, @nospecialize(e); fields = nothing)
   # dispatched on the exception's run-time type, and a trimmed image had compiled nothing for the
   # driver's exception type: the failing statement raised a `MethodError` from inside the code that
   # reports it (#1696). Compiled once, for `Any`, the classifiers below decide by `isa`.
+  # #1723: an interrupt anywhere in the envelope is returned bare, never wrapped.
+  interrupt = _interrupt_in(e)
+  interrupt === nothing || return interrupt
   root = _unwrap_async_exception(e)
   root isa PormGError && return root
   adapter = _backend_name(pool)
@@ -3632,10 +3661,9 @@ function _await_on(pool::_SQLEngine, ft::FetchTask)
     # PoolTimeoutError…) pass through `_as_database_error` untouched, and re-`throw`ing the same
     # object would discard the backtrace saying where it came from.
     #
-    # An abandoned await still goes through here, so a cancellation still surfaces as a
-    # `StatementError` wrapping the `InterruptException`, exactly as before this fix. That
-    # relabelling is its own defect — `_as_database_error`'s docstring above forbids it — but
-    # correcting it changes a caller-visible error contract, so it is tracked separately.
+    # An abandoned await goes through here too, and surfaces as the bare `InterruptException`
+    # (#1723): `_as_database_error` hands an interrupt back unwrapped. Raised on this task, it is `e`
+    # itself and rethrown with its backtrace; out of the driver's task, it is thrown below.
     wrapped = _as_database_error(pool, e)
     wrapped === e && rethrow()
     wrapped
@@ -4085,9 +4113,10 @@ function with_transaction(pool::_SQLEngine, sql::String;
     end
     # Never the driver's text (#984): a driver message can quote the bound value — PostgreSQL's
     # `invalid input syntax for type integer: "<value>"`, or a DETAIL naming the key. The types, the
-    # SQLSTATE and `error_message` only, which renders from the error's safe fields (#987).
+    # SQLSTATE and `error_message` only, which renders from the error's safe fields (#987). A Ctrl-C is
+    # the one result that is not a `PormGError` (#1723): it has no message to render, only its type.
     err = _as_database_error(pool, e)
-    @error "Failed to execute SQL transaction, rolling back" type=typeof(err) cause_type=typeof(_driver_cause(err)) sqlstate=_err_sqlstate(err) msg=error_message(err)
+    @error "Failed to execute SQL transaction, rolling back" type=typeof(err) cause_type=typeof(_driver_cause(err)) sqlstate=_err_sqlstate(err) msg=(err isa PormGError ? error_message(err) : "interrupted")
     err
   finally
     if release_conn

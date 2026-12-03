@@ -14,7 +14,9 @@ end
 
 `rethrow()` on anything that is not a `PormGError` matters: your own exceptions, and Julia-level
 misuse such as a missing keyword argument, still propagate as themselves. Only *driver* failures
-are wrapped into the taxonomy.
+are wrapped into the taxonomy. A `Ctrl+C` during a query is not one: it arrives as the bare
+`InterruptException`, so this `catch` lets it through, and `e isa InterruptException && rethrow()`
+sees it ([Cancelling a query](async.md#Cancelling-a-query-with-CtrlC)).
 
 This page is the **task-oriented** view — which operation raises what, and how to react. For the
 full type-by-type reference, including every umbrella and the fields each type carries, see

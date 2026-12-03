@@ -333,6 +333,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "Abandoned Await Never Releases a Dirty Connection (#315)" include("unit/test_await_result_interrupt.jl")
     @testset "Ctrl-C Reaches an Await While the Statement Runs (#1512)" include("unit/test_await_interrupt_delivery.jl")
     @testset "Interrupted Transaction / Advisory Lock Recovers Its Connection (#322)" include("unit/test_transaction_interrupt.jl")
+    @testset "A Ctrl-C Leaves PormG as a Bare InterruptException (#1723)" include("unit/test_interrupt_bare_1723.jl")
     @testset "Failed COMMIT Holds Conn Until Rollback (#139)" include("unit/test_commit_failure_release.jl")
     @testset "Direct-Handoff Pool Wait (#124)" include("unit/test_connection_pool_handoff.jl")
     @testset "Connect Runs Off the Pool Lock (#1540)" include("unit/test_connection_pool_connect_off_lock.jl")

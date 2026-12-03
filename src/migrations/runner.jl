@@ -3737,8 +3737,9 @@ function _execute_migration_lifecycle(connection::PormGMySQL, settings::PormGSet
       # interrupt that lands on the awaiting task, MySQL.jl still holds the connection's lock for the
       # statement, so the `failed` write below would wait for the DDL to end and a cancel in the
       # `finally` would come too late. `KILL QUERY` goes out on a side connection, by this one's id,
-      # which MySQL.jl keeps when an interrupt in its read closed the socket.
-      _await_abandoned(e) && _cancel_abandoned_statement!(connection, conn)
+      # which MySQL.jl keeps when an interrupt in its read closed the socket. `with_transaction` hands
+      # an interrupt back bare (#1723), so the test is the plain type.
+      e isa InterruptException && _cancel_abandoned_statement!(connection, conn)
       try
         _record_migration(connection, version, name, checksum, all_sql, "failed", has_destructive; conn = conn)
       catch record_err
@@ -4493,7 +4494,7 @@ function _ensure_table_locked(connection::PormGMySQL, settings::PormGSettings, t
       # An interrupted statement is cancelled first, as in `migrate`'s apply (#1642): the connection is
       # borrowed and no ROLLBACK runs, so nothing else would, and the cleanup DROP below would wait
       # behind the running DDL for MySQL.jl's connection lock.
-      _await_abandoned(e) && _cancel_abandoned_statement!(connection, conn)
+      e isa InterruptException && _cancel_abandoned_statement!(connection, conn)
       created || rethrow()
       try
         with_transaction(connection, Dialect.drop_table_only(connection, table); conn = conn)

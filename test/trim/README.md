@@ -346,6 +346,11 @@ The steps of #1599 layer 6 (`tools/terminals.jl`), after `engine_read` and befor
   `DataFrame(rows)` reads them. The fixture depends on `Tables` directly, as an application would. A query handed to a
   sink itself (`Tables.columntable(query)`, `query |> DataFrame`) does not run trimmed: its columns' types are decided
   by the result, at run time.
+- `interrupt` (exit code 58, the full entry; `steps.jl`): a Ctrl-C during a statement (#1723). A recursive CTE that
+  runs for about 30 s, an `InterruptException` thrown into the task awaiting it half a second in, and a count on the
+  same pool afterwards. The await must raise the bare `InterruptException`, never a `DatabaseError` wrapping it, the
+  interrupted statement's connection must come back to the pool (the recovery runs in the background), and the count
+  must answer on it, so the pool still holds one connection at `close_all`.
 
 ```
 step	count	round__@gt 2; circuitid__country 1; year 1900 0
@@ -530,6 +535,7 @@ step	exists	year 2008 true; year 1900 false
 step	lock	select_for_update(of = self) 2 rows: Monaco Grand Prix, Brazilian Grand Prix
 step	raw_fetch	update +100: rounds 18, 106; in a transaction -100: rounds 6, 18
 step	tables	columntable of list(T) name, round: Monaco Grand Prix, Brazilian Grand Prix; rounds 6, 18
+step	interrupt	the await raised InterruptException; the connection came back; the next read counted 2 races
 step	write	ok
 step	query	2 rows
 step	row	1 2008 Monaco Grand Prix 2008-05-25

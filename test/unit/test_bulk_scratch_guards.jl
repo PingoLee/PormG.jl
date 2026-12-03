@@ -30,23 +30,42 @@ function _bsg_helpers(text::AbstractString)::Vector{String}
   return unique(names)
 end
 
-# Does `text` include the setup file behind `isdefined(Main, :<one of the helpers>)`?
+# `text` with every comment line blanked (kept as an empty line, so offsets stay line-aligned).
+_bsg_code(text::AbstractString)::String =
+  join((startswith(strip(l), "#") ? "" : l for l in split(text, '\n')), '\n')
+
+const _BSG_INCLUDE = raw"include\(\s*(?:joinpath\(\s*@__DIR__\s*,\s*)?\"common_bulk_scratch_setup\.jl\"\s*\)?\s*\)"
+# Loads the file when the helper is missing: `if !isdefined(Main, :h) … include(…)` or
+# `isdefined(Main, :h) || include(…)`. An `if isdefined(…)` without the `!` never loads it standalone.
+const _BSG_GUARD = Regex(raw"(?:!\s*isdefined\(\s*Main\s*,\s*:(_[A-Za-z0-9_]+!?)\s*\)\s*\n\s*|" *
+                         raw"isdefined\(\s*Main\s*,\s*:(_[A-Za-z0-9_]+!?)\s*\)\s*\|\|\s*)" * _BSG_INCLUDE)
+
+# Where in `code` a helper is first named, as a whole identifier (a call, `f.(xs)`, `map(f, xs)`), or
+# `nothing`.
+function _bsg_first_use(code::AbstractString, helpers::Vector{String})
+  first = nothing
+  for h in helpers
+    m = match(Regex("(?<![A-Za-z0-9_!])" * replace(h, "!" => "\\!") * "(?![A-Za-z0-9_!])"), code)
+    m === nothing && continue
+    first = first === nothing ? m.offset : min(first, m.offset)
+  end
+  return first
+end
+
+# Does `text` include the setup file behind an `isdefined(Main, :<helper>)` guard, before its first use?
 function _bsg_guarded(text::AbstractString, helpers::Vector{String})::Bool
-  for m in eachmatch(r"isdefined\(\s*Main\s*,\s*:(_[A-Za-z0-9_]+!?)\s*\)\s*(?:\|\|\s*|\s*\n\s*)include\(\"common_bulk_scratch_setup\.jl\"\)", text)
-    m.captures[1] in helpers && return true
+  code = _bsg_code(text)
+  use = _bsg_first_use(code, helpers)
+  for m in eachmatch(_BSG_GUARD, code)
+    name = something(m.captures[1], m.captures[2])
+    name in helpers || continue
+    (use === nothing || m.offset < use) && return true
   end
   return false
 end
 
 # Does `text` name one of the helpers outside a comment?
-function _bsg_uses(text::AbstractString, helpers::Vector{String})::Bool
-  for line in eachline(IOBuffer(text))
-    code = strip(line)
-    startswith(code, "#") && continue
-    any(h -> occursin(Regex("\\b" * replace(h, "!" => "\\!") * "\\("), code), helpers) && return true
-  end
-  return false
-end
+_bsg_uses(text::AbstractString, helpers::Vector{String})::Bool = _bsg_first_use(_bsg_code(text), helpers) !== nothing
 
 const _BSG_HELPERS = _bsg_helpers(read(joinpath(_BSG_DIR, _BSG_SETUP), String))
 
@@ -76,7 +95,9 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 # What: the scan's own discrimination, on text written here. A file that calls a helper with no guard is
 #   a hit; the guard as `if !isdefined … end` and as `isdefined(…) || include(…)` both pass; a helper
-#   named only in a comment is not a use; a guard on a name that is not a helper does not count.
+#   named only in a comment is not a use; a guard on a name that is not a helper does not count, nor does
+#   a commented-out guard, an `if isdefined(…)` without the `!`, or a guard after the first use; a helper
+#   passed without a call (`map(f, xs)`, `f.(xs)`) is a use; the `joinpath(@__DIR__, …)` include counts.
 # SQL: none.
 # Why: a scan that passes everything would pass the first testset too. #1783's file, as it was on main,
 #   is the first case.
@@ -91,4 +112,13 @@ end
   @test _bsg_guarded(oneline, h)
   @test !_bsg_uses("# calls _clear_bulk_update_scratch_rows!() later\n", h)
   @test !_bsg_guarded("if !isdefined(Main, :PormG)\n    include(\"common_bulk_scratch_setup.jl\")\nend\n", h)
+  # A commented-out guard, a guard of the wrong polarity, and a guard after the first use do not count.
+  call = "_clear_bulk_update_scratch_rows!()\n"
+  @test !_bsg_guarded("# isdefined(Main, :_clear_bulk_update_scratch_rows!) || include(\"common_bulk_scratch_setup.jl\")\n" * call, h)
+  @test !_bsg_guarded("if isdefined(Main, :_seed_bulk_update_scratch_parents!)\n    include(\"common_bulk_scratch_setup.jl\")\nend\n" * call, h)
+  @test !_bsg_guarded(call * block, h)
+  # A helper referenced without a direct call is a use; the `joinpath(@__DIR__, …)` spelling is a guard.
+  @test _bsg_uses("flags = map(_bulk_update_scratch_to_bool, xs)\n", h)
+  @test _bsg_uses("flags = _bulk_update_scratch_to_bool.(xs)\n", h)
+  @test _bsg_guarded("isdefined(Main, :_clear_bulk_update_scratch_rows!) || include(joinpath(@__DIR__, \"common_bulk_scratch_setup.jl\"))\n" * call, h)
 end

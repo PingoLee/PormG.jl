@@ -23,9 +23,10 @@
 #      Missing here, the cheap "nothing changed" answer is simply never reachable for a model with
 #      foreign keys — the expensive path runs every time and only then finds nothing.
 #
-# A dedicated file rather than an addition to `test/unit/test_migration_planner.jl`: that file is
-# commented out of `test/runtests.jl` (`Mock` struct name collisions) and so gets zero CI
-# protection — the same reason `test_migration_planner_auto_add.jl` exists standalone.
+# A dedicated file rather than an addition to `test/unit/test_migration_planner.jl`: that file was
+# commented out of `test/runtests.jl` when this one was written (`Mock` struct name collisions; it is
+# back since #1751, with suffixed mocks) — the same reason `test_migration_planner_auto_add.jl` exists
+# standalone.
 #
 # On the mutation gate, stated as measured rather than as assumed. The two exclusions are NOT
 # independent, and an end-to-end "is the plan empty" check is a weak gate for them:

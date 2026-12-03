@@ -100,33 +100,53 @@ function _run_child_julia(pkg_root::String, script::String; timeout::Float64 = 3
     process = run(pipeline(ignorestatus(cmd), stdout=output_buffer, stderr=output_buffer), wait=false)
     pid = getpid(process)
     signal_group(sig) = ccall(:kill, Cint, (Cint, Cint), -pid, sig)
+    group_alive() = ccall(:kill, Cint, (Cint, Cint), -pid, 0) == 0
     exited(seconds) = Base.timedwait(() -> !process_running(process), seconds) === :ok
-    # SIGTERM to the group, then SIGKILL to the group if the child is still running after `grace` (#1710).
-    # A Julia child can fail to exit on SIGTERM: its exit path once hung for two hours with the main
-    # thread in a futex wait, and the unbounded `wait(process)` below it hung the unit suite with it.
-    # Every wait here is bounded; a child that survives SIGKILL too is left unreaped rather than waited on.
+    # #1710: no wait on the child is unbounded. A Julia process can fail to exit on SIGTERM: its exit path
+    # once hung for two hours with the main thread in a futex wait, and the helper's `wait(process)` hung
+    # the unit suite with it. So SIGTERM goes to the group, and after `grace` SIGKILL goes to the group
+    # whenever any member is left — the child, or a grandchild that outlived it (#1562's precompile
+    # worker hangs in the same exit path).
     function stop_child()
         if Sys.iswindows()
             kill(process)
-        else
-            signal_group(Base.SIGTERM)
-            exited(grace) || signal_group(Base.SIGKILL)
+            return exited(grace)
         end
+        signal_group(Base.SIGTERM)
+        exited(grace) && !group_alive() && return true
+        signal_group(Base.SIGKILL)
         return exited(grace)
+    end
+    # The output's copy tasks end at EOF on the pipe, which never comes while a grandchild holds its write
+    # end, so `wait(process)` (which waits for them) could block forever after the child itself exited.
+    # Wait for them with a bound instead, and stop the group if they do not finish.
+    function drain()
+        copied() = all(istaskdone, process.syncd)
+        Base.timedwait(copied, grace) === :ok && return nothing
+        Sys.iswindows() || signal_group(Base.SIGKILL)
+        Base.timedwait(copied, grace)
+        return nothing
     end
     wait_status = try
         Base.timedwait(() -> !process_running(process), timeout)
     catch
-        stop_child()
+        try
+            stop_child()
+        catch second
+            # A second Ctrl-C while the first one stops the child: kill the group at once.
+            second isa InterruptException || rethrow()
+            Sys.iswindows() || signal_group(Base.SIGKILL)
+        end
         rethrow()
     end
 
     if wait_status == :timed_out
-        stop_child() && wait(process)
+        stop_child()
+        drain()
         return (false, String(take!(output_buffer)), true)
     end
 
-    wait(process)
+    drain()
     return (process.exitcode == 0, String(take!(output_buffer)), false)
 end
 
@@ -877,36 +897,58 @@ end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # A timed-out child that does not exit on SIGTERM is killed, and the helper returns (#1710)
-# What it tests: `_run_child_julia` on a child whose SIGTERM exit never finishes — an `atexit` hook that
-#   sleeps, the shape of the Julia exit path that hung for two hours — reports the timeout and returns
-#   within timeout + two grace periods, and the child is gone afterwards: the helper escalated to
-#   SIGKILL on the process group and its waits are bounded. No SQL. Not on Windows, where the helper
-#   kills the child directly.
+# What it tests: `_run_child_julia` on two process groups that SIGTERM does not end, and the helper
+#   returns within timeout + three grace periods with nothing of the group left:
+#   - a child whose SIGTERM exit never finishes (an `atexit` hook that sleeps: the shape of the Julia exit
+#     path that hung for two hours);
+#   - a child that exits on SIGTERM and leaves a grandchild that ignores it and holds the output pipe
+#     (#1562's precompile worker, hung the same way), on which `wait(process)` waited for EOF forever.
+#   The helper runs in a task behind a bounded wait, so a regression fails here instead of hanging the
+#   suite. No SQL. Not on Windows, where the helper kills the child directly.
 # Why it matters: the helper sent one SIGTERM and then waited on the child with no bound, so a child
 #   that ignored it hung the whole unit suite until someone ran `kill -9` by hand.
 # ─────────────────────────────────────────────────────────────────────────────
+_gone1710(pid::Cint) = ccall(:kill, Cint, (Cint, Cint), pid, 0) != 0
+
 @testset "a timed-out child that ignores SIGTERM is killed, and the helper returns (#1710)" begin
     if Sys.iswindows()
         @test_skip "process groups are not signalled on Windows"
     else
-        mktempdir() do dir
-            script = raw"""
+        scripts = (
+            "child's exit hangs" => raw"""
             atexit(() -> sleep(600))   # SIGTERM starts the exit, and the exit never finishes
             println("CHILD:", getpid())
             flush(stdout)
             sleep(600)
-            """
-            t0 = time()
-            ok, output, timed_out = _run_child_julia(dir, script; timeout = 20.0, grace = 5.0)
-            elapsed = time() - t0
-            @test timed_out
-            @test !ok
-            @test elapsed < 20.0 + 2 * 5.0 + 15.0
-            m = match(r"CHILD:(\d+)", output)
-            @test m !== nothing
-            if m !== nothing
-                cpid = parse(Cint, m.captures[1])
-                @test ccall(:kill, Cint, (Cint, Cint), cpid, 0) != 0   # reaped: no such process
+            """,
+            "grandchild ignores SIGTERM" => raw"""
+            g = run(pipeline(`sh -c 'trap "" TERM; exec sleep 600'`; stdout = stdout, stderr = stderr); wait = false)
+            println("CHILD:", getpid(), " GRANDCHILD:", getpid(g))
+            flush(stdout)
+            sleep(600)
+            """,
+        )
+        for (name, script) in scripts
+            @testset "$(name)" begin
+                mktempdir() do dir
+                    t0 = time()
+                    runner = @async _run_child_julia(dir, script; timeout = 20.0, grace = 5.0)
+                    finished = Base.timedwait(() -> istaskdone(runner), 20.0 + 3 * 5.0 + 30.0) === :ok
+                    elapsed = time() - t0
+                    @test finished
+                    if finished
+                        ok, output, timed_out = fetch(runner)
+                        @test timed_out
+                        @test !ok
+                        @test elapsed < 20.0 + 3 * 5.0 + 15.0
+                        pids = [parse(Cint, m.captures[1]) for m in eachmatch(r"CHILD:(\d+)", output)]
+                        @test !isempty(pids)
+                        # Bounded: the group is signalled before the helper returns, but an orphaned
+                        # grandchild is reaped by init a moment later.
+                        Base.timedwait(() -> all(_gone1710, pids), 10.0)
+                        @test all(_gone1710, pids)
+                    end
+                end
             end
         end
     end

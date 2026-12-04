@@ -14,7 +14,8 @@ refused with "'range' operator requires exactly 2 values, got 2", whatever the t
 
 | `"fastestlaptime__@range" => …` (any engine) | before | now |
 |---|---|---|
-| `(Hour(1), Minute(90))`, any two fixed durations (`Week`, `Day`, `Hour`, `Minute`, `Second`, `Millisecond`, …), or the same wrapped in `Interval` | `FilterError` "requires exactly 2 values, got 2" | the range over the pair in the finer unit (`Minute(60)`, `Minute(90)`), as the Vector spelling `[Hour(1), Minute(90)]` already gave |
+| `(Hour(1), Minute(90))`, any two fixed durations (`Week`, `Day`, `Hour`, `Minute`, `Second`, `Millisecond`, …), a `CompoundPeriod` of fixed parts beside one (`(Interval("01:00:00"), Minute(90))`), or the same wrapped in `Interval` | `FilterError` "requires exactly 2 values, got 2" | the range over the pair in the finer unit (`Minute(60)`, `Minute(90)`), as the Vector spelling `[Hour(1), Minute(90)]` already gave |
+| two fixed durations too far apart for one unit (`(Week(20000), Nanosecond(1))`) | the same `FilterError` | `FilterError`: "the range's bounds (Week, Nanosecond) cannot be written in one unit without overflowing it. Write both bounds in a coarser unit." |
 | `(Month(1), Hour(1))` | the same `FilterError` | `FilterError`: "the range's two bounds have different types (Month, Hour), and a calendar period has no fixed length, so it has no common unit with a fixed duration. Write both bounds as one type." |
 | any other pair of two types (`(Month(1), Year(1))`, `("S", 1)`, `(1, 2.5)`) | the same `FilterError` | `FilterError`: "the range's two bounds have different types (…, …), and a range compares two bounds of one type. Write both bounds as one type." |
 
@@ -24,7 +25,9 @@ interval input when the statement ran (`StatementError`, SQLSTATE 22007). It now
 (kind `:type`) while the query is built: "A Case default of Quarter cannot be bound as the interval its
 output_field declares: PostgreSQL's interval input has no quarter unit, so the statement would fail when it runs.
 Write it in months (`Month(3)` is one quarter)." A `Nanosecond` default, and a `CompoundPeriod` holding either,
-get the same refusal naming its unit. SQLite and MySQL already refused a calendar period there and are unchanged.
+get the same refusal naming its unit, under `output_field = "interval"` or a sized `"interval(3)"` too. SQLite and MySQL
+already refused a calendar period there and are unchanged. The refusal covers a literal `default`; a quarter as a `then`
+branch, as a `Value(…)` default, or in a `Case` with no `output_field` is bound uncast, and still fails when it runs.
 
 ### How to find the calls to migrate
 

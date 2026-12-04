@@ -374,6 +374,9 @@ _interval_input(p::Dates.CompoundPeriod) = all(_interval_input, p.periods)
     "interval input has no $(lowercase(unit_name)) unit, so the statement would fail when it runs. $(hint)", :type))
 end
 _first_uninputtable(p::Dates.CompoundPeriod)::Dates.Period = p.periods[findfirst(!_interval_input, p.periods)::Int]
+# Whether a declared bind type is an interval: `interval`, a sized `interval(3)`, `interval hour to minute`; not an array.
+_declares_interval(declared::AbstractString)::Bool =
+  (t = lowercase(declared); startswith(t, "interval") && !endswith(t, "]"))
 
 function _deferred_kwarg_sql_type(v::SQLTypeFunction, key::String, resolved_kwargs::Dict{String,Any}, instruc::SQLInstruction)
   value = v.kwargs[key]
@@ -397,7 +400,7 @@ function _deferred_kwarg_sql_type(v::SQLTypeFunction, key::String, resolved_kwar
       # refused here, naming the unit, as SQLite and MySQL refuse a calendar period at build.
       # An `Interval(p)` literal is the period it wraps (#1867).
       period = value isa Interval ? value.period : value
-      declared == "interval" && period isa Union{Dates.Period,Dates.CompoundPeriod} && !_interval_input(period) &&
+      _declares_interval(declared) && period isa Union{Dates.Period,Dates.CompoundPeriod} && !_interval_input(period) &&
         _refuse_uninputtable_interval_default(period)
       branch_type = _case_default_bind_type(v, value, instruc)
       branch_type === nothing || return branch_type

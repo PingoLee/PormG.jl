@@ -526,14 +526,38 @@ end
 # range compares one type. `Tuple{Interval…}` pairs arrive here unwrapped (`_normalize_filter_pair`, #1867).
 function _range_pair_of_two_types(x::Pair{Vector{String},<:Tuple})
   lo, hi = x.second[1], x.second[2]
-  lo isa Dates.FixedPeriod && hi isa Dates.FixedPeriod && return _get_pair_to_oper(x.first => promote(lo, hi))
   lookup = join(x.first, "__@")
   a, b = _range_bound_type(lo), _range_bound_type(hi)
+  flo, fhi = _range_fixed_bound(lo), _range_fixed_bound(hi)
+  if flo !== nothing && fhi !== nothing
+    pair = try
+      promote(flo, fhi)
+    catch e
+      e isa InexactError || rethrow()
+      throw(FilterError("Error in filter '$(lookup)': the range's bounds ($(a), $(b)) cannot be written in one unit " *
+                        "without overflowing it. Write both bounds in a coarser unit."))
+    end
+    return _get_pair_to_oper(x.first => pair)
+  end
   calendar = (lo isa Dates.OtherPeriod) ⊻ (hi isa Dates.OtherPeriod) && lo isa Dates.Period && hi isa Dates.Period
   why = calendar ? "a calendar period has no fixed length, so it has no common unit with a fixed duration" :
                    "a range compares two bounds of one type"
   throw(FilterError("Error in filter '$(lookup)': the range's two bounds have different types ($(a), $(b)), and " *
                     "$(why). Write both bounds as one type."))
+end
+# A bound as one fixed duration, or `nothing`: a `FixedPeriod` as it is, and a `CompoundPeriod` made only of fixed periods
+# (`Interval("01:30:00")` is `Hour(1) + Minute(30)`) summed in its finest unit (`Minute(90)`), which is the same duration.
+# A calendar part, or no part, is no fixed duration. An overflow while summing (`InexactError`) is the caller's refusal.
+function _range_fixed_bound(@nospecialize(v))::Union{Nothing, Dates.FixedPeriod}
+  v isa Dates.FixedPeriod && return v
+  v isa Dates.CompoundPeriod || return nothing
+  parts = v.periods
+  (isempty(parts) || !all(p -> p isa Dates.FixedPeriod, parts)) && return nothing
+  total::Dates.FixedPeriod = parts[1]
+  for i in 2:length(parts)
+    total = +(promote(total, parts[i]::Dates.FixedPeriod)...)
+  end
+  return total
 end
 # A bound's type for the message: its name, read from the concrete type (never the value).
 _range_bound_type(@nospecialize(v))::String = string(nameof(typeof(v)))   # refusal-value-ok: the type's name, not the value

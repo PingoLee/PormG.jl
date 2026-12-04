@@ -77,6 +77,12 @@ _ile_range(v; key = "fastestlaptime__@range") = () -> _ILE_R.objects.filter(key 
       (Minute(1), Millisecond(90_000)) => (Millisecond(60_000), Millisecond(90_000)),
       (Interval(Hour(1)), Interval(Minute(90))) => (Minute(60), Minute(90)),
       (Interval(Hour(1)), Minute(90)) => (Minute(60), Minute(90)),
+      (Week(1), Day(3)) => (Day(7), Day(3)),
+      (Second(1), Microsecond(1500)) => (Microsecond(1_000_000), Microsecond(1500)),
+      (Millisecond(2), Nanosecond(1500)) => (Nanosecond(2_000_000), Nanosecond(1500)),
+      # A CompoundPeriod of fixed parts is one fixed duration in its finest unit (`Interval("01:30:00")`).
+      (Hour(1) + Minute(30), Hour(2)) => (Minute(90), Minute(120)),
+      (Interval("01:30:00"), Interval(Hour(2))) => (Minute(90), Minute(120)),
     ]
     for (en, conn) in _ILE_ENGINES, (mixed, same) in pairs, key in ("fastestlaptime__@range", "fastestlaptime__@nrange")
       want = _ile_build(_ile_range(same; key = key), conn)
@@ -114,6 +120,15 @@ _ile_range(v; key = "fastestlaptime__@range") = () -> _ILE_R.objects.filter(key 
     end
   end
 
+  # What: two fixed durations too far apart to write in one unit (`Week(20000)` in nanoseconds overflows `Int64`).
+  # Expected: `FilterError` naming both types, not Base's `InexactError`.
+  # Why: converting to the finer unit is checked, so it cannot wrap; its error must still be PormG's.
+  @testset "a pair that overflows the finer unit is refused naming both" begin
+    r = _ile_build(_ile_range((Week(20000), Nanosecond(1))), Ile1871MockPg())
+    @test r.error === :FilterError
+    @test occursin("the range's bounds (Week, Nanosecond) cannot be written in one unit without overflowing it", r.msg)
+  end
+
   # What: a range given three bounds.
   # Expected: the count refusal, unchanged ("requires exactly 2 values, got 3").
   # Why: the count check is still right when the count is wrong.
@@ -147,6 +162,13 @@ _ile_range(v; key = "fastestlaptime__@range") = () -> _ILE_R.objects.filter(key 
       r = _case_build(d, Ile1871MockPg())
       @test r.error === :InvalidValueError
       @test r.msg == want
+    end
+    # A sized or spelled-out interval declaration is an interval too.
+    for of in ("interval", "INTERVAL", "interval(3)")
+      r = _ile_build(() -> _ILE_R.objects.values("x" => Case([When("resultid" => 1, then = F("fastestlaptime"))],
+                                                           default = Quarter(1), output_field = of)), Ile1871MockPg())
+      @test r.error === :InvalidValueError
+      @test r.msg == quarter
     end
     err = try
       inspect_query(_ILE_R.objects.values("x" => _case(Quarter(1))); connection = Ile1871MockPg()); nothing

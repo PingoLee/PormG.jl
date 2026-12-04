@@ -1349,9 +1349,11 @@ The value, a filter on it, and a CTE column typed by it therefore all agree. The
 result only: a `Case`'s literal `default` beside a column branch binds as that branch's type on
 PostgreSQL, so `Case(When("result" => 1, then = F("boolean_field")), default = false;
 output_field = "text")` renders `THEN "boolean_field" ELSE $2::boolean END)::text` and runs (#1222).
-On PostgreSQL a `Case` declared as an interval refuses, at build, a `default` that PostgreSQL's interval
-input cannot read: a `Quarter` (write `Month(3)`) or a `Nanosecond`. It raises `InvalidValueError`
-naming the unit rather than a statement that fails when it runs (#1871).
+On PostgreSQL a `Case` declared as an interval refuses, at build, a literal `default` that PostgreSQL's
+interval input cannot read: a `Quarter` (write `Month(3)`) or a `Nanosecond`, alone or in a
+`CompoundPeriod` or `Interval`. It raises `InvalidValueError` naming the unit rather than a statement
+that fails when it runs (#1871). The same quarter as a `then` branch, as a `Value(…)` default, or in a
+`Case` with no `output_field` is bound uncast and still fails when the statement runs.
 Before the #852 fix, `Coalesce`, `Greatest` and `Least` rendered no cast on SQLite, and `Greatest`
 and `Least` rendered none on PostgreSQL either:
 

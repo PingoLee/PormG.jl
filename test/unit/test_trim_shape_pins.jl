@@ -2282,9 +2282,17 @@ end
                  M.Decimals.Decimal(0, 150, -2), M.UUIDs.UUID("550e8400-e29b-41d4-a716-446655440000"), nothing, missing,
                  Int16(3), :sym, Dict("a" => 1),
                  Int[], Any[], String[], Dates.Date[], Float64[], [1, 2], ["a", "b"], Any[1, "a"], [Dates.Date(2009, 5, 24)]]
+    # #1851 changed one answer on purpose: where the old code raised `format_number_sql`'s `MethodError` (a value it has no
+    # method for), the walk now refuses with `InvalidValueError`, naming the type that `MethodError` named. Every other
+    # cell must be the old answer exactly.
+    unformattable(o, f) = f === M.format_number_sql && o[1] === :err && o[2] === MethodError &&
+                          occursin(r"no method matching format_number_sql\(::", o[3])
+    expected(o, f) = unformattable(o, f) ?
+      (:err, InvalidValueError,
+       "The value has type $(last(split(match(r"format_number_sql\(::([\w.]+)", o[3])[1], '.'))), which is not a number") : o
     if has(:_format_literal_value)
       for f in formatters, v in values, op in ("=", "IN", "NOT IN", "BETWEEN", ">", "LIKE")
-        @test same(outcome(() -> QB._format_filter_value(f, v, op)), outcome(() -> old_ffv(f, v, op)))
+        @test same(outcome(() -> QB._format_filter_value(f, v, op)), expected(outcome(() -> old_ffv(f, v, op)), f))
       end
     end
 

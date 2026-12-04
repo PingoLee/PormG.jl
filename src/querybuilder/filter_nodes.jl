@@ -550,6 +550,12 @@ end
 # ::String, ::Bool)`. One arm per type a filter value commonly is, each the same call at that type; any
 # other value takes one dynamic call behind `@noinline` (`_format_literal_other`), so nothing is refused.
 @noinline function _format_literal_value(@nospecialize(formatter), @nospecialize(value), ranged::Bool)
+  # #1851: a value `format_number_sql` has no method for (a `DateTime`, a `Time`, a `UUID`, a `Rational`, a period, a
+  # list of `Date`s) raised Base's `MethodError` from inside the formatter, on every filter path: a column, an aggregate
+  # alias (HAVING), a transform. It is refused here, before the formatter, as the type mismatch it is; `_guarded_format`
+  # around this call locates it (field or alias, column type). One test of a fixed type set, not an arm per type: the
+  # walk below keeps its arms (#1843).
+  formatter isa typeof(Models.format_number_sql) && _refuse_unformattable_number(value)
   value isa String && return _apply_lookup_formatter(formatter, value, ranged)
   value isa Int64 && return _apply_lookup_formatter(formatter, value, ranged)
   value isa Float64 && return _apply_lookup_formatter(formatter, value, ranged)
@@ -568,6 +574,30 @@ end
 end
 @noinline _format_literal_other(@nospecialize(formatter), @nospecialize(value), ranged::Bool) =
   _apply_lookup_formatter(formatter, value, ranged)
+
+# #1851: the values `Models.format_number_sql` has a method for — exactly its methods' signatures, which
+# `test/unit/test_filter_unformattable_number_1851.jl` compares with this set — and an array of them, which its
+# `AbstractArray` method maps.
+const _NUMBER_FORMATTABLE = Union{Bool, Integer, Missing, Nothing, Float16, Float32, Float64, AbstractString, Decimals.Decimal}
+# `false` for a value the formatter takes; otherwise it throws, naming the type the formatter has no method for: the value's,
+# or, for an array, its first element's that is not taken (the type `format_number_sql`'s `MethodError` named).
+function _refuse_unformattable_number(@nospecialize(value))::Bool
+  value isa _NUMBER_FORMATTABLE && return false
+  value isa AbstractArray && return _refuse_unformattable_elements(value)
+  return _refuse_not_a_number(value)
+end
+# An array under a scalar lookup (rare): the run-time iteration stays behind this barrier.
+@noinline function _refuse_unformattable_elements(@nospecialize(values))::Bool
+  for element in values
+    _refuse_unformattable_number(element)
+  end
+  return false
+end
+# Names the value's type, never the value (#971); the type's name is read from its concrete type.
+@noinline function _refuse_not_a_number(@nospecialize(value))::Bool
+  type_name = string(nameof(typeof(value)))
+  throw(InvalidValueError("The value has type $(type_name), which is not a number", :type))
+end
 
 # The old shape, for an empty membership list only: see `_format_filter_value`. The formatter is bound
 # once (`f`), because reassigning the argument the closure captures boxed it (`Core.Box`).

@@ -25,8 +25,9 @@ signal does there, under any thread layout. `test/performance/sigint_query_probe
 signal to a child process. The statements are raw SQL on purpose: the feature is a statement still in
 flight and the server's own view of it (`pg_stat_activity`), which no ORM call can stage.
 
-The testset is the Postgres.jl driver's. Run the file once per PostgreSQL driver; on LibPQ it records
-a skip, since LibPQ keeps its connection open and cancels with `PQcancel`:
+The #1577, #1588 and #1638 testsets are the Postgres.jl driver's; on LibPQ they record a skip, since
+LibPQ keeps its connection open and cancels with `PQcancel`. The #1723 testset (a Ctrl-C raises the
+bare `InterruptException`) runs on both. Run the file once per PostgreSQL driver:
 
     julia -t auto --project=test/integration test/integration/test_postgres_interrupt.jl                                 # LibPQ
     PORMG_POSTGRES_DRIVER=Postgres julia -t auto --project=test/integration test/integration/test_postgres_interrupt.jl  # Postgres.jl
@@ -75,6 +76,7 @@ pi1577_running(sql::String) = Int(DataFrame(PormG.ConnectionPool.fetch(PI1577_PO
           err
         end
         @test PormG.ConnectionPool._await_abandoned(e)
+        @test e isa InterruptException                 # bare, never wrapped (#1723)
         @test ft.abandoned === true
         deadline = time() + 10
         while pi1577_running(sql) > 0 && time() < deadline
@@ -83,6 +85,47 @@ pi1577_running(sql::String) = Int(DataFrame(PormG.ConnectionPool.fetch(PI1577_PO
         @test pi1577_running(sql) == 0
         @test DataFrame(PormG.ConnectionPool.fetch(PI1577_POOL, "SELECT 1 AS one")).one[1] == 1
       end
+    end
+  end
+end
+
+@testset "A Ctrl-C during a statement raises a bare InterruptException on either driver (#1723) on $(PORMG_DB_FOLDER)" begin
+  if only_on(:postgres, "the statement is watched in pg_stat_activity")
+    # ─────────────────────────────────────────────────────────────────────────────
+    # What: an interrupt thrown into the task awaiting `pg_sleep(20)` — where a Ctrl-C lands when the
+    #   main task awaits a statement that runs on another thread — leaves `await_result` as the bare
+    #   `InterruptException`, which a `DatabaseError` catch does not match. The statement is gone from
+    #   `pg_stat_activity` within 10 s, long before it would end on its own, and the pool's next query
+    #   runs.
+    # SQL: `SELECT pg_sleep(20) AS abandoned_1723` through `fetch_async`; then
+    #   `SELECT count(*) AS c FROM pg_stat_activity WHERE query = $1 AND state = 'active' AND pid <> pg_backend_pid()`
+    #   and `SELECT 1 AS one`.
+    # Why (#1723): a Ctrl-C used to leave PormG as `StatementError(…, InterruptException())`, so
+    #   `e isa InterruptException && rethrow()` read false and a `DatabaseError` catch swallowed it.
+    #   Unlike the testsets beside it, this one runs on LibPQ too (its cancel is `PQcancel`), so both
+    #   drivers' raise is checked against a real server.
+    # ─────────────────────────────────────────────────────────────────────────────
+    @testset "the raise is bare and the statement stops ($(PI1577_DRIVER))" begin
+      sql = "SELECT pg_sleep(20) AS abandoned_1723"
+      ft = PormG.fetch_async(PI1577_POOL, sql)
+      waiter = @async try
+        PormG.await_result(ft)
+        :ran
+      catch err
+        err isa PormG.DatabaseError ? :swallowed : err
+      end
+      sleep(1.0)
+      @test pi1577_running(sql) == 1
+      schedule(waiter, InterruptException(); error = true)
+      e = fetch(waiter)
+      @test e isa InterruptException
+      @test ft.abandoned === true
+      deadline = time() + 10
+      while pi1577_running(sql) > 0 && time() < deadline
+        sleep(0.25)
+      end
+      @test pi1577_running(sql) == 0
+      @test DataFrame(PormG.ConnectionPool.fetch(PI1577_POOL, "SELECT 1 AS one")).one[1] == 1
     end
   end
 end
@@ -146,6 +189,7 @@ end
               PormG.ConnectionPool._unwrap_async_exception(err)
             end
             @test PormG.ConnectionPool._await_abandoned(e)
+            @test e isa InterruptException             # bare, never wrapped (#1723)
             @test ft_ref[].abandoned === true
             deadline = time() + 10
             while (pi1577_running(sql) > 0 || !pi1588_row_lockable()) && time() < deadline
@@ -188,7 +232,7 @@ outcome = try
   M.Status.objects.filter("statusid" => $(PI1638_STATUS)).delete()
   "completed"
 catch e
-  PormG.ConnectionPool._await_abandoned(e) ? "abandoned" : "other " * string(nameof(typeof(e)))
+  e isa InterruptException ? "interrupt" : "other " * string(nameof(typeof(e)))   # bare since #1723
 end
 println("OUTCOME ", outcome)
 flush(stdout)
@@ -300,7 +344,7 @@ end
           end
           process_running(proc) && kill(proc, Base.SIGKILL)
           wait(proc); wait(reader)
-          @test "OUTCOME abandoned" in lines
+          @test "OUTCOME interrupt" in lines
         finally
           proc !== nothing && process_running(proc) && kill(proc, Base.SIGKILL)
           isready(release) || put!(release, nothing)

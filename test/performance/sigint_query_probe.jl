@@ -22,7 +22,8 @@
 ## `pg_sleep(30)` through `ConnectionPool.fetch`. The parent waits one second, so the statement is
 ## on the server, and sends SIGINT. The child then reports:
 ##
-##   interrupted — the exception `fetch` raised (`none` if the sleep ran to the end);
+##   interrupted — the exception `fetch` raised (`none` if the sleep ran to the end): the bare
+##                 `InterruptException` since #1723, with ` cause=…` appended for a PormG error;
 ##   fetch s     — how long `fetch` took to raise it. About 1 s is a cancel; about 30 s is a driver
 ##                 that waited for the sleep to finish, which `server` alone cannot tell apart;
 ##   after       — `ok/n` for `pool_size + 1` concurrent ORM counts, then 3 sequential ones. The
@@ -35,8 +36,9 @@
 ##
 ## Raw SQL here is the feature under test: a statement still in flight, and the server's own view of
 ## it. The child prints no connection string. Its output goes to `<tmp>/<driver>-<round>.log` and
-## `.err`. A round passes (`ok`) when `seen` is 1, `fetch s` is under 5, every follow-up query
-## succeeds, `server` is 0 and the child exits 0; the run exits 1 when any round fails. Before #1512
+## `.err`. A round passes (`ok`) when `seen` is 1, `fetch s` is under 5, `fetch` raised the bare
+## `InterruptException` (#1723), every follow-up query succeeds, `server` is 0 and the child exits 0;
+## the run exits 1 when any round fails. Before #1512
 ## every Postgres.jl round failed on `fetch s` (about 30.5 s): the interrupt waited for the
 ## statement, because Reseau's wait leaves Julia's main thread outside libuv. 10/10 rounds pass since.
 using UUIDs
@@ -151,9 +153,10 @@ function run_one(driver::String, round::Int, logdir::String)
   field(prefix) = (i = findfirst(l -> startswith(l, prefix * " "), lines);
                    i === nothing ? "missing" : lines[i][length(prefix)+2:end])
   seen, fetch_s, after, server = field("SEEN"), field("FETCH_S"), field("AFTER"), field("SERVER")
-  ok = seen == "1" && something(tryparse(Float64, fetch_s), Inf) < 5 &&
+  interrupted = field("INTERRUPTED")
+  ok = seen == "1" && something(tryparse(Float64, fetch_s), Inf) < 5 && interrupted == "InterruptException" &&
        endswith(after, "errors=none") && server == "0" && proc.exitcode == 0
-  return (; driver, round, pool = field("POOL"), seen, fetch_s, interrupted = field("INTERRUPTED"), after,
+  return (; driver, round, pool = field("POOL"), seen, fetch_s, interrupted, after,
           server, exit = string(proc.exitcode), ok)
 end
 

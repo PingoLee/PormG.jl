@@ -142,10 +142,10 @@ end
 
 @testset "#1010: an abandoned await is never read as a timeout" begin
   # PormG's own #315 cancel: the await was interrupted, so the connection is renewed and the
-  # cancellation propagates, however long it took. Built in the shape it really arrives in:
-  # `_as_database_error` unwraps to the `InterruptException`, which carries no SQLSTATE at all.
-  abandoned = PormG.OperationalError("PostgreSQL", InterruptException())
-  @test abandoned.sqlstate === nothing
+  # cancellation propagates, however long it took. The interrupt is thrown inside the lock statement's
+  # task, as a SIGINT there is, and leaves the lock call bare (#1723). Until #1723 this mock raised the
+  # wrapper the pool built then, `OperationalError("PostgreSQL", InterruptException())`.
+  abandoned = InterruptException()
   pool = MockLockPool1010(abandoned; block_delay = 0.08)
   err, ran = with_logger(NullLogger()) do
     _lock_outcome1010(pool; timeout_ms = 20)

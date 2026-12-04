@@ -263,10 +263,10 @@ end
     e
   end
 
-  # The caller-visible error is UNCHANGED by this fix — still the taxonomy wrapper carrying the
-  # interrupt as its cause, exactly as #315 pinned it for the plain-query path.
-  @test err isa PormG.StatementError
-  @test err.cause isa InterruptException
+  # The caller sees the bare interrupt (#1723), as on the plain-query path. Until #1723 this pinned
+  # the `StatementError` wrapper on purpose, so #322 could not change the contract by accident.
+  @test err isa InterruptException
+  @test !(err isa PormG.DatabaseError)
 
   @test pool.begins[] == 1
   @test pool.rollbacks[] == 0                          # no ROLLBACK for a BEGIN that may not have taken
@@ -322,7 +322,7 @@ end
     e
   end
 
-  @test err isa PormG.StatementError && err.cause isa InterruptException
+  @test err isa InterruptException                     # bare, not wrapped (#1723)
   @test old.busy[] === true                            # the worker really is still on the handle…
   @test pool.available[1] === false                    # …and the slot was NOT handed back
   @test old.closed === false                           # nor was the handle closed under it
@@ -829,7 +829,7 @@ end
 
     err = try; CP.with_transaction(pool, "BEGIN;"); nothing; catch e; e; end
 
-    @test err isa PormG.DatabaseError
+    @test err isa InterruptException                   # bare since #1723 (was the DatabaseError wrapper)
     @test _wait_until_322(() -> pool.renewals[] == 1)
     @test pool.available[1] === false                  # still leased mid-recovery
     @test pool.connections[1] === old
@@ -854,7 +854,7 @@ end
       e
     end
 
-    @test err isa PormG.DatabaseError
+    @test err isa InterruptException                   # bare since #1723 (was the DatabaseError wrapper)
     @test _wait_until_322(() -> pool.renewals[] == 1)
     @test pool.available[1] === false
 
@@ -1018,7 +1018,7 @@ end
     e
   end
 
-  @test err isa PormG.DatabaseError
+  @test err isa InterruptException                     # bare since #1723 (was the DatabaseError wrapper)
   # `unlocks == 0` is a property rather than the mutation gate here (`got_lock` is false either way).
   # `renewals` is the gate: the old code released this connection straight back into the pool.
   @test pool.unlocks[] == 0

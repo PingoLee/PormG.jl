@@ -260,12 +260,65 @@ function close_step()::Bool
     end
 end
 
+# A Ctrl-C during a statement leaves PormG as the bare `InterruptException` (#1723), in a trimmed binary as under the
+# JIT: a statement that runs for about 30 s, an `InterruptException` thrown into the task awaiting it half a second in
+# (where a SIGINT lands on the main task), then a read on the same pool, which runs on the interrupted statement's own
+# connection once that is recovered. The interrupt is sent from an `@async` task on this thread: the SQLite worker runs on a
+# default thread and the main task on the interactive one, in the binary as under plain `julia`. Fails, exit code 58,
+# when the await returns, raises anything else, or the next read does not answer. The statement is raw SQL because the
+# step needs one still running when the interrupt arrives.
+function interrupt_step()::Bool
+    try
+        CP = PormG.ConnectionPool
+        pool = PormG.Configuration.get_settings(TrimF1.KEY).connections::CP.SQLiteConnectionPool
+        ft = CP.fetch_async(pool, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c " *
+                                  "WHERE x < 150000000) SELECT count(*) AS n FROM c")
+        me = current_task()
+        # `awaited` stands the interrupter down if the await ended first, so it never lands in a later step; it runs
+        # on this thread, so nothing runs between its check and its `schedule`.
+        awaited = Base.RefValue{Bool}(false)
+        @async (sleep(0.5); awaited[] || schedule(me, InterruptException(); error = true))
+        raised = try
+            CP.await_result(ft)
+            "nothing"
+        catch e
+            e isa InterruptException ? "InterruptException" :
+            e isa PormG.DatabaseError ? "a DatabaseError" : string(nameof(typeof(e)))
+        end
+        awaited[] = true
+        # The interrupted statement's connection is recovered on a background task (#315), and stays leased until the
+        # worker is off it. Wait for it, so the read below reuses it instead of opening a second connection.
+        t0 = time_ns()
+        while leased_connections(pool) > 0 && time_ns() - t0 < 30_000_000_000
+            sleep(0.05)
+        end
+        recovered = leased_connections(pool) == 0
+        races = M.Race.objects.filter("round__@gt" => 0).count()::Int
+        say("interrupt", string("the await raised ", raised, "; the connection ", recovered ? "came back" : "stayed leased",
+                                "; the next read counted ", races, " races"))
+        return raised == "InterruptException" && recovered && races == 2
+    catch e
+        failed("interrupt", e); return false
+    end
+end
+
 # How many of the pool's slots hold a connection, read under the pool's lock.
 function open_connections(pool::PormG.ConnectionPool.SQLiteConnectionPool)::Int
     Base.lock(pool.lock) do
         n = 0
         for c in pool.connections
             c === nothing || (n += 1)
+        end
+        n
+    end
+end
+
+# How many of the pool's open connections are leased, read under the pool's lock.
+function leased_connections(pool::PormG.ConnectionPool.SQLiteConnectionPool)::Int
+    Base.lock(pool.lock) do
+        n = 0
+        for i in eachindex(pool.connections)
+            pool.connections[i] === nothing || pool.available[i] || (n += 1)
         end
         n
     end

@@ -199,8 +199,10 @@ PormG.backend_execute_async(pool::MockPGPool315, conn, sql::String, params) = _i
   @test CP._await_abandoned(CompositeException([ErrorException("boom"), InterruptException()]))
   @test !CP._await_abandoned(CompositeException([ErrorException("boom"), ErrorException("bang")]))
 
-  # Already across the taxonomy seam (what `fetch`'s catch sees).
-  @test CP._await_abandoned(PormG.StatementError("PostgreSQL", InterruptException()))
+  # Across the taxonomy seam (what `fetch`'s catch sees) an interrupt is bare since #1723: no
+  # `DatabaseError` carries one, so the predicate no longer opens the wrapper, and a hand-built
+  # `StatementError` around an interrupt is not read as a cancellation.
+  @test !CP._await_abandoned(PormG.StatementError("PostgreSQL", InterruptException()))
   @test !CP._await_abandoned(PormG.StatementError("PostgreSQL", ErrorException("syntax error")))
 
   # Ordinary failures are NOT abandonment — this is the guard against the fix over-firing.
@@ -227,11 +229,11 @@ end
   @test ft.abandoned === true                          # the await was classified as cancelled
   @test pool.available[1] === false                    # ← the fix: slot still leased
   @test pool.connections[1] === old                    # nothing swapped yet
-  # The caller-visible error is UNCHANGED by this fix: still the taxonomy wrapper, still carrying
-  # the interrupt as its cause. (Surfacing Ctrl-C as a StatementError is its own defect, tracked
-  # separately — pinning it here is what stops this PR from changing it by accident.)
-  @test err isa PormG.StatementError
-  @test err.cause isa InterruptException
+  # The caller sees the bare interrupt (#1723), not a `DatabaseError` wrapping it. Until #1723 this
+  # pinned `StatementError` with the interrupt as its `cause`, on purpose, so #315 could not change
+  # the contract by accident.
+  @test err isa InterruptException
+  @test !(err isa PormG.DatabaseError)
 
   put!(gate, nothing)                                  # let the recovery finish
   @test _wait_until_315(() -> pool.available[1] === true)
@@ -406,7 +408,7 @@ end
   @test old.busy[] === true                            # the worker really is still on the handle…
   @test pool.available[1] === false                    # …and the slot was NOT handed back
   @test old.closed === false                           # nor was the handle closed under it
-  @test err isa PormG.StatementError && err.cause isa InterruptException
+  @test err isa InterruptException                     # bare, not wrapped (#1723)
 
   put!(work_gate, nothing)                             # let the worker finish
   @test _wait_until_315(() -> pool.available[1] === true)

@@ -214,6 +214,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "Documented Test Commands (#624)" include("unit/test_documented_commands.jl")
     @testset "Every Unit File Loads Its Drivers (#1658)" include("unit/test_unit_files_load_drivers.jl")
     @testset "Only the Seeder Empties a Seeded F1 Table (#1764)" include("unit/test_seeded_fixture_deletes.jl")
+    @testset "Integration Files Load the Bulk Scratch Helpers They Use (#1783)" include("unit/test_bulk_scratch_guards.jl")
     @testset "DateTime UTC Canonicalization (#79)" include("unit/test_datetime_canonicalization.jl")
     @testset "Value Representation Table (#564)" include("unit/test_value_repr_table.jl")
     @testset "Read Value Coercion (#564)" include("unit/test_read_value_coercion.jl")
@@ -413,6 +414,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "FK Rename Rebuild Gate (#150)" include("unit/test_fk_rename_rebuild.jl")
     @testset "Migration Diff Fail-Safe (#69)" include("unit/test_migration_diff_failsafe.jl")
     @testset "Migration Diff: auto_add is not schema drift (#334)" include("unit/test_migration_planner_auto_add.jl")
+    @testset "Migration Planner: new, added and dropped tables, FK actions, identifier names (#1751)" include("unit/test_migration_planner.jl")
     @testset "Migration Diff: FK to_table is not schema drift (#360)" include("unit/test_fk_to_table_planner.jl")
     @testset "Migration Diff: FK(unique=true) and OneToOneField are one column (#437)" include("unit/test_relational_column_identity.jl")
     @testset "Migration Diff: a re-pointed foreign key plans DROP + ADD CONSTRAINT (#498)" include("unit/test_fk_repoint_planner.jl")
@@ -437,7 +439,6 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "Skill GraphQL Pagination (#625)" include("unit/test_skill_graphql_pagination.jl")
     @testset "Driver-critical [compat] Ranges (#558)" include("unit/test_compat_guards.jl")
     @testset "Precompile Hints and SQLite Workload" include("unit/test_precompile_hints.jl")
-    # include("unit/test_migration_planner.jl")
 end
 
 # Integration tests require a live database (Postgres/SQLite) and are opt-in:

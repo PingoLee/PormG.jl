@@ -9,9 +9,9 @@
 # unnoticed only because no fixture anywhere declared `auto_add = true` on a field a diff ever
 # had to reconcile.
 #
-# A dedicated file rather than an addition to `test/unit/test_migration_planner.jl`: that file
-# is commented out of `test/runtests.jl` (unrelated to #334, predates it, no comment explaining
-# why) and so gets zero CI protection — this narrow check needs its own registered home.
+# A dedicated file rather than an addition to `test/unit/test_migration_planner.jl`: that file was
+# commented out of `test/runtests.jl` when this one was written (it is back since #1751), so this
+# narrow check got its own registered home.
 #
 # THREE assertions, not one, because a single end-to-end "does the plan stay empty" check turns
 # out NOT to be a mutation gate here: `Dialect.alter_field` has no SQL-emitting branch for

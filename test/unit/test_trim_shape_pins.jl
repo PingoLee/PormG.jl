@@ -6790,8 +6790,8 @@ end
   #   `getglobal`, `getproperty`, `isdefined`, `isdefinedglobal` on a module, the `invokelatest(getfield, mod, …)` form),
   #   and the reverse many-to-many hop's lookup of the owner by its binding name.
   # Expected: none. Not in the scan, reviewed and kept (#1689): a name the CALLER passes as a string, resolved through the
-  #   module's model set (`_require_bound_model`): `cjoin("f" => "Model")` / `cjoin_on("Model", …)` (with their two
-  #   `isdefined(q.model._module, …)` checks, whose receiver is not a module variable), and a `ForeignKey("Model")` link's
+  #   module's model set (`_require_bound_model`): `cjoin("f" => "Model")` / `cjoin_on("Model", …)` (#1704 removed the two
+  #   `isdefined(q.model._module, …)` checks they ran first, so the scan no longer exempts them), and a `ForeignKey("Model")` link's
   #   or an unregistered model's String `to` (`_relation_target`, `_forward_join_model`, `_relation_key_field`).
   # Why: a binding chosen by name at run time is one a `juliac --trim` image does not keep, and the reverse hop's lookup
   #   was also wrong across modules (#1689); the relation records its model at registration (#1601).
@@ -6803,7 +6803,7 @@ end
       isempty(code) && continue
       occursin(r"\bnames\(\s*(?!Dialect\b)[\w.]+\s*[;,]", code) && push!(hits, "$(f):$(i): $(code)")
       occursin(r"related_binding\)", code) && push!(hits, "$(f):$(i): $(code)")
-      occursin(r"\b(getfield|getglobal|getproperty|isdefinedglobal|isdefined)\b(\(|\s*,)\s*(mod|_module|\w+\._module|\w+\.model\._module)\s*,(?!\s*(main_join\b|Symbol\(target_model\)))",
+      occursin(r"\b(getfield|getglobal|getproperty|isdefinedglobal|isdefined)\b(\(|\s*,)\s*(mod|_module|\w+\._module|\w+\.model\._module)\s*,",
                code) && push!(hits, "$(f):$(i): $(code)")
     end
     @test hits == String[]

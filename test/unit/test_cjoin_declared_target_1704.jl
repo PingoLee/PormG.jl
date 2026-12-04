@@ -35,8 +35,16 @@ Result::Models.ModelType = Models.Model("result",
   resultid = Models.IDField(),
   driverid = Models.IntegerField(),
   points = Models.IntegerField())
+# A binding that differs from its model's name, and a column that is already a ForeignKey to it.
+Pilot::Models.ModelType = Models.Model("racer",
+  pilotid = Models.IDField(),
+  surname = Models.CharField())
+Lap::Models.ModelType = Models.Model("lap",
+  lapid = Models.IDField(),
+  pilotid = Models.ForeignKey(Pilot, pk_field = "pilotid", on_delete = "CASCADE"),
+  points = Models.IntegerField())
 NotAModel = 1
-Models.@models Driver Result
+Models.@models Driver Result Pilot Lap
 PormG.Models.set_models(@__MODULE__, "cjd_mock")
 end
 
@@ -44,8 +52,8 @@ const _CJD = CjdModels
 using PormG.QueryBuilder: inspect_query, F, Joined
 
 _cjd_strip(s::AbstractString) = replace(s, r"\e\[[0-9;]*m" => "")
-_cjd_refusal(name) = "`$(name)` is not one of the models $(CjdModels) declares (`Models.@models`: Driver, Result), " *
-  "so the query on result cannot name it. Name a declared model's binding or table name, or pass the model itself."
+_cjd_refusal(name) = "`$(name)` is not one of the models $(CjdModels) declares (`Models.@models`: Driver, Result, Pilot, Lap), " *
+  "so the query on result cannot name it. Name a declared model's binding or its model name, or pass the model itself."
 
 function _cjd_on_sql(target)
   q = _CJD.Result.objects
@@ -81,6 +89,27 @@ end
     by_binding = _cjd_join_sql("Driver")
     @test occursin("LEFT JOIN \"driver\" AS \"Tb_1\" ON \"Tb\".\"driverid\" = \"Tb_1\".\"driverid\"", by_binding)
     @test _cjd_join_sql("driver") == by_binding
+    # The model-name fallback ignores case, as `ForeignKey("…")`'s does.
+    @test _cjd_on_sql("DRIVER") == by_model
+    @test _cjd_join_sql("DRIVER") == by_binding
+  end
+
+  # What: `cjoin` on a column that is already a ForeignKey (`Lap.pilotid` → `Pilot`, declared `Pilot = Model("racer")`),
+  #   naming the target by its binding, by its model name, and naming another model.
+  # Expected: the binding and the model name both build the same join; another declared model is the mismatch refusal;
+  #   an unknown name is the unknown-name refusal.
+  # Why: the mismatch check compared the passed name with the FK target's model NAME, lowercased, so a binding that
+  #   differs from it (`"Pilot"` for `Model("racer")`) was refused, and an unknown name got the mismatch message.
+  @testset "cjoin on an existing ForeignKey compares the models the names resolve to" begin
+    fk_sql(target) = (q = _CJD.Lap.objects; q.cjoin("pilotid" => target; warn = false); q.values("lapid", "pilotid__surname");
+                      inspect_query(q)[:sql_text])
+    by_binding = fk_sql("Pilot")
+    @test occursin("JOIN \"racer\"", by_binding)
+    @test fk_sql("racer") == by_binding
+    err = _cjd_error(() -> fk_sql("Driver"))
+    @test err isa QueryBuildError && occursin("is already a ForeignKey pointing to 'racer'", _cjd_strip(err.msg))
+    err = _cjd_error(() -> fk_sql("Nosuch"))
+    @test err isa QueryBuildError && _cjd_strip(err.msg) == replace(_cjd_refusal("Nosuch"), "query on result" => "query on lap")
   end
 
   # What: a name bound in the module to something that is not a declared model (`NotAModel = 1`).
@@ -113,11 +142,16 @@ end
   @testset "the string arm's own checks are unchanged" begin
     err = _cjd_error(() -> _cjd_on_sql(" "))
     @test err isa QueryBuildError && occursin("cjoin_on requires a target model name", err.msg)
+    # A bad alias is refused before the name is resolved: the alias refusal, not the unknown-name one.
     err = _cjd_error(() -> begin
       q = _CJD.Result.objects
       q.cjoin_on("Nosuch"; alias = "bad alias", on = [Joined("bad alias", "driverid") == F("driverid")])
     end)
-    @test err isa PormGError
-    @test !occursin("is not one of the models", _cjd_strip(err.msg))
+    alias_err = _cjd_error(() -> begin
+      q = _CJD.Result.objects
+      q.cjoin_on(_CJD.Driver; alias = "bad alias", on = [Joined("bad alias", "driverid") == F("driverid")])
+    end)
+    @test alias_err isa PormGError
+    @test typeof(err) == typeof(alias_err) && _cjd_strip(err.msg) == _cjd_strip(alias_err.msg)
   end
 end

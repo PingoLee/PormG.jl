@@ -47,26 +47,26 @@ end
 """
     _cache_join(field::String, instruct::SQLInstruction)
 
-Checks if a join path `field` is already in the cache. If not, and it's a join path (contains `__`), 
-it attempts to build the join and cache it. Returns `true` if the field is in cache 
-(either before or after the attempt), `false` otherwise.
+Checks if a join path `field` is already in the cache. If not, and it's a join path (contains `__`),
+it builds the join and caches it, and returns `true`. Returns `false` only for a key with no `__`
+that is not cached: the caller refuses that one itself, naming the main model's fields.
+
+#1870: the path build is not wrapped. It used to sit in a `catch e; return false`, and the caller
+read `false` as "not a column", so the resolver's own refusal (an unknown field on the related
+model, a path through a plain column), a defect inside the build (a `MethodError`, which is also
+how a trimmed build's missing method surfaces, #1668) and a Ctrl-C (#1723) all left PormG as
+"Main table join_field column … not found", a list of fields that did not contain the path. Every
+`false` was a refusal anyway, so no input that built before fails now; what is raised is the error
+that says what is wrong.
 """
 function _cache_join(field::String, instruct::SQLInstruction)
   memo_projection(instruct, memo_key(:base, field)) === nothing || return true
-
-  if contains(field, "__")
-    try
-      # Build the join and get the SQL selector (e.g., "Tb.column")
-      sql_selector = _build_row_join(split(field, "__") |> Vector{String}, instruct)
-
-      # Populate the cache so it can be used immediately
-      memo_projection!(instruct, memo_key(:base, field), SQLField(sql_selector, field))   # #474: base-model namespace
-      return true
-    catch e
-      return false
-    end
-  end
-  return false
+  contains(field, "__") || return false
+  # Build the join and get the SQL selector (e.g., "Tb.column")
+  sql_selector = _build_row_join(split(field, "__") |> Vector{String}, instruct)
+  # Populate the cache so it can be used immediately
+  memo_projection!(instruct, memo_key(:base, field), SQLField(sql_selector, field))   # #474: base-model namespace
+  return true
 end
 
 # A cached join column's selector — `"Tb_1"."surname"`, `` `Tb_1`.`surname` `` on MySQL — back into its

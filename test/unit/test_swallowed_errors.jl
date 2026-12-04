@@ -7,12 +7,16 @@
 # skipped the #1232 driver-extension check without a word), and `_register_models!` reported success
 # without recording its binding. Under the JIT the same catch-alls hid a real bug, or a Ctrl-C.
 #
-# This file pins three narrowed sites and one guard:
+# This file pins three narrowed sites and two guards:
 #   1. the peeks catch only what a pre-check expects (a missing or unreadable file, a YAML syntax
 #      error) and answer `nothing`; anything else propagates;
 #   2. `_register_models!` swallows only `Core.eval`'s own refusals (`ErrorException`);
 #   3. every remaining bare `catch` in src/ says what it swallows and why, in a `# swallows …`
-#      comment, or the guard fails.
+#      comment, or the guard fails;
+#   4. (#1870) every `catch e` in src/ whose body never reads `e` (and does not `rethrow()`) is on a
+#      reviewed list with its reason. It swallows exactly as a bare `catch` does, and the bare-catch
+#      grep cannot see it: `_cache_join`'s was one, and it turned every error into an
+#      `UnknownFieldError`.
 #
 # No SQL anywhere: no database, a mock backend, temporary files.
 #
@@ -76,6 +80,61 @@ function _swe_scan(files)
   end
   return sites, missing_comment
 end
+
+# ── #1870: `catch e` with `e` never read ─────────────────────────────────────
+# Found with Julia's own parser, not a grep: a `try` node whose catch variable is a symbol, and whose
+# catch body neither mentions that symbol nor calls a bare `rethrow()` (which re-raises it). Keyed by
+# file and enclosing function, not by line, so an unrelated edit above a site does not churn the list.
+
+_swe_reads(x, s::Symbol) = x === s || (x isa Expr && any(a -> _swe_reads(a, s), x.args))
+_swe_rethrows(x) = x isa Expr &&
+  ((x.head === :call && x.args[1] === :rethrow && length(x.args) == 1) || any(_swe_rethrows, x.args))
+
+# The name a method definition defines (`f`, `M.f`), or `nothing` for anything else.
+function _swe_defined_name(ex::Expr)
+  sig = ex.args[1]
+  while sig isa Expr && sig.head in (:where, :(::))
+    sig = sig.args[1]
+  end
+  (sig isa Expr && sig.head === :call) || return nothing
+  n = sig.args[1]
+  n isa Symbol && return String(n)
+  n isa Expr && n.head === :. && n.args[end] isa QuoteNode && n.args[end].value isa Symbol &&
+    return String(n.args[end].value)
+  return nothing
+end
+
+function _swe_unread_catches!(out::Vector{String}, x, file::String, fn::String)
+  x isa Expr || return out
+  if x.head === :function || (x.head === :(=) && x.args[1] isa Expr && x.args[1].head in (:call, :where))
+    fn = something(_swe_defined_name(x), fn)
+  end
+  if x.head === :try && length(x.args) >= 3 && x.args[2] isa Symbol
+    var, body = x.args[2], x.args[3]
+    _swe_reads(body, var) || _swe_rethrows(body) || push!(out, "$(file):$(fn)")
+  end
+  foreach(a -> _swe_unread_catches!(out, a, file, fn), x.args)
+  return out
+end
+
+# "file:function" for each such site, one entry per site (sorted).
+function _swe_unread_catch_sites(files)
+  out = String[]
+  for (key, lines) in files
+    _swe_unread_catches!(out, Meta.parseall(join(lines, "\n"); filename = key), key, "<toplevel>")
+  end
+  return sort!(out)
+end
+
+# The reviewed sites, each with what it swallows and why it stays. A new site fails the guard until it is
+# narrowed (catch what you expect, `e isa X || rethrow()`) or listed here with its reason; a listed site
+# that is gone fails it too, so the list is lowered in the change that fixes one.
+const _SWE_UNREAD_CATCH_REVIEWED = [
+  # Every error from `Configuration.get_settings`, logged as "the database … does not exists in the config"
+  # and answered `nothing` (`import_models_from_django`'s early return). A Ctrl-C or a defect inside
+  # `get_settings` is reported as a missing key. Listed in #1870's PR for the maintainer; not narrowed there.
+  "src/migrations/importers.jl:_django_render_settings",
+]
 
 @testset "Swallowed errors (#1668)" begin
 
@@ -194,5 +253,45 @@ end
     sites, missing_comment = _swe_scan(["synthetic.jl" => text])
     @test sites == ["synthetic.jl:3", "synthetic.jl:5", "synthetic.jl:8", "synthetic.jl:12", "synthetic.jl:13"]
     @test missing_comment == ["synthetic.jl:3", "synthetic.jl:5"]
+  end
+
+  # What: every `catch e` in src/ whose body never reads `e` and does not `rethrow()` (#1870).
+  # Expected: exactly the reviewed list, site for site.
+  # Why: such a catch swallows every error, a `MethodError` (a trimmed build's missing method) and a
+  #   Ctrl-C included, and the bare-catch guard above cannot see it. `_cache_join`'s turned a bad CTE
+  #   `join_field` path, a defect and an interrupt alike into "Main table join_field column … not found".
+  @testset "every catch e that never reads e is reviewed (#1870)" begin
+    sites = _swe_unread_catch_sites(_swe_src_files())
+    @test sites == sort(_SWE_UNREAD_CATCH_REVIEWED)
+    unlisted = setdiff(sites, _SWE_UNREAD_CATCH_REVIEWED)
+    isempty(unlisted) ||
+      @info "`catch e` whose body never reads `e`: narrow it, or list it with its reason" unlisted
+    stale = setdiff(_SWE_UNREAD_CATCH_REVIEWED, sites)
+    isempty(stale) || @info "reviewed `catch e` sites that are gone: remove them from the list" stale
+  end
+
+  # What: that scan on synthetic source.
+  # Expected: it flags a catch body that ignores its variable (in a long-form and a short-form method,
+  #   and at top level); it does not flag one that reads the variable, one that calls `rethrow()`, or a
+  #   bare `catch` (the guard above owns those).
+  # Why: a scan that flags nothing would pass the guard above for the wrong reason; `_cache_join`'s
+  #   exact shape is the first case.
+  @testset "the catch-e scan flags a body that never reads its variable" begin
+    text = ["function cached(x)",
+            "  try",
+            "    build(x); return true",
+            "  catch e",
+            "    return false",
+            "  end",
+            "end",
+            "short(x) = try g(x) catch err; nothing end",
+            "reads(x) = try g(x) catch e; e isa KeyError || rethrow(e); nothing end",
+            "function cleans(x)",
+            "  try g(x) catch e; close(x); rethrow() end",
+            "end",
+            "bare(x) = try g(x) catch; nothing end  # swallows X: why",
+            "try g() catch e2; 0 end"]
+    @test _swe_unread_catch_sites(["synthetic.jl" => text]) ==
+          ["synthetic.jl:<toplevel>", "synthetic.jl:cached", "synthetic.jl:short"]
   end
 end

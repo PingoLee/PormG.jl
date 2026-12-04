@@ -1382,6 +1382,39 @@ end
     @test kept(QB.Interval(Dates.Hour(101))) == kept(Dates.Hour(101)) == 0
   end
 
+  # #1871 — two interval-literal edges, stated without an engine branch.
+  # Case 1: a `Case` declared as an interval with a `Quarter(1)` default. On PostgreSQL it bound `$n::interval` and the
+  # server refused `1 quarter` as interval input when the statement ran (SQLSTATE 22007, LibPQ and Postgres.jl); SQLite
+  # and MySQL refused the calendar period at build. Expected now: `InvalidValueError` at build on every engine, so no
+  # statement runs.
+  # Case 2: `@range` over two fixed durations of different types was refused ("requires exactly 2 values, got 2").
+  # Expected now: the same rows as the pair in one unit, on every engine. The oracle is that converted pair's own rows.
+  @testset "a quarter default under a declared interval is refused at build; a mixed fixed-duration range filters (#1871)" begin
+    built(default) = try
+      q = M.Result.objects
+      q.filter("resultid" => 1)
+      q.values("x" => PormG.Functions.Case(PormG.Functions.When("resultid" => -1, then = F("fastestlaptime")),
+                                           default = default, output_field = PormG.Models.DurationField()))
+      q |> DataFrame
+      :ran
+    catch e
+      e isa PormG.PormGError || rethrow()
+      typeof(e)
+    end
+    @test built(Dates.Quarter(1)) === PormG.InvalidValueError
+    @test built(PormG.QueryBuilder.Interval(Dates.Quarter(1))) === PormG.InvalidValueError   # the wrapper is the period (#1867)
+
+    ids(lo, hi) = (q = M.Result.objects;
+                   q.filter("fastestlaptime__@range" => (lo, hi), "raceid__year" => 2009);
+                   q.values("resultid");
+                   q.order_by("resultid");
+                   (q |> DataFrame).resultid)
+    want = ids(Dates.Second(60), Dates.Second(120))
+    @test !isempty(want)
+    @test ids(Dates.Minute(1), Dates.Second(120)) == want
+    @test ids(Dates.Millisecond(60_000), Dates.Minute(2)) == want
+  end
+
   # #882 — an IntegerField beside a date is a whole number of days on both engines. SQLite used to
   # subtract it from the YEAR. The oracle is the same shift in Julia over the same rows.
   @testset "an integer column shifts a date by whole days (#882)" begin

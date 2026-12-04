@@ -512,10 +512,32 @@ end
 function _get_pair_to_oper(x::Pair{Vector{String},<:Tuple})
   suffix = _lookup_segment(x.first)   # #1030
   suffix in ARRAY_CONTAINMENT_OPERATORS && _refuse_array_lookup_tuple(x)
-  suffix in ("range", "nrange") &&
+  if suffix in ("range", "nrange")
+    # #1871: a pair of two types reached the count check and was told "requires exactly 2 values, got 2".
+    length(x.second) == 2 && return _range_pair_of_two_types(x)
     throw(FilterError("Error in filter, '$(suffix)' operator requires exactly 2 values, got $(length(x.second))"))
+  end
   _raise_invalid_filter_operator(x.first, "tuple", ["range", "nrange"])
 end
+# #1871: `@range`'s two bounds of two types. Two fixed durations (`Hour(1)`, `Minute(90)`) are one quantity in two units,
+# so they are converted to the finer one (`promote`: `Minute(60)`, `Minute(90)`) and the range is the 2-tuple arm's,
+# exactly what the Vector spelling `[Hour(1), Minute(90)]` already gives (Julia's array literal promotes it). Anything else
+# is refused naming both types: a calendar period has no fixed length, so it has no common unit with a fixed one, and a
+# range compares one type. `Tuple{Interval…}` pairs arrive here unwrapped (`_normalize_filter_pair`, #1867).
+function _range_pair_of_two_types(x::Pair{Vector{String},<:Tuple})
+  lo, hi = x.second[1], x.second[2]
+  lo isa Dates.FixedPeriod && hi isa Dates.FixedPeriod && return _get_pair_to_oper(x.first => promote(lo, hi))
+  lookup = join(x.first, "__@")
+  a, b = _range_bound_type(lo), _range_bound_type(hi)
+  calendar = (lo isa Dates.OtherPeriod) ⊻ (hi isa Dates.OtherPeriod) && lo isa Dates.Period && hi isa Dates.Period
+  why = calendar ? "a calendar period has no fixed length, so it has no common unit with a fixed duration" :
+                   "a range compares two bounds of one type"
+  throw(FilterError("Error in filter '$(lookup)': the range's two bounds have different types ($(a), $(b)), and " *
+                    "$(why). Write both bounds as one type."))
+end
+# A bound's type for the message: its name, read from the concrete type (never the value).
+_range_bound_type(@nospecialize(v))::String = string(nameof(typeof(v)))   # refusal-value-ok: the type's name, not the value
+
 # #28: an `ArrayField` WRITE takes a Tuple, so a caller reaches for one in an array lookup too. In a
 # filter a 2-tuple is `@range`'s pair (#944 kept that meaning), so the refusal names the Vector
 # spelling the lookup takes rather than pointing at `@range`.

@@ -168,6 +168,12 @@ query = M.Driver.objects.filter("driverid__@range" => (10, 15))
 df = query |> DataFrame
 ```
 
+The two bounds are one type. Two fixed durations of different units are the exception: they are one
+quantity, so `"fastestlaptime__@range" => (Dates.Minute(1), Dates.Second(90))` ranges as
+`(Dates.Second(60), Dates.Second(90))`, as the Vector spelling `[Dates.Minute(1), Dates.Second(90)]`
+already does. Any other pair of two types (a `Month` with an `Hour`, a `String` with an `Int`) is a
+`FilterError` that names both: a month has no fixed length, so it has no common unit with an hour.
+
 ---
 
 ## String Matching

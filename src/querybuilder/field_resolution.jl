@@ -362,6 +362,19 @@ end
 _interval_input(p::Dates.Period) = !(p isa Union{Dates.Nanosecond,Dates.Quarter})
 _interval_input(p::Dates.CompoundPeriod) = all(_interval_input, p.periods)
 
+# #1871: the refusal for a declared-`interval` `Case` default with no interval input. Named by its unit (the first such
+# part of a `CompoundPeriod`), never its text; the unit's name is read from its concrete type.
+@noinline function _refuse_uninputtable_interval_default(period::Union{Dates.Period,Dates.CompoundPeriod})
+  unit = period isa Dates.CompoundPeriod ? _first_uninputtable(period) : period
+  quarter = unit isa Dates.Quarter
+  unit_name = quarter ? "Quarter" : "Nanosecond"
+  hint = quarter ? "Write it in months (`Month(3)` is one quarter)." : "Write it in microseconds or a coarser unit."
+  throw(InvalidValueError(
+    "A Case default of $(unit_name) cannot be bound as the interval its output_field declares: PostgreSQL's " *
+    "interval input has no $(lowercase(unit_name)) unit, so the statement would fail when it runs. $(hint)", :type))
+end
+_first_uninputtable(p::Dates.CompoundPeriod)::Dates.Period = p.periods[findfirst(!_interval_input, p.periods)::Int]
+
 function _deferred_kwarg_sql_type(v::SQLTypeFunction, key::String, resolved_kwargs::Dict{String,Any}, instruc::SQLInstruction)
   value = v.kwargs[key]
 
@@ -378,6 +391,14 @@ function _deferred_kwarg_sql_type(v::SQLTypeFunction, key::String, resolved_kwar
     declared = _cast_type_sql_at(output_field, instruc.connection, "output_field")
     # #1222: a `Case`'s literal default binds as the type of its branches, not of the cast.
     if key == "else"
+      # #1871: a duration with no interval input (`1 quarter`, `1500 nanoseconds`, #1316) cast to the declared
+      # `interval` fails when the statement runs (SQLSTATE 22007, measured on both drivers). Binding it uncast does
+      # not help: the server types the parameter from the interval branches and fails the same way. So it is
+      # refused here, naming the unit, as SQLite and MySQL refuse a calendar period at build.
+      # An `Interval(p)` literal is the period it wraps (#1867).
+      period = value isa Interval ? value.period : value
+      declared == "interval" && period isa Union{Dates.Period,Dates.CompoundPeriod} && !_interval_input(period) &&
+        _refuse_uninputtable_interval_default(period)
       branch_type = _case_default_bind_type(v, value, instruc)
       branch_type === nothing || return branch_type
     end

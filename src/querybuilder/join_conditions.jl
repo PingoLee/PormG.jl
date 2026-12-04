@@ -42,12 +42,21 @@ end
 # (it used to be Julia's `UndefVarError`, or a non-model value that failed further on).
 _bound_model(model::PormGModel, name::AbstractString)::Union{Nothing,PormGModel} =
   Models._resolve_target_model(String(name), model._module::Module)
+#
+# #1704: the refusal names the module's declared models, as registration's does (`Models._declared_target`).
+# It used to say "No model is bound as `X` … which is case-sensitive", which was wrong twice: a binding that is
+# not a declared model is bound, and the table-name fallback ignores case. `cjoin`/`cjoin_on` checked
+# `isdefined` on the module first, so a declared model's table name was refused there and a stray binding got
+# this message; both now come straight here.
 function _require_bound_model(model::PormGModel, name::AbstractString)::PormGModel
   found = _bound_model(model, name)
-  found === nothing && throw(QueryBuildError(
-    "No model is bound as `$(name)` in the models module of $(model.name). A relation names its " *
-    "target model by its Julia binding, which is case-sensitive."))
-  return found
+  found === nothing || return found
+  mod = model._module::Module
+  set = Models._model_set(mod)
+  listed = set === nothing || isempty(set.bindings) ? "none" : join(set.bindings, ", ")
+  throw(QueryBuildError(
+    "`$(name)` is not one of the models $(mod) declares (`Models.@models`: $(listed)), so the query on " *
+    "$(model.name) cannot name it. Name a declared model's binding or table name, or pass the model itself."))
 end
 
 # The model a target slot names: a model, or a binding name in the model's module.
@@ -1392,10 +1401,7 @@ function _cjoin(
     # No field provided, create a default PormGField for the join
 
     #   test_result = Models.ForeignKey(Result, pk_field="resultId", on_delete="CASCADE", null=true, related_name="test_deletion"),
-    if !isdefined(q.model._module, main_join.second |> Symbol)
-      throw(QueryBuildError("Model '$(main_join.second)' not found in module. Please remember that model names are case-sensitive."))
-      return nothing
-    end
+    # #1704: the target resolves through the declared model set alone (a binding or a table name).
     foreign_model = _require_bound_model(q.model, String(main_join.second))
     @pormg_debug false
     pk_field = Models.get_model_pk_field(foreign_model)
@@ -1553,16 +1559,15 @@ function _cjoin_on(q::SQLObject, target::PormGModel, on::AbstractVector; alias::
   return q
 end
 
-# The model-NAME spelling (#45's original form): resolve the binding in the query's models module,
+# The model-NAME spelling (#45's original form): resolve it among the models the query's module declares,
 # then delegate. Kept alongside the object arm because it costs nothing and reads naturally in a
 # models file that has no `M.` prefix at hand. The alias is validated here too, so the two arms
 # report a bad alias and an unknown model in the same order they always did.
 function _cjoin_on(q::SQLObject, target_model::String, on::AbstractVector; alias::String, join_type::Union{String,Nothing}="INNER")
   isempty(strip(target_model)) && throw(QueryBuildError("cjoin_on requires a target model name."))
   _validate_identifier(alias)
-  if !isdefined(q.model._module, Symbol(target_model))
-    throw(QueryBuildError("cjoin_on target model '$(target_model)' not found in module. Model names are case-sensitive."))
-  end
+  # #1704: one resolver, as `ForeignKey("…")` has (#1601/#1602): a declared binding or a declared model's table
+  # name. An `isdefined` check on the module ran first and refused the table name.
   return _cjoin_on(q, _require_bound_model(q.model, target_model), on; alias=alias, join_type=join_type)
 end
 

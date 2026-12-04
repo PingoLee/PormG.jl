@@ -1,0 +1,123 @@
+# ==============================================================================
+# `cjoin_on("<name>", …)` and `cjoin(field => "<name>")` resolve a name through the declared model set (#1704)
+#
+# Since #1601/#1602 a relation names its target through the models its module declares (`Models.@models`):
+# a declared binding, or a declared model's table name (`ForeignKey("driver")`). The two `cjoin` arms checked
+# `isdefined(module, Symbol(name))` first, so they disagreed with that resolver twice:
+#   - a declared model's table name (`"driver"` for `Driver = Model("driver", …)`) was refused with
+#     "… not found in module … case-sensitive";
+#   - a binding that is not a declared model passed the check and was refused with "No model is bound as `X`",
+#     though `X` is bound.
+# Both now go straight to `_require_bound_model`, whose refusal names the module's declared models.
+#
+# No database: a mock PostgreSQL connection and an inline F1-shaped module; SQL via `inspect_query`.
+#
+# Run: julia --project=test/integration test/unit/test_cjoin_declared_target_1704.jl
+# ==============================================================================
+
+using Test
+using PormG
+using PormG.Models
+isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
+
+struct CjdMockPostgres <: PormG.PormGPostgres end
+PormG.config["cjd_mock"] = PormG.Configuration.Settings(
+  connections = CjdMockPostgres(), change_data = true, db_def_folder = "cjd_mock")
+
+# `Result.driverid` is a plain integer here, so `cjoin` has a column to link and no ForeignKey of its own.
+module CjdModels
+import PormG
+import PormG.Models
+Driver::Models.ModelType = Models.Model("driver",
+  driverid = Models.IDField(),
+  surname = Models.CharField())
+Result::Models.ModelType = Models.Model("result",
+  resultid = Models.IDField(),
+  driverid = Models.IntegerField(),
+  points = Models.IntegerField())
+NotAModel = 1
+Models.@models Driver Result
+PormG.Models.set_models(@__MODULE__, "cjd_mock")
+end
+
+const _CJD = CjdModels
+using PormG.QueryBuilder: inspect_query, F, Joined
+
+_cjd_strip(s::AbstractString) = replace(s, r"\e\[[0-9;]*m" => "")
+_cjd_refusal(name) = "`$(name)` is not one of the models $(CjdModels) declares (`Models.@models`: Driver, Result), " *
+  "so the query on result cannot name it. Name a declared model's binding or table name, or pass the model itself."
+
+function _cjd_on_sql(target)
+  q = _CJD.Result.objects
+  q.cjoin_on(target; alias = "d", on = [Joined("d", "driverid") == F("driverid")])
+  q.values("resultid", Joined("d", "surname"))
+  return inspect_query(q)[:sql_text]
+end
+function _cjd_join_sql(target)
+  q = _CJD.Result.objects
+  q.cjoin("driverid" => target; warn = false)
+  q.values("resultid", "driverid__surname")
+  return inspect_query(q)[:sql_text]
+end
+_cjd_error(f) = try
+  f(); nothing
+catch e
+  e isa PormGError || rethrow()
+  e
+end
+
+@testset "cjoin_on / cjoin resolve a name through the declared model set (#1704)" begin
+
+  # What: `cjoin_on("driver", …)` and `cjoin("driverid" => "driver")`, the table name of the declared `Driver`.
+  # Expected: each builds the same SQL as the model object and the binding name give.
+  # Why: on main the `isdefined` check refused the table name ("… not found in module"), while
+  #   `ForeignKey("driver")` resolves it.
+  @testset "a declared model's table name is accepted" begin
+    by_model = _cjd_on_sql(_CJD.Driver)
+    @test occursin("INNER JOIN \"driver\" AS \"d\" ON (\"d\".\"driverid\" = \"Tb\".\"driverid\")", by_model)
+    @test _cjd_on_sql("driver") == by_model
+    @test _cjd_on_sql("Driver") == by_model
+
+    by_binding = _cjd_join_sql("Driver")
+    @test occursin("LEFT JOIN \"driver\" AS \"Tb_1\" ON \"Tb\".\"driverid\" = \"Tb_1\".\"driverid\"", by_binding)
+    @test _cjd_join_sql("driver") == by_binding
+  end
+
+  # What: a name bound in the module to something that is not a declared model (`NotAModel = 1`).
+  # Expected: `QueryBuildError` naming the module's declared models; no "No model is bound", no "case-sensitive".
+  # Why: the old message said the name was not bound, and it is.
+  @testset "a binding that is not a declared model is refused, naming the declared set" begin
+    for f in (() -> _cjd_on_sql("NotAModel"), () -> _cjd_join_sql("NotAModel"))
+      err = _cjd_error(f)
+      @test err isa QueryBuildError
+      @test _cjd_strip(err.msg) == _cjd_refusal("NotAModel")
+    end
+  end
+
+  # What: a name that is neither a declared binding nor a declared table name.
+  # Expected: the same refusal, naming the name and the declared set.
+  # Why: "not found in module … case-sensitive" pointed at module bindings and case, neither of which decides.
+  @testset "an unknown name is refused, naming the declared set" begin
+    for f in (() -> _cjd_on_sql("Nosuch"), () -> _cjd_join_sql("Nosuch"))
+      err = _cjd_error(f)
+      @test err isa QueryBuildError
+      msg = _cjd_strip(err.msg)
+      @test msg == _cjd_refusal("Nosuch")
+      @test !occursin("not found in module", msg) && !occursin("case-sensitive", msg)
+    end
+  end
+
+  # What: the empty name and a bad alias, which `cjoin_on`'s string arm checks before resolving.
+  # Expected: the same refusals as before, in the same order.
+  # Why: dropping the `isdefined` check must not move them.
+  @testset "the string arm's own checks are unchanged" begin
+    err = _cjd_error(() -> _cjd_on_sql(" "))
+    @test err isa QueryBuildError && occursin("cjoin_on requires a target model name", err.msg)
+    err = _cjd_error(() -> begin
+      q = _CJD.Result.objects
+      q.cjoin_on("Nosuch"; alias = "bad alias", on = [Joined("bad alias", "driverid") == F("driverid")])
+    end)
+    @test err isa PormGError
+    @test !occursin("is not one of the models", _cjd_strip(err.msg))
+  end
+end

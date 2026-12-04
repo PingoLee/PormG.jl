@@ -410,7 +410,7 @@ const DOCERR_CASES = [
         # than QueryBuildError because this is about what a FILTER element may reference.
         # The cjoin_on cases pass the model itself: these fixtures live in `Main`, which declares no
         # model set, so a binding NAME resolves to nothing since #1601 and the build stops at
-        # "No model is bound" before the refusal under test (#1699).
+        # "… is not one of the models Main declares" before the refusal under test (#1699, #1704).
         "read/custom_joins.md — a CTE(...) reference inside a join ON clause is refused",
         FilterError,
         () -> begin
@@ -3639,10 +3639,10 @@ const DOCERR_CASES = [
 
 # ─────────────────────────────────────────────────────────────────────────────
 # The fixtures above cannot be named by their binding (#1699)
-# Expected: naming DOCERR_DRIVER_PG by its binding raises QueryBuildError("No model is bound as …"),
-# because `Main` declares no model set (#1601). Why: the loop below refuses any case that stops at
-# that message, by its text. If the message is reworded (#1704), this goes red first, rather than
-# the loop's guard passing for every case without checking anything.
+# Expected: naming DOCERR_DRIVER_PG by its binding raises QueryBuildError("`DOCERR_DRIVER_PG` is not one
+# of the models Main declares …"), because `Main` declares no model set (#1601; reworded by #1704). Why:
+# the loop below refuses any case that stops at that message, by its text. If the message is reworded,
+# this goes red first, rather than the loop's guard passing for every case without checking anything.
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "The docs-error fixtures are not resolvable by binding name (#1699)" begin
     err = try
@@ -3652,7 +3652,7 @@ const DOCERR_CASES = [
         e
     end
     @test err isa QueryBuildError
-    @test err isa QueryBuildError && occursin("No model is bound as", err.msg)
+    @test err isa QueryBuildError && occursin("is not one of the models", err.msg)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -3675,13 +3675,13 @@ end
             # would otherwise pass silently — so assert the failure happens before its type.
             @test err !== nothing
             @test err isa expected
-            # A case that stops at "No model is bound" never reached the refusal it documents, and
-            # for a QueryBuildError claim the line above passes anyway (#1699: the #982 and #448
-            # cases did, while the two FilterError cases went red). No page documents that refusal.
-            # The string arm's other refusal, "cjoin_on target model '…' not found in module", is
-            # left out on purpose: custom_joins.md documents it (a misspelled name is a
-            # QueryBuildError at run time). The testset before this one pins the matched text.
-            @test !(err isa QueryBuildError && occursin("No model is bound as", err.msg))
+            # A case that stops at the unresolved-name refusal ("… is not one of the models …")
+            # never reached the refusal it documents, and for a QueryBuildError claim the line above
+            # passes anyway (#1699: the #982 and #448 cases did, while the two FilterError cases went
+            # red). Since #1704 that refusal is also what a misspelled `cjoin_on` name raises, which
+            # custom_joins.md documents; no case here is that one. The testset before this one pins
+            # the matched text.
+            @test !(err isa QueryBuildError && occursin("is not one of the models", err.msg))
             @test err isa PormGError
             @test !(err isa ArgumentError)
         end

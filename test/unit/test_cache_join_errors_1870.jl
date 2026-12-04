@@ -69,25 +69,28 @@ end
 @testset "A CTE join_field on a path raises what went wrong (#1870)" begin
 
   # What: `join_field = "driverid__surnme" => "surname"`, a typo in the related model's field.
-  # Expected: the resolver's `UnknownFieldError`, naming `surnme` and the `driver` model it is looked up
-  #   on; not the caller's "Main table join_field column … not found in result" list.
+  # Expected: the resolver's `UnknownFieldError`, naming `surnme` on the `driver` model it is looked up
+  #   on, located at the `join_field`; not the caller's "Main table join_field column … not found in result".
   # Why: on main the catch-all replaced it with the main model's field list, which does not contain the
   #   path at all, whatever the mistake was.
-  @testset "a typo in the path names the wrong part" begin
+  @testset "a typo in the path names the wrong part, and where it was written" begin
     err = _cje_build("driverid__surnme" => "surname")
     @test err isa UnknownFieldError
     msg = _cje_strip(err.msg)
-    @test occursin("surnme", msg) && occursin("driver", msg)
+    @test occursin("the column surnme not found in driver", msg)
+    @test endswith(msg, " — in the CTE join_field \"driverid__surnme\" => …")
     @test !occursin("Main table join_field", msg)
   end
 
   # What: a path that continues past a plain column (`points__surname`).
-  # Expected: the resolver's `QueryBuildError` "Invalid field path: points is not a relation …".
+  # Expected: the resolver's `QueryBuildError` "Invalid field path: points is not a relation …", located.
   # Why: on main this too was the caller's `UnknownFieldError`, so the type changes (upgrading entry).
   @testset "a path past a plain column says it is not a relation" begin
     err = _cje_build("points__surname" => "surname")
     @test err isa QueryBuildError
-    @test occursin("Invalid field path: points is not a relation", _cje_strip(err.msg))
+    msg = _cje_strip(err.msg)
+    @test startswith(msg, "Invalid field path: points is not a relation")
+    @test endswith(msg, " — in the CTE join_field \"points__surname\" => …")
   end
 
   # What: a key with no `__` that is not a field of the main model.

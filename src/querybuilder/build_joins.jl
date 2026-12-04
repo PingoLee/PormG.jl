@@ -51,19 +51,27 @@ Checks if a join path `field` is already in the cache. If not, and it's a join p
 it builds the join and caches it, and returns `true`. Returns `false` only for a key with no `__`
 that is not cached: the caller refuses that one itself, naming the main model's fields.
 
-#1870: the path build is not wrapped. It used to sit in a `catch e; return false`, and the caller
-read `false` as "not a column", so the resolver's own refusal (an unknown field on the related
-model, a path through a plain column), a defect inside the build (a `MethodError`, which is also
-how a trimmed build's missing method surfaces, #1668) and a Ctrl-C (#1723) all left PormG as
-"Main table join_field column … not found", a list of fields that did not contain the path. Every
-`false` was a refusal anyway, so no input that built before fails now; what is raised is the error
-that says what is wrong.
+#1870: the path build used to sit in a `catch e; return false`, and the caller read `false` as
+"not a column", so the resolver's own refusal (an unknown field on the related model, a path
+through a plain column), a defect inside the build (a `MethodError`, which is also how a trimmed
+build's missing method surfaces, #1668) and a Ctrl-C (#1723) all left PormG as "Main table
+join_field column … not found", a list of fields that did not contain the path. Every `false` was
+a refusal anyway, so no input that built before fails now. A PormG refusal from the build is raised
+as itself, same type, with the `join_field` it came from appended (`_in_pair`, #1204): the
+resolver's message names the wrong part but not where it was written. Anything else (a defect, an
+interrupt) is rethrown untouched.
 """
 function _cache_join(field::String, instruct::SQLInstruction)
   memo_projection(instruct, memo_key(:base, field)) === nothing || return true
   contains(field, "__") || return false
   # Build the join and get the SQL selector (e.g., "Tb.column")
-  sql_selector = _build_row_join(split(field, "__") |> Vector{String}, instruct)
+  sql_selector = try
+    _build_row_join(split(field, "__") |> Vector{String}, instruct)
+  catch e
+    located = _in_pair(e, "the CTE join_field \"$(field)\" => …")
+    located === nothing && rethrow()
+    throw(located)
+  end
   # Populate the cache so it can be used immediately
   memo_projection!(instruct, memo_key(:base, field), SQLField(sql_selector, field))   # #474: base-model namespace
   return true

@@ -50,11 +50,11 @@ struct SweMockPostgres <: PormG.PormGPostgres end
 PormG.config["swe_mock"] = Configuration.Settings(
   connections = SweMockPostgres(), change_data = true, db_def_folder = "swe_mock")
 
-# Every `.jl` file under src/, as path-from-package-root => lines.
-function _swe_src_files()
+# Every `.jl` file under src/ (and, for the #1870 scan, ext/), as path-from-package-root => lines.
+function _swe_src_files(dirs = ("src",))
   root = pkgdir(PormG)
   out = Pair{String, Vector{String}}[]
-  for (dir, _, files) in walkdir(joinpath(root, "src")), f in files
+  for d in dirs, (dir, _, files) in walkdir(joinpath(root, d)), f in files
     endswith(f, ".jl") || continue
     path = joinpath(dir, f)
     push!(out, replace(relpath(path, root), '\\' => '/') => readlines(path))
@@ -87,8 +87,9 @@ end
 # file and enclosing function, not by line, so an unrelated edit above a site does not churn the list.
 
 _swe_reads(x, s::Symbol) = x === s || (x isa Expr && any(a -> _swe_reads(a, s), x.args))
+_swe_is_rethrow(f) = f === :rethrow || (f isa Expr && f.head === :. && f.args[end] == QuoteNode(:rethrow))
 _swe_rethrows(x) = x isa Expr &&
-  ((x.head === :call && x.args[1] === :rethrow && length(x.args) == 1) || any(_swe_rethrows, x.args))
+  ((x.head === :call && _swe_is_rethrow(x.args[1]) && length(x.args) == 1) || any(_swe_rethrows, x.args))
 
 # The name a method definition defines (`f`, `M.f`), or `nothing` for anything else.
 function _swe_defined_name(ex::Expr)
@@ -106,7 +107,7 @@ end
 
 function _swe_unread_catches!(out::Vector{String}, x, file::String, fn::String)
   x isa Expr || return out
-  if x.head === :function || (x.head === :(=) && x.args[1] isa Expr && x.args[1].head in (:call, :where))
+  if x.head === :function || (x.head === :(=) && x.args[1] isa Expr && x.args[1].head in (:call, :where, :(::)))
     fn = something(_swe_defined_name(x), fn)
   end
   if x.head === :try && length(x.args) >= 3 && x.args[2] isa Symbol
@@ -255,13 +256,13 @@ const _SWE_UNREAD_CATCH_REVIEWED = [
     @test missing_comment == ["synthetic.jl:3", "synthetic.jl:5"]
   end
 
-  # What: every `catch e` in src/ whose body never reads `e` and does not `rethrow()` (#1870).
+  # What: every `catch e` in src/ and ext/ whose body never reads `e` and does not `rethrow()` (#1870).
   # Expected: exactly the reviewed list, site for site.
   # Why: such a catch swallows every error, a `MethodError` (a trimmed build's missing method) and a
   #   Ctrl-C included, and the bare-catch guard above cannot see it. `_cache_join`'s turned a bad CTE
   #   `join_field` path, a defect and an interrupt alike into "Main table join_field column … not found".
   @testset "every catch e that never reads e is reviewed (#1870)" begin
-    sites = _swe_unread_catch_sites(_swe_src_files())
+    sites = _swe_unread_catch_sites(_swe_src_files(("src", "ext")))
     @test sites == sort(_SWE_UNREAD_CATCH_REVIEWED)
     unlisted = setdiff(sites, _SWE_UNREAD_CATCH_REVIEWED)
     isempty(unlisted) ||
@@ -290,8 +291,13 @@ const _SWE_UNREAD_CATCH_REVIEWED = [
             "  try g(x) catch e; close(x); rethrow() end",
             "end",
             "bare(x) = try g(x) catch; nothing end  # swallows X: why",
-            "try g() catch e2; 0 end"]
+            "try g() catch e2; 0 end",
+            "typed(x)::Int = try g(x) catch e; 0 end",
+            "qualified(x) = try g(x) catch e; Base.rethrow() end",
+            "done(xs) = foreach(xs) do x",
+            "  try g(x) catch e; nothing end",
+            "end"]
     @test _swe_unread_catch_sites(["synthetic.jl" => text]) ==
-          ["synthetic.jl:<toplevel>", "synthetic.jl:cached", "synthetic.jl:short"]
+          ["synthetic.jl:<toplevel>", "synthetic.jl:cached", "synthetic.jl:done", "synthetic.jl:short", "synthetic.jl:typed"]
   end
 end

@@ -548,7 +548,8 @@ end
 # (#1599 layer 5). A call with the untyped value dispatches at run time, and a trimmed image has nothing
 # compiled for the type it meets: the read stopped at `_apply_lookup_formatter(::typeof(format_text_sql),
 # ::String, ::Bool)`. One arm per type a filter value commonly is, each the same call at that type; any
-# other value takes one dynamic call behind `@noinline` (`_format_literal_other`), so nothing is refused.
+# other value takes one dynamic call behind `@noinline` (`_format_literal_other`), so no type is refused by an arm (the
+# one refusal is #1851's check, first in the body).
 @noinline function _format_literal_value(@nospecialize(formatter), @nospecialize(value), ranged::Bool)
   # #1851: a value `format_number_sql` has no method for (a `DateTime`, a `Time`, a `UUID`, a `Rational`, a period, a
   # list of `Date`s) raised Base's `MethodError` from inside the formatter, on every filter path: a column, an aggregate
@@ -596,7 +597,7 @@ end
 # Names the value's type, never the value (#971); the type's name is read from its concrete type.
 @noinline function _refuse_not_a_number(@nospecialize(value))::Bool
   type_name = string(nameof(typeof(value)))
-  throw(InvalidValueError("The value has type $(type_name), which is not a number", :type))
+  throw(InvalidValueError("The value has type $(type_name), which a number filter cannot bind", :type))
 end
 
 # The old shape, for an empty membership list only: see `_format_filter_value`. The formatter is bound
@@ -1456,7 +1457,11 @@ format_pattern_text_sql(value) = Models.format_text_sql(value)
 # #1086: a pattern over a NUMBER column (or a date part, which is one) — the same text, except that a
 # float keeps the text `format_number_sql` gave it before: a pattern over a `FloatField` was never an
 # error, while a float against a text column is refused (#860), so only a number column takes it.
-format_pattern_number_sql(value::AbstractFloat) = string(Models.format_number_sql(value))
+# #1851: a float `format_number_sql` has no method for (a `BigFloat`) is refused as the type mismatch it is, as
+# `_format_literal_value` refuses it for the column's own formatter; a `Decimal` (an `AbstractFloat` under Decimals 0.4)
+# keeps its method.
+format_pattern_number_sql(value::AbstractFloat) =
+  (value isa _NUMBER_FORMATTABLE || _refuse_not_a_number(value); string(Models.format_number_sql(value)))
 format_pattern_number_sql(value) = format_pattern_text_sql(value)
 _lookup_formatter(field::PormGField, operator::AbstractString) = _lookup_formatter(field.formatter, operator)
 

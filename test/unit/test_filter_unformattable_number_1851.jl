@@ -87,11 +87,11 @@ const _FUN_BAD = Any[DateTime(2008, 5, 25, 14) => "DateTime", Time(14) => "Time"
   # What: an aggregate alias (`Count`, HAVING) filtered with each value, through `filter`, `Q` and `Qor`, on PostgreSQL,
   #   SQLite and MySQL.
   # Expected: `InvalidValueError`, kind `:type`, located on the alias: "Error in filter on the `n` projection alias
-  #   (number): The value has type <T>, which is not a number".
+  #   (number): The value has type <T>, which a number filter cannot bind".
   # Why: #1851's trigger. It raised `MethodError: no method matching format_number_sql(::T)`.
   @testset "an aggregate alias refuses the value, naming the alias and the type" begin
     for conn in _FUN_ENGINES, (v, tname) in _FUN_BAD
-      want = "Error in filter on the `n` projection alias (number): The value has type $(tname), which is not a number"
+      want = "Error in filter on the `n` projection alias (number): The value has type $(tname), which a number filter cannot bind"
       for mk in (_fun_alias("n__@gt", v),
                  () -> _FUN_R.objects.values("raceid", "n" => Count("resultid")).filter(Q("n__@gt" => v)),
                  () -> _FUN_R.objects.values("raceid", "n" => Count("resultid")).filter(Qor("n__@gt" => v, "n__@lt" => 0)))
@@ -114,7 +114,7 @@ const _FUN_BAD = Any[DateTime(2008, 5, 25, 14) => "DateTime", Time(14) => "Time"
                               ("n__@in", [DateTime(2008, 5, 25)], "DateTime"))
         err = _fun_error(_fun_alias(key, v), conn)
         @test err isa InvalidValueError
-        err isa InvalidValueError && @test endswith(_fun_strip(err.msg), "The value has type $(tname), which is not a number")
+        err isa InvalidValueError && @test endswith(_fun_strip(err.msg), "The value has type $(tname), which a number filter cannot bind")
       end
     end
   end
@@ -133,8 +133,31 @@ const _FUN_BAD = Any[DateTime(2008, 5, 25, 14) => "DateTime", Time(14) => "Time"
         err isa InvalidValueError || continue
         msg = _fun_strip(err.msg)
         @test occursin(located, msg)
-        @test endswith(msg, "The value has type $(tname), which is not a number")
+        @test endswith(msg, "The value has type $(tname), which a number filter cannot bind")
       end
+    end
+  end
+
+  # What: a pattern lookup (`@startswith`, `@contains`) on a number column, a number alias and a date part, given a
+  #   `BigFloat`; and a comparison with an expression (`F("grid") > Time(14)`).
+  # Expected: the same located refusal.
+  # Why: a pattern lookup on a number swaps the formatter for `format_pattern_number_sql`, whose float arm called
+  #   `format_number_sql` directly, and an `F` comparison formats its operand on its own path; both leaked the
+  #   `MethodError` too.
+  @testset "a pattern lookup and an expression comparison refuse it too" begin
+    for conn in _FUN_ENGINES
+      for mk in (() -> _FUN_R.objects.filter("grid__@startswith" => big"1.5"),
+                 () -> _FUN_R.objects.values("raceid", "n" => Count("resultid")).filter("n__@contains" => big"1.5"))
+        err = _fun_error(mk, conn)
+        @test err isa InvalidValueError
+        err isa InvalidValueError && @test endswith(_fun_strip(err.msg), "The value has type BigFloat, which a number filter cannot bind")
+      end
+      err = _fun_error(() -> _FUN_R.objects.filter(F("grid") > Time(14)), conn)
+      @test err isa InvalidValueError
+      err isa InvalidValueError && @test endswith(_fun_strip(err.msg), "The value has type Time, which a number filter cannot bind")
+      # A float the formatter takes still matches as its text on an integer column (a float column refuses any pattern
+      # lookup, #1168, before the value is read).
+      @test _fun_error(() -> _FUN_R.objects.filter("grid__@startswith" => 2.5), conn) === nothing
     end
   end
 

@@ -1543,7 +1543,7 @@ same whether the filter is written top-level or inside `Q(...)`/`Qor(...)`:
 
 A value of the wrong type raises `InvalidValueError`, which names the alias but never the value. A value no number
 formatter takes (a `DateTime`, a `Time`, a `UUID`, a period, a list of `Date`s) against a number alias, or a number
-column, is that type mismatch too: "The value has type DateTime, which is not a number" (#1851). When PormG cannot tell what
+column, is that type mismatch too: "The value has type DateTime, which a number filter cannot bind" (#1851). When PormG cannot tell what
 type an expression returns, for example a `Case` whose branches have different types, it binds the
 value as given. An expression on the right, such as `F("grid")` or `Max("grid")`, is not a value: it is
 compared as SQL, so `filter("total_points__@gt" => F("raceid"))` over

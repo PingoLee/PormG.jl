@@ -412,7 +412,7 @@ end
             @test err.kind === :type
             msg = replace(err.msg, r"\e\[[0-9;]*m" => "")
             @test occursin("the `race_count` projection alias", msg)
-            @test endswith(msg, "The value has type $(tname), which is not a number")
+            @test endswith(msg, "The value has type $(tname), which a number filter cannot bind")
         end
         kept = q().filter("race_count__@gt" => 500) |> DataFrame
         @test "Ferrari" in kept.constructorid__name

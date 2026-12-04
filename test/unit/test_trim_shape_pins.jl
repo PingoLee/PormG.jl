@@ -2289,7 +2289,7 @@ end
                           occursin(r"no method matching format_number_sql\(::", o[3])
     expected(o, f) = unformattable(o, f) ?
       (:err, InvalidValueError,
-       "The value has type $(last(split(match(r"format_number_sql\(::([\w.]+)", o[3])[1], '.'))), which is not a number") : o
+       "The value has type $(last(split(match(r"format_number_sql\(::([\w.]+)", o[3])[1], '.'))), which a number filter cannot bind") : o
     if has(:_format_literal_value)
       for f in formatters, v in values, op in ("=", "IN", "NOT IN", "BETWEEN", ">", "LIKE")
         @test same(outcome(() -> QB._format_filter_value(f, v, op)), expected(outcome(() -> old_ffv(f, v, op)), f))

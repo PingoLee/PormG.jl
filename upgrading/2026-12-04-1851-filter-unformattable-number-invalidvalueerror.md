@@ -1,7 +1,7 @@
 ## A filter value no number formatter takes raises `InvalidValueError`, not a raw `MethodError` (#1851)
 
 - **Version**: Unreleased
-- **PormG ref**: #1851 ; `src/querybuilder/filter_nodes.jl` (`_format_literal_value`, `_number_formattable`)
+- **PormG ref**: #1851 ; `src/querybuilder/filter_nodes.jl` (`_format_literal_value`, `_NUMBER_FORMATTABLE`, `_refuse_unformattable_number`, `format_pattern_number_sql`)
 - **Recorded**: 2026-12-04
 - **Severity**: behavior change. A different error type for a filter whose value cannot be a number. No value that
   filtered before is refused, and no SQL or parameter changes.
@@ -18,9 +18,11 @@ type, never the value:
 
 | filter | before | now |
 |---|---|---|
-| `M.Result.objects.values("raceid", "n" => Count("resultid")).filter("n__@gt" => DateTime(2008, 5, 25))` | `MethodError: no method matching format_number_sql(::DateTime)` | `InvalidValueError`: "Error in filter on the `n` projection alias (number): The value has type DateTime, which is not a number" |
-| `… .filter("n__@in" => [Date(2008, 5, 25)])` | `MethodError: no method matching format_number_sql(::Date)` | `InvalidValueError`, "… The value has type Date, which is not a number" |
-| `M.Result.objects.filter("grid__@gt" => Time(14))` | `MethodError: no method matching format_number_sql(::Time)` | `InvalidValueError`: "Error in filter, field `grid` (…): The value has type Time, which is not a number" |
+| `M.Result.objects.values("raceid", "n" => Count("resultid")).filter("n__@gt" => DateTime(2008, 5, 25))` | `MethodError: no method matching format_number_sql(::DateTime)` | `InvalidValueError`: "Error in filter on the `n` projection alias (number): The value has type DateTime, which a number filter cannot bind" |
+| `… .filter("n__@in" => [Date(2008, 5, 25)])` | `MethodError: no method matching format_number_sql(::Date)` | `InvalidValueError`, "… The value has type Date, which a number filter cannot bind" |
+| `M.Result.objects.filter("grid__@gt" => Time(14))` | `MethodError: no method matching format_number_sql(::Time)` | `InvalidValueError`: "Error in filter, field `grid` (…): The value has type Time, which a number filter cannot bind" |
+| a comparison with an expression, `M.Result.objects.filter(F("points") > Time(14))` | the same `MethodError` | the same located `InvalidValueError` |
+| a pattern lookup on a number, `M.Result.objects.filter("grid__@startswith" => big"1.5")` | `MethodError: no method matching format_number_sql(::BigFloat)` | `InvalidValueError`, "… The value has type BigFloat, which a number filter cannot bind" |
 
 A scalar `Date` against a number was already refused (`InvalidValueError`, "The value is not a valid number"),
 because it is compared as its text first; that message is unchanged.

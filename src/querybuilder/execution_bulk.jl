@@ -1772,6 +1772,18 @@ function _bulk_returning_key_value(key_metas, key::Vector{String}, values)
   return Tuple(parts)
 end
 
+# A returned key's text as a decimal, or `nothing` when it is not one. Any parse failure is swallowed into
+# `nothing`, which means a non-numeric key compared as its text. An interrupt is not: it used to be swallowed
+# here too, and the call carried on after the Ctrl-C (#1866).
+function _parsed_key_decimal(text::AbstractString)::Union{Decimals.Decimal,Nothing}
+  try
+    return parse(Decimals.Decimal, text)
+  catch e
+    e isa InterruptException && rethrow()
+    return nothing
+  end
+end
+
 # A numeric column is one whose formatter is `format_number_sql` — integer, float, decimal and
 # foreign-key fields alike — and `field_canonical_kind` cannot say so (it knows the temporal kinds and
 # DECIMAL only). Its key is compared as the integer when the text is integral, else as a normalized
@@ -1782,8 +1794,8 @@ function _bulk_returning_key_text(meta, formatted)
   text = strip(string(formatted))
   n = tryparse(Int128, text)
   n === nothing || return string(n)
-  # swallows a parse failure: a non-numeric key compares as its text
-  d = formatted isa Decimals.Decimal ? formatted : (try parse(Decimals.Decimal, text) catch; nothing end)
+  # A parse failure means a non-numeric key, which compares as its text; a Ctrl-C is not one (#1866).
+  d = formatted isa Decimals.Decimal ? formatted : _parsed_key_decimal(text)
   d === nothing && return string(formatted)
   d = Decimals.normalize(d)
   # An integral decimal (42.0 from a float column) is the integer, so it meets the Int arm above.
@@ -2214,6 +2226,8 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
             push!(rows, "($(join(placeholders, ", ")))")
           end
         catch e
+          # #1866: a Ctrl-C leaves PormG bare (#1723), before the depuration pass and before any conversion.
+          e isa InterruptException && rethrow()
           _depuration_values_bulk_insert(fields_df, mapping, model, df, index)
           e isa PormGError && rethrow()   # keep the taxonomy type; a value refusal already names its row (the depuration pass above, or `_validate_bulk_cell` / `_format_bulk_cell`, #875)
           throw(InvalidValueError("The row failed validation or formatting ($(typeof(e))).", :other;
@@ -2489,6 +2503,7 @@ function _format_copy_column(model::PormGModel, field::AbstractString, f_meta, s
       # other writer (#712): the stream would otherwise carry its text as the column's.
       _bulk_copy_cell(_format_single(f_meta, field, value, "bulk_copy"))
     catch e
+      e isa InterruptException && rethrow()   # #1866: a Ctrl-C leaves PormG bare (#1723), not as an `InvalidValueError`
       # A value refusal names the cell: bulk_copy logs no per-row depuration, so this message is
       # the only place a 100k-row frame's bad cell is located (#869).
       e isa InvalidValueError && throw(_bulk_cell_error(e, "bulk_copy", model, field, row_index))
@@ -3482,6 +3497,7 @@ function _bulk_update_frame(work::SQLObjectHandler, model::PormGModel, settings,
           push!(chunk_rows, "($(join(placeholders, ", ")))")
         end
       catch e
+        e isa InterruptException && rethrow()   # #1866, as in `bulk_insert`: before the depuration pass
         _depuration_values_bulk_insert(fields_df, mapping, model, df, index; op = "bulk_update")
         e isa PormGError && rethrow()   # keep the taxonomy type; a value refusal already names its row (the depuration pass above, or `_validate_bulk_cell` / `_format_bulk_cell`, #875)
         throw(InvalidValueError("The row failed validation or formatting ($(typeof(e))).", :other;

@@ -6345,16 +6345,18 @@ function validate_timezone(value::AbstractString, format::AbstractString)
     try
       zdt = parse_zoned_timestamp(normalize_sqlite_datetime_string(s))   # #1599 layer 7: typed for PormG's text
       return _canonicalize_datetime_utc(zdt)
-    catch
-      # swallows the parse error into InvalidValueError, which names the expected format.
+    catch e
+      e isa InterruptException && rethrow()   # #1866: a Ctrl-C is not a malformed value
+      # The parse error becomes an InvalidValueError, which names the expected format.
       throw(InvalidValueError("Invalid timezone format. Expected format: $format", :format))
     end
   else
     # Naive (no offset) is assumed UTC; Julia's default ISO parser handles `.s`/no-subsecond.
     try
       return _canonicalize_datetime_utc(ZonedDateTime(DateTime(s), _DATETIME_UTC_TZ))
-    catch
-      # swallows the parse error into InvalidValueError, which names the expected format.
+    catch e
+      e isa InterruptException && rethrow()   # #1866: a Ctrl-C is not a malformed value
+      # The parse error becomes an InvalidValueError, which names the expected format.
       throw(InvalidValueError("Invalid timezone format. Expected format: $format", :format))
     end
   end

@@ -333,6 +333,9 @@ _solve_field(field::String, _module::Module, model_name::PormGModel, instruct::S
 # only tests it with `isa`. Specialized on it, the call had no compiled target in a trimmed image.
 function _infer_parameter_sql_type(@nospecialize(value), instruc::SQLInstruction; fallback::Union{Nothing,String}=nothing)
   _casts_bind_parameters(instruc.connection) || return nothing
+  # #1867: an `Interval` binds the period it wraps (`_add_parameter_on`), so it is typed as that period, with the
+  # same #1316 rules: `Interval(Month(1))` is `interval`, `Interval(Quarter(1))` untyped, as a bare `Quarter(1)` is.
+  value isa Interval && (value = value.period)
   # #1175: a zoned literal reaches a declared type (a `Case` `output_field`) through its instant.
   # Cast straight to `date`, PostgreSQL would read the offset text's wall-clock date instead.
   fallback !== nothing && return value isa TimeZones.ZonedDateTime ? "timestamptz::$(fallback)" : fallback

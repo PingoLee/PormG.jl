@@ -59,7 +59,8 @@ const _LI_SQL = Dict(
   :alone    => "SELECT\n    \$1::interval as \"x\"\nFROM \"result\" as \"Tb\"\n",
   :subquery => "SELECT\n    (SELECT\n    \$1::interval as \"m\"\nFROM \"result\" as \"R1\"\nLIMIT \$2 \n) as \"x\"\nFROM \"result\" as \"Tb\"\n",
 )
-# `main`'s SQL for a `Quarter` and an `Interval` literal, which bind as one parameter with no cast.
+# `main`'s SQL for a `Quarter` literal, which binds as one parameter with no cast (`1 quarter` is no interval input,
+# #1316). An `Interval` literal bound so too until #1867, which binds the period it wraps with the period's cast.
 const _LI_SQL_UNCAST = Dict(
   :alone    => "SELECT\n    \$1 as \"x\"\nFROM \"result\" as \"Tb\"\n",
   :subquery => "SELECT\n    (SELECT\n    \$1 as \"m\"\nFROM \"result\" as \"R1\"\nLIMIT \$2 \n) as \"x\"\nFROM \"result\" as \"Tb\"\n",
@@ -110,21 +111,22 @@ end
 # Expected: `Value(Quarter(1))` records `CInterval(true)` (it recorded `CInterval()`);
 # `Value(Interval(Month(1)))` records `CInterval(true)` and `Value(Interval("01:00:00"))` records
 # `CInterval(false)` (both recorded nothing: `literal_canonical_kind` has no method for an `Interval`); each
-# equal to the walk's kind, directly and through a `Subquery`. The SQL is `main`'s: `SELECT $1 as "x" …`,
-# with no cast, for all three.
+# equal to the walk's kind, directly and through a `Subquery`. The SQL: `SELECT $1 as "x" …`, with no cast, for
+# the `Quarter`; since #1867 `SELECT $1::interval as "x" …` for both `Interval`s, which bind the period they
+# wrap (before #1867 they bound the wrapper struct uncast, and PostgreSQL read it back as text).
 # Why it matters: the fix types every duration literal by the walk's rule (`_DurationOperand` is a
 # `Period`, a `CompoundPeriod` or an `Interval`), so these change with it; a `Quarter` is a calendar
 # literal that binds uncast, and an `Interval` literal had no recorded kind at all.
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "#1665: a Quarter and an Interval literal record the walk's kind" begin
-  for (name, expr, expected) in (("Quarter(1)", Value(Quarter(1)), PormG.CInterval(true)),
-                                 ("Interval(Month(1))", Value(Interval(Month(1))), PormG.CInterval(true)),
-                                 ("Interval(\"01:00:00\")", Value(Interval("01:00:00")), PormG.CInterval(false)))
+  for (name, expr, expected, sql) in (("Quarter(1)", Value(Quarter(1)), PormG.CInterval(true), _LI_SQL_UNCAST),
+                                      ("Interval(Month(1))", Value(Interval(Month(1))), PormG.CInterval(true), _LI_SQL),
+                                      ("Interval(\"01:00:00\")", Value(Interval("01:00:00")), PormG.CInterval(false), _LI_SQL))
     @testset "$(name)" begin
       @test _li_walk(expr) == expected
       for (shape, q) in (:alone => _li_alone(expr), :subquery => _li_subquery(expr))
         @test (shape, _li_recorded(q)) == (shape, expected)
-        @test (shape, _li_sql(q)) == (shape, _LI_SQL_UNCAST[shape])
+        @test (shape, _li_sql(q)) == (shape, sql[shape])
       end
     end
   end

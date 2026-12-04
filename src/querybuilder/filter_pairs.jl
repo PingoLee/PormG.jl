@@ -533,12 +533,22 @@ end
 # Normalize filter values at the public boundary so _get_pair_to_oper and
 # OperObject always receive concrete String (not SubString or other AbstractString
 # subtypes that fail the Union constraint and hold parent-string references).
+#
+# #1867: an `Interval` (#25) is the period it wraps, as it is in date arithmetic and as a bound literal
+# (`_add_parameter_on`). Unwrapped here, at the one boundary every pair spelling crosses (`filter`, `Q`, `Qor`, a
+# `When` condition), a filter value takes the period's path: `"v__@gt" => Interval(Hour(99))` compares as `Hour(99)`
+# does, `__@in` over a list of them and `__@range` over a pair of them as over the periods, and `Interval(Month(1))`
+# against a `DurationField` is refused as `Month(1)` is. A scalar one used to fall off the `_get_pair_to_oper`
+# ladder as a bare `MethodError`, and a list of them was refused as an array-column lookup.
 function _normalize_filter_pair(value::AbstractString)
   return String(value)
 end
 function _normalize_filter_pair(values::AbstractVector)
-  return [v isa AbstractString ? String(v) : v for v in values]
+  return [v isa AbstractString ? String(v) : _interval_period(v) for v in values]
 end
+_normalize_filter_pair(value::Interval) = value.period
+_normalize_filter_pair(values::Tuple) = map(_interval_period, values)
+_interval_period(@nospecialize(v)) = v isa Interval ? v.period : v
 _normalize_filter_pair(value) = value
 
 function _is_wildcard_projection(value)

@@ -150,7 +150,8 @@ M.Race.objects.values("name", "a_week_later" => F("date") + Day(7))
 M.Race.objects.values("name", "plus_90m" => F("start_at") + Interval("01:30:00"))
 ```
 
-`Interval(Month(1))` is identical to `Month(1)`. Its string form is the escape hatch for time-based
+`Interval(Month(1))` is identical to `Month(1)` in arithmetic and as a bound literal (`Value(…)`, a filter value, a
+`Case` branch); a comparison operator and a field write take only the bare period. Its string form is the escape hatch for time-based
 intervals. (If you also use `Intervals.jl`, write `PormG.QueryBuilder.Interval`.)
 
 ## Aggregates

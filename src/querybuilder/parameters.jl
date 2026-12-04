@@ -540,6 +540,13 @@ add_parameter!(instruc::SQLInstruction, value::Any; contains::Bool=false, operat
 # `MethodError` naming `_add_parameter_on` and `nothing`, where it named `add_parameter!(::Nothing, …)`.
 _add_parameter_on(sq, value, contains::Bool, operator::String, sql_type::Union{Nothing,String}) =
   add_parameter!(sq, value; contains=contains, operator=operator, sql_type=sql_type)
+# #1867: an `Interval` (#25) is the period it wraps wherever a literal becomes a parameter — a projected `Value`, a
+# filter's right side, a `Case` branch, a function operand, inside a `Subquery` — as it already was in date
+# arithmetic. Pushed as itself, the wrapper reached the driver as a struct: PostgreSQL read its `show` text as an
+# untyped text parameter, MySQL refused it when the statement ran, SQLite refused it as a Julia object. Here every
+# backend's collector gets the period, and `_infer_parameter_sql_type` types it as the period.
+_add_parameter_on(sq, value::Interval, contains::Bool, operator::String, sql_type::Union{Nothing,String}) =
+  _add_parameter_on(sq, value.period, contains, operator, sql_type)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # get_final_parameters – return the parameters in correct SQL clause order

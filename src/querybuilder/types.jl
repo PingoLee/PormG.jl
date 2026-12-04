@@ -1089,6 +1089,11 @@ Explicit duration wrapper for F-expression date arithmetic (#25). Holds a Julia
 `F("date") + Interval(Month(1))` is identical to `F("date") + Month(1)`. The string form is
 the escape hatch for time-based intervals: `F("logged_at") + Interval("01:30:00")`.
 
+As a bound literal it is the period too (#1867): `Value(Interval(Month(1)))`, a filter value (also
+in an `@in` list or an `@range` pair), a `Case` branch or a `Value` function operand binds the period
+it wraps, with the cast the bare period gets. A comparison operator (`F("x") > Hour(1)`) and a field
+write take only the bare period.
+
 Note: the name is shared with the `Intervals.jl` ecosystem — if you also `using Intervals`,
 disambiguate as `PormG.QueryBuilder.Interval`.
 """

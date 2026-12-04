@@ -419,6 +419,13 @@ F("date") + Interval(Month(3))            # same as F("date") + Month(3)
 F("created_at") + Interval("01:30:00")    # + 1 hour 30 minutes
 ```
 
+As a bound literal, `Interval(p)` is the period `p` too: a projected `Value(Interval(Month(1)))`, a filter value
+(`"fastestlaptime__@gt" => Interval("00:01:30")`, also in a list for `@in` or a pair for `@range`), a `Case` branch
+or a `Value` operand of a function such as `Coalesce` binds `p` and reads back as `p` would, and is refused where
+`p` is (a month on SQLite or MySQL). Before #1867 a projected `Interval` was bound as the wrapper itself, and
+PostgreSQL read it back as text. Two places still take only the bare period: a comparison operator
+(`F("fastestlaptime") > Hour(1)`) and a value written to a field (`create`, `update`).
+
 !!! note "The `Interval` name"
     `Interval` is also a common name in the `Dates`/`Intervals.jl` ecosystems. If you `using Intervals` alongside PormG, reach PormG's helper as `PormG.QueryBuilder.Interval`.
 

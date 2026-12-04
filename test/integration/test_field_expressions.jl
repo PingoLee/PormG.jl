@@ -1346,6 +1346,42 @@ end
     @test [Dates.toms(x) for x in c] == [360_000_000, 5_400_000]
   end
 
+  # #1867 — an `Interval` literal (#25) is the period it wraps. Before the fix, `Value(Interval(Month(1)))` bound
+  # the wrapper struct as an untyped parameter: PostgreSQL received the text `Interval(Month(1))` and the read
+  # returned that `String`, on LibPQ and Postgres.jl alike; MySQL refused the struct when the statement ran; SQLite
+  # refused it as a Julia object. Expected now, on every engine: each `Interval` reads back as the same Julia type
+  # and value as its bare period (`Interval("01:00:00")` as `Hour(1)`, and on PostgreSQL `Interval(Month(1))` as
+  # `Month(1)`: `$1::interval`, a `CompoundPeriod`); a calendar interval is refused where the bare one is, with the
+  # same error; and a filter on a duration alias compares an `Interval` as it compares the period (it raised a bare
+  # `MethodError`). The oracle is the bare period's own outcome on the same row, stated without an engine branch.
+  @testset "an Interval literal reads back as the period it wraps (#1867)" begin
+    QB = PormG.QueryBuilder
+    read1(x) = (q = M.Result.objects; q.filter("resultid" => 1); q.values("x" => Value(x)); (q |> DataFrame).x[1])
+    # What a read answers: its value, or the error it raises. No engine branch: the wrapper means the bare period
+    # on every engine, so the two outcomes must be the same whichever engine reads a month and whichever refuses it.
+    outcome(x) = try
+      (:read, read1(x))
+    catch e
+      e isa PormG.PormGError || rethrow()
+      (:refused, typeof(e), sprint(showerror, e))
+    end
+    same_outcome(a, b) = a[1] == b[1] && (a[1] === :read ? (typeof(a[2]) == typeof(b[2]) && isequal(a[2], b[2])) : a[2:3] == b[2:3])
+    for (wrapped, bare) in ((QB.Interval("01:00:00"), Dates.Hour(1)), (QB.Interval(Dates.Month(1)), Dates.Month(1)),
+                            (QB.Interval(Dates.Quarter(1)), Dates.Quarter(1)))
+      w, b = outcome(wrapped), outcome(bare)
+      @test same_outcome(w, b)
+      # A read of an interval literal is the interval: before #1867 the wrapper read back as its printed `String`.
+      w[1] === :read && bare isa Dates.Hour && @test w[2] isa Dates.CompoundPeriod
+    end
+    @test outcome(QB.Interval("01:00:00"))[1] === :read   # the time-only form reads on every engine
+    kept(b) = (q = M.Result.objects;
+               q.values("resultid", "v" => Value(Dates.Hour(100)));
+               q.filter("v__@gt" => b, "resultid__@lte" => 5);
+               size(q |> DataFrame, 1))
+    @test kept(QB.Interval(Dates.Hour(99))) == kept(Dates.Hour(99)) == 5
+    @test kept(QB.Interval(Dates.Hour(101))) == kept(Dates.Hour(101)) == 0
+  end
+
   # #882 — an IntegerField beside a date is a whole number of days on both engines. SQLite used to
   # subtract it from the YEAR. The oracle is the same shift in Julia over the same rows.
   @testset "an integer column shifts a date by whole days (#882)" begin

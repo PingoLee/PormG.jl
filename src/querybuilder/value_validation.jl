@@ -191,8 +191,9 @@ function _validate_integer_value(model::PormGModel, field::String, value::Any, o
         try
             Int64(value)
             return true
-        catch
-            # swallows the conversion error (InexactError: a fractional Decimal) into the refusal below.
+        catch e
+            e isa InterruptException && rethrow()   # #1866: a Ctrl-C is not a fractional Decimal
+            # The conversion error (InexactError: a fractional Decimal) becomes the refusal below.
             _type_mismatch_error(operation, model, field, value, "Int64, an integer-valued Decimal, or an integer string"; suggestion="round or convert the Decimal to Int64 before calling $operation")
         end
     elseif value isa AbstractString
@@ -304,6 +305,7 @@ function _validate_duration_value(model::PormGModel, field::String, value::Any, 
         Models.format_duration_sql(value)
         return true
     catch e
+        e isa InterruptException && rethrow()   # #1866: the other arm would make a Ctrl-C a type mismatch
         if value isa Union{Period, Dates.CompoundPeriod, AbstractString}
             _formatter_refusal(e, operation, model, field; suggestion="pass a Period, CompoundPeriod, or a duration string like \"1:27.452\"")
         else

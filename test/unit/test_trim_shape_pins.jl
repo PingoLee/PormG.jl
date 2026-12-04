@@ -14,11 +14,12 @@
 #
 # That needs inlining on (#1729). A call over a small `Union` argument becomes `:invoke`s only when the inlining
 # pass splits the union, so with `--inline=no` it stays an `Expr(:call)` and reads as dynamic: on main at
-# 09d8b45f6 the file had 302 failures and 2 errors in 70 of its testsets under `--inline=no`, all of them such
-# calls (`indexed_iterate`, `!==`, `merge`, `setindex!` over a union). Teaching the scans the inliner's union
-# split would not be enough: about forty scans in this file read optimized code, each its own way. Inlining is
+# 09d8b45f6 the file had 302 failures and 2 errors in 70 of its testsets under `--inline=no`: calls the inlining pass
+# would have resolved (`indexed_iterate`, `!==`, `merge`, `setindex!` over a union, …), and a scan can also miss a call
+# that inlining would have brought into the function it reads. Teaching the three shared scans the inliner's union
+# split moved 303 failures to 289: about forty scans in this file read optimized code, each its own way. Inlining is
 # on by default and stays on under `--code-coverage` and `-O0` (Julia 1.13: `Base.JLOptions().can_inline == 1`),
-# and no CI job turns it off, so with inlining off the file is skipped with a message (the bottom of the file).
+# and no CI job turns it off, so with inlining off the file is skipped with a message (just before its testset).
 # Coverage still changes what is inlined in places: CI's run (`julia-runtest`, `--code-coverage=user`) passes the file,
 # while an LCOV tracefile run (`--code-coverage=<file>`, which instruments Base too) failed 16 pins in 8 testsets on
 # the same main. Pin with the default flags or CI's.
@@ -48,7 +49,7 @@ end
 # #1729: the pins read the code the INLINING pass leaves, which also splits a call over a small `Union` into `:invoke`s.
 # With `--inline=no` that pass does not run, so such a call stays an `Expr(:call)` and every scan in this file reports
 # it. The file therefore runs only with inlining on (the default; `--code-coverage` and `-O0` keep it on, measured on
-# Julia 1.13), and is skipped, with a message, when it is off (the testset at the bottom).
+# Julia 1.13), and is skipped, with a message, when it is off (the `if` just before the main testset).
 const _TSP_INLINING_OFF = Base.JLOptions().can_inline == 0
 
 # Every statement of the optimized `f(argtypes...)` that is a dynamic call, as "<index>: <stmt>".
@@ -72,7 +73,10 @@ end
 # and the pin passed vacuously. That case is refused here, loudly; such a function is pinned through its keyword body,
 # read directly (`_dynamic_calls_kwbody`).
 function _dynamic_calls_kw(f, argtypes::Tuple)::Vector{String}
-  for (ci, rt) in Base.code_typed_by_type(Base.signature_type(f, argtypes); optimize = true)
+  cis = Base.code_typed_by_type(Base.signature_type(f, argtypes); optimize = true)
+  # No method matches (a signature narrowed under a pin): the walk would read nothing and the pin pass (#1763's class).
+  isempty(cis) && error("_dynamic_calls_kw($(nameof(f)), $(argtypes)) reads nothing: no method matches.")
+  for (ci, rt) in cis
     rt === Union{} && _tsp_throws_undef_keyword(ci) && error(
       "_dynamic_calls_kw($(nameof(f)), $(argtypes)) reads nothing: the call without keywords only throws " *
       "UndefKeywordError (a required keyword), so it never reaches the keyword body. Pin the body with " *
@@ -85,7 +89,7 @@ function _dynamic_calls_kw(f, argtypes::Tuple)::Vector{String}
       stmt isa Expr || continue
       if stmt.head === :call
         _tsp_callee_type(ci, stmt.args[1]) <: Core.Builtin && continue
-            push!(found, "$(i): $(stmt)")
+        push!(found, "$(i): $(stmt)")
       elseif stmt.head === :invoke && depth > 0
         mi = stmt.args[1]; mi isa Core.CodeInstance && (mi = mi.def)
         (mi isa Core.MethodInstance && mi.def isa Method) || continue
@@ -123,14 +127,17 @@ function _dynamic_calls_deep(f, argtypes::Tuple; depth::Int = 6, skip = ())::Vec
       stmt isa Expr || continue
       if stmt.head === :call
         _tsp_callee_type(ci, stmt.args[1]) <: Core.Builtin && continue
-            push!(found, "$(tt): $(stmt)")
+        push!(found, "$(tt): $(stmt)")
       elseif stmt.head === :invoke && d > 0
         mi = stmt.args[1]; mi isa Core.CodeInstance && (mi = mi.def)
         mi isa Core.MethodInstance && walk(mi.specTypes, d - 1)
       end
     end
   end
-  walk(Base.signature_type(f, argtypes), depth)
+  tt0 = Base.signature_type(f, argtypes)
+  isempty(Base.code_typed_by_type(tt0; optimize = true)) &&
+    error("_dynamic_calls_deep($(nameof(f)), $(argtypes)) reads nothing: no method matches.")   # #1763's class
+  walk(tt0, depth)
   return found
 end
 
@@ -482,7 +489,8 @@ else
   @testset "the keyword helpers read a required-keyword function's body, or refuse (#1763)" begin
     # At `Int` (a concrete argument), so the twin's positional method `:invoke`s its body; at `Any` it calls it
     # dynamically, and that call is what the walk would report instead.
-    @test_throws ErrorException _dynamic_calls_kw(_tsp_req_kw, (Int,))
+    @test_throws "reads nothing" _dynamic_calls_kw(_tsp_req_kw, (Int,))
+    @test_throws "no method matches" _dynamic_calls_kw(_tsp_opt_kw, (Int, Int))   # no method: loud, not String[]
     @test any(c -> occursin("+", c), _dynamic_calls_kwbody(_tsp_req_kw, (String,), (Int,)))
     @test any(c -> occursin("+", c), _dynamic_calls_kw(_tsp_opt_kw, (Int,)))
   end
@@ -713,7 +721,7 @@ else
     @test isempty(_dynamic_calls(Configuration._cfg_string, (S, String)))
     @test isempty(_dynamic_calls(Configuration._set_config_key!, (S, String, Any)))
     # #1763: `source` has no default, so this is read through its keyword body; the positional method only throws.
-    @test_throws ErrorException _dynamic_calls_kw(Configuration._resolve_postgres_driver, (Any,))
+    @test_throws "reads nothing" _dynamic_calls_kw(Configuration._resolve_postgres_driver, (Any,))
     @test isempty(_dynamic_calls_kwbody(Configuration._resolve_postgres_driver, (String,), (Any,)))
     s = S(db_config_settings = Dict{String,Any}("a" => "5", "b" => 5, "c" => 2.5, "d" => true,
           "e" => 1//2, "f" => "x", "g" => "yes", "h" => "0", "i" => nothing, "j" => "7", "k" => :SQLite))
@@ -5970,8 +5978,9 @@ else
     QB = PormG.QueryBuilder; K = PormG.Kernel
     CT = fieldtype(QB.InstructionObject, :connection)
     # Skipped: the open arm, and the capability barriers MySQL's refusal reaches (`Dialect._supports_at`,
-    # `_capability_error_at`), whose one dynamic call each is reviewed in their own pin. The walk can reach them through a
-    # call the inliner did not inline (a coverage run keeps inlining on, so it is not that, #1729), so they stay skipped.
+    # `_capability_error_at`), whose one dynamic call each is reviewed in their own pin. The walk reaches them through a
+    # call the inliner leaves as an `:invoke`, with the default flags as under coverage (measured, #1729), so they stay
+    # skipped.
     D = PormG.Dialect
     @test _dynamic_calls_deep(QB._order_term_at, (Any, String, Symbol, CT, Union{Nothing,String});
                               depth = 1, skip = (QB._order_term_other, D._supports_at, D._capability_error_at)) == String[]

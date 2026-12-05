@@ -94,6 +94,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "A Function's Interval Kind Keeps Its Calendar Part (#1621)" include("unit/test_function_interval_calendar_1621.jl")
     @testset "A Duration Literal's Recorded Kind Keeps Its Calendar Part (#1665)" include("unit/test_literal_interval_calendar_1665.jl")
     @testset "An Interval Literal Binds the Period It Wraps, in Every Position (#1867)" include("unit/test_value_interval_bind_1867.jl")
+    @testset "Interval-literal Edges: a Quarter Case Default, a Mixed Range (#1871)" include("unit/test_interval_literal_edges_1871.jl")
     @testset "SQLite Interval Ordering (#894)" include("unit/test_sqlite_interval_order.jl")
     @testset "pormg_lower UDF (#78)" include("unit/test_pormg_lower_udf.jl")
     @testset "LPad/RPad String Padding (#122)" include("unit/test_lpad_rpad.jl")

@@ -23,7 +23,7 @@ cast `p` gets, wherever a literal becomes a parameter:
 | SQLite, `Value(Interval(Month(1)))` | `InvalidValueError` naming `Interval` (`kind = :type`) | the `InvalidValueError` `Value(Month(1))` raises, naming `Month` |
 | a filter value, `"v__@gt" => Interval(Hour(99))`, also inside `Q(…)` or a `When` condition (any engine) | `MethodError` (`_get_pair_to_oper`) | compares as `Hour(99)` does; a month is refused as `Month(1)` is |
 | a list of them, `"fastestlaptime__@in" => [Interval(…), …]` (any engine) | `FilterError` (read as an array-column lookup) | the membership test over the periods |
-| a pair of them, `"fastestlaptime__@range" => (Interval(…), Interval(…))` (any engine) | `MethodError` (`convert`) | the range over the periods |
+| a pair of them, `"fastestlaptime__@range" => (Interval(…), Interval(…))` (any engine) | `MethodError` (`convert`) | the range over the periods: of one type, or of two fixed durations in different units (#1871); a calendar period beside a fixed one is a `FilterError` naming both |
 
 `Interval(Quarter(1))` binds untyped on PostgreSQL, as `Quarter(1)` does: `1 quarter` is no interval input (#1316).
 

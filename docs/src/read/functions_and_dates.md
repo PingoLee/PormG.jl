@@ -1349,11 +1349,16 @@ The value, a filter on it, and a CTE column typed by it therefore all agree. The
 result only: a `Case`'s literal `default` beside a column branch binds as that branch's type on
 PostgreSQL, so `Case(When("result" => 1, then = F("boolean_field")), default = false;
 output_field = "text")` renders `THEN "boolean_field" ELSE $2::boolean END)::text` and runs (#1222).
-On PostgreSQL a `Case` declared as an interval refuses, at build, a literal `default` that PostgreSQL's
-interval input cannot read: a `Quarter` (write `Month(3)`) or a `Nanosecond`, alone or in a
-`CompoundPeriod` or `Interval`. It raises `InvalidValueError` naming the unit rather than a statement
-that fails when it runs (#1871). The same quarter as a `then` branch, as a `Value(…)` default, or in a
-`Case` with no `output_field` is bound uncast and still fails when the statement runs.
+On PostgreSQL a duration literal is bound in a unit its interval input takes, alone, in a `CompoundPeriod` or
+in an `Interval`: as a `Value`, as a filter value compared with an interval alias or expression (in an `@in`
+list or an `@range` pair too), as a `Case` branch or default, as a `Coalesce` operand, inside a `Subquery`.
+A `Quarter(n)` binds as `Month(3n)`, the same duration (it reads back as three months), and a `Nanosecond`
+binds as microseconds when its count is a whole number of them. PostgreSQL keeps microseconds, so any other
+nanosecond count raises `InvalidValueError` while the query is built, where the server would round it
+silently; round it first (`round(d, Microsecond)`). A `Period` type of your own is refused naming the type
+(#1877). A filter against a `DurationField` column formats the value as the column's text instead: a quarter
+is refused there as a month is, and a sub-microsecond part is still rounded by the server. SQLite and MySQL
+bind a quarter as they bind a month (it is refused there as a month is), and their nanoseconds are unchanged.
 Before the #852 fix, `Coalesce`, `Greatest` and `Least` rendered no cast on SQLite, and `Greatest`
 and `Least` rendered none on PostgreSQL either:
 

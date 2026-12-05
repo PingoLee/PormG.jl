@@ -366,6 +366,10 @@ function add_parameter!(pq::PormGPostgresParam, value::AbstractArray; contains::
   if any(v -> v isa PormGBytes, value)
     value = Any[v isa PormGBytes ? _pg_bytea_text(v) : v for v in value]
   end
+  # #1877: a list of durations takes each element through the PostgreSQL table, as a scalar does below.
+  if any(v -> v isa Union{Dates.Period,Dates.CompoundPeriod}, value)
+    value = Any[v isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(v) : v for v in value]
+  end
   _push_parameter!(pq, value)
   return "\$$(pq.parameter_count)$(_postgres_parameter_cast(sql_type))"
 end
@@ -374,7 +378,9 @@ function add_parameter!(pq::PormGPostgresParam, value; contains::Bool=false, ope
     value = _apply_like_wildcards(value, operator)
   end
   pq.parameter_count += 1
-  _push_parameter!(pq, value)
+  # #1877: a duration is pushed in a unit PostgreSQL's interval input takes (`_pg_interval_period`, the one table):
+  # `Quarter(1)` as `Month(3)`, an exact `Nanosecond` as microseconds; an inexact one is refused here.
+  _push_parameter!(pq, value isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(value) : value)
   return "\$$(pq.parameter_count)$(_postgres_parameter_cast(sql_type))"  # PostgreSQL style
 end
 

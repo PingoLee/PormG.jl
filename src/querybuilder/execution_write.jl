@@ -636,7 +636,7 @@ function _run_update_or_create(connection::PormGSQLite, settings, real_obj, mode
     for f in target_fields
       # At the formatted value's type (#1599 layer 7): the value is untyped, and `add_parameter!` on it dispatched at
       # run time. The same call (`_bind_written_value!`'s arms), the same placeholder.
-      _bind_written_value!(tp, Models.apply_formatter(_write_formatter(model.fields[f], connection), real_obj.insert[f]))
+      _bind_written_value!(tp, Models.apply_formatter(_write_formatter(model.fields[f], connection), _written_value(model.fields[f], connection, real_obj.insert[f])))
     end
     tp
   end
@@ -769,7 +769,7 @@ function _select_by_target(head, real_obj, model, target_fields, safe_table_name
   set_context!(params, :where)
   # A JSON column's document compares as JSON (`_json_document_marker`): on MySQL a bare marker is a
   # JSON string, which no stored document equals.
-  marker(f) = (ph = _bind_written_value!(params, Models.apply_formatter(_write_formatter(model.fields[f], connection), real_obj.insert[f]))::String;
+  marker(f) = (ph = _bind_written_value!(params, Models.apply_formatter(_write_formatter(model.fields[f], connection), _written_value(model.fields[f], connection, real_obj.insert[f])))::String;
                _is_json_field(model.fields[f]) ? _json_document_marker(connection, ph) : ph)
   where_sql = join(["$(safe_column_identifier(Models.model_column(model, f), connection)) = $(marker(f))"
                     for f in target_fields], " AND ")

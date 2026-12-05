@@ -593,6 +593,11 @@ function _range_pair_of_two_types(x::Pair{Vector{String},<:Tuple})
     end
     return _get_pair_to_oper(x.first => promoted)
   end
+  # #1877: a quarter is exactly three months, so a quarter beside a month ranges as two months (`(Quarter(1), Month(6))`
+  # is `(Month(3), Month(6))`), and so does a `CompoundPeriod` made only of months and quarters (`Quarter(1) + Month(1)`
+  # is `Month(4)`), on every engine: PostgreSQL binds the months, SQLite and MySQL refuse them as they refuse any month.
+  mlo, mhi = _range_month_bound(lo), _range_month_bound(hi)
+  mlo === nothing || mhi === nothing || return _get_pair_to_oper(x.first => (mlo, mhi))
   a, b = _range_bound_type(lo), _range_bound_type(hi)
   # Both the sum of a fixed `CompoundPeriod` and the promotion can overflow the finer unit, so both are inside the `try`.
   pair = try
@@ -609,6 +614,20 @@ function _range_pair_of_two_types(x::Pair{Vector{String},<:Tuple})
                    "a range compares two bounds of one type"
   throw(FilterError("Error in filter '$(lookup)': the range's two bounds have different types ($(a), $(b)), and " *
                     "$(why). Write both bounds as one type."))
+end
+# #1877: a bound as a number of months, or `nothing`: a `Month`, a `Quarter` (three months), or a `CompoundPeriod` made
+# only of them, summed. Anything else is no whole number of months.
+function _range_month_bound(@nospecialize(v))::Union{Nothing, Dates.Month}
+  v isa Dates.Month && return v
+  v isa Dates.Quarter && return Dates.Month(v)
+  v isa Dates.CompoundPeriod || return nothing
+  parts = v.periods
+  (isempty(parts) || !all(p -> p isa Union{Dates.Month,Dates.Quarter}, parts)) && return nothing
+  total = Dates.Month(0)
+  for p in parts
+    total += Dates.Month(p::Union{Dates.Month,Dates.Quarter})
+  end
+  return total
 end
 # A bound as one fixed duration, or `nothing`: a `FixedPeriod` as it is, and a `CompoundPeriod` made only of fixed periods
 # (`Interval("01:30:00")` is `Hour(1) + Minute(30)`) summed in its finest unit (`Minute(90)`), which is the same duration.

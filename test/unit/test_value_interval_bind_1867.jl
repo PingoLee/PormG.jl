@@ -12,7 +12,7 @@ on db_2 before the fix, with LibPQ and with Postgres.jl alike: the server receiv
 
 The contract: in every position below, on every engine, `Interval(p)` renders the SQL and binds the parameters
 that the bare `p` does, or raises what the bare `p` raises. On PostgreSQL that is `\$n::interval` binding `p`, with
-#1316's rules (`Interval(Quarter(1))` binds untyped, as `Quarter(1)` does: `1 quarter` is no interval input). A
+the PostgreSQL period table's rules (#1877: `Interval(Quarter(1))` binds `Month(3)`, as `Quarter(1)` does). A
 calendar interval stays refused on SQLite and MySQL, now with the refusal a bare `Month(1)` gets.
 
 Everything builds through mock connections (`inspect_query`): no live database. The read side is in
@@ -106,7 +106,8 @@ end
 # Expected, PostgreSQL, spelled out (the twin comparison above would also pass if both sides were wrong):
 #   Value(Interval(Month(1)))   → `$1::interval as "x"`, binds `Month(1)`
 #   Value(Interval("01:00:00")) → `$1::interval as "x"`, binds the `CompoundPeriod` (1 hour, 0 minutes, 0 seconds)
-#   Value(Interval(Quarter(1))) → `$1 as "x"`,           binds `Quarter(1)` (no cast: `1 quarter` is no interval input)
+#   Value(Interval(Quarter(1))) → `$1::interval as "x"`, binds `Month(3)` (#1877: a quarter is three months; #1316 left it
+#                                  uncast, as `1 quarter` is no interval input)
 #   through a Subquery, the inner projection is the same `$1::interval as "m"`; the alias filter is `$2::interval > $3`.
 @testset "#1867: PostgreSQL casts the period and binds it (#1316's rules)" begin
   pg(position, x) = vib1867_render(:pg, position, x)
@@ -118,8 +119,8 @@ end
   @test occursin("\$1::interval as \"x\"", r.sql)
   @test r.parameters[1] isa Dates.CompoundPeriod && r.parameters[1] == Dates.CompoundPeriod(Hour(1))
   r = pg(P.projection, Interval(Quarter(1)))
-  @test occursin("\$1 as \"x\"", r.sql) && !occursin("::interval", r.sql)
-  @test isequal(r.parameters, Any[Quarter(1)])
+  @test occursin("\$1::interval as \"x\"", r.sql)
+  @test isequal(r.parameters, Any[Month(3)])
   r = pg(P.subquery, Interval(Month(1)))
   @test occursin("\$1::interval as \"m\"", r.sql)
   @test isequal(r.parameters[1], Month(1))

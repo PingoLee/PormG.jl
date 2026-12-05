@@ -198,7 +198,9 @@ julia --project=docs -e 'using Pkg; Pkg.develop(PackageSpec(path=pwd())); Pkg.in
   `juliac --trim` build, the `MethodError` a call with no compiled target raises (#1599). Catch what
   you expect (`catch e; e isa X || rethrow()`); a bare `catch` (`catch` alone on its line, or an inline
   `catch;`) that stays carries a `# swallows <what>: <why>` comment on its line, the one before or the
-  one after. `test/unit/test_swallowed_errors.jl` scans `src/` for them.
+  one after. `test/unit/test_swallowed_errors.jl` scans `src/` for them. A `catch e` whose body never
+  reads `e` (and does not `rethrow()`) swallows the same way, and the same file holds the reviewed list
+  of those, each with its reason (#1870); a new one is narrowed or added to it.
 - **Concrete types and fewer allocations (#1346).** Code that is added or refactored moves toward
   concrete types and never away from them. Untyped code costs a dynamic dispatch and an allocation on
   every call, and it is what a static compiler (`juliac --trim`) cannot follow. This is a ratchet,

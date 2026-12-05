@@ -175,6 +175,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "Delete Root Own Table (#1370)" include("unit/test_delete_root_own_table.jl")
     @testset "CTE Ergonomics F() Reference (#44)" include("unit/test_cte_ergonomics.jl")
     @testset "CTE Columns Are Projection Aliases (#376)" include("unit/test_cte_db_column.jl")
+    @testset "A CTE join_field Path Raises What Went Wrong (#1870)" include("unit/test_cache_join_errors_1870.jl")
     @testset "CTE Reference Namespace (#444/#431/#434)" include("unit/test_cte_reference.jl")
     @testset "Relation Alias Namespace (#474/#447/#424)" include("unit/test_relation_alias_namespace.jl")
     @testset "Memo Access Interface (#478)" include("unit/test_memo_interface.jl")

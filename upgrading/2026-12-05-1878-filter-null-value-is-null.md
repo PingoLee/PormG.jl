@@ -19,7 +19,11 @@ condition. A `catch e; e isa PormGError` did not catch it. Now:
 | `values("driverid", "n" => Count("resultid")).filter("n" => nothing)` | `MethodError` | the `FilterError` `"n__@isnull" => true` raises: a `COUNT` never returns NULL |
 | `filter("position__@gt" => nothing)`, any lookup other than the exact match and `@iexact` | `MethodError` | `FilterError`: "Error in filter 'position__@gt': \`nothing\` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with "position__@isnull" => true instead." (`=> false` for `@ne`, `@niexact`) |
 | `filter("driverid__surname" => :Senna)`, a `Char`, a `Set`, a struct | `MethodError` | `FilterError`: "Error in filter 'driverid__surname': a value of type Symbol is not a filter value. A filter value is …" (the type, never the value) |
-| `filter("points__@range" => (1, 2.5))`, `filter("grid__@range" => (1, Int32(10)))` | `FilterError`: "the range's two bounds have different types (Int64, Float64), and a range compares two bounds of one type" | the range over `(1.0, 2.5)` / `(1, 10)`: what `[1, 2.5]` / `[1, Int32(10)]` build (Julia's vector literal promotes; the Tuple now does too) |
+| `filter("points__@range" => (1, 2.5))`, `filter("grid__@range" => (1, Int32(10)))` | `FilterError`: "'range' operator requires exactly 2 values, got 2" | the range over `(1.0, 2.5)` / `(1, 10)`: what `[1, 2.5]` / `[1, Int32(10)]` build (Julia's vector literal promotes; the Tuple now does too) |
+| a `NULL` range bound: `filter("grid__@range" => [1, missing])`, `(1, missing)`, `(missing, missing)`, `(nothing, nothing)` | the Vector and `(missing, missing)` built `BETWEEN $1 AND $2` with a NULL bound (no row); the others raised a `FilterError` or `MethodError` | `FilterError`: "a range bound cannot be nothing/missing (SQL NULL) … For an open-ended range filter with "grid__@gte" or "grid__@lte" …" |
+| a range Tuple of one unsupported type, `filter("grid__@range" => (:a, :b))` | `MethodError` (`convert`) | the unsupported-type `FilterError` above |
+| `M.Driver.objects.get_or_create("number" => nothing, …)` | `MethodError` (its lookup `filter`) | `QueryBuildError`: "Error in get_or_create, lookup field number is nothing (SQL NULL). The lookup is the ON CONFLICT target and NULL never equals NULL, …" |
+| a many-to-many accessor called on an owner whose primary key is `nothing`/`missing` (an unsaved row) | `MethodError` when its query ran | `QueryBuildError`: "Many-to-many accessor …: the owner's primary key … is nothing, so it is not a saved row and has no links. Save it first." |
 
 A `NULL` element inside an `@in` list is unchanged: `nothing` there is refused ("write a NULL element as `missing`"), and
 `missing` is bound as a NULL element.
@@ -29,7 +33,7 @@ A `NULL` element inside an `@in` list is unchanged: `nothing` there is refused (
 Code that relied on the old errors, or that built the NULL test some other way:
 
 ```
-grep -rn "MethodError\|requires exactly 2 values\|two bounds have different types" --include=*.jl .
+grep -rn "MethodError\|requires exactly 2 values" --include=*.jl .
 grep -rn "=> nothing\|=> missing" --include=*.jl .
 ```
 

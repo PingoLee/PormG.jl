@@ -35,21 +35,28 @@ PormG.config["fnv1878"] = PormG.Configuration.Settings(
 module Fnv1878Models
 import PormG
 import PormG.Models
+Sponsor::Models.ModelType = Models.Model("sponsor",
+  sponsorid = Models.IDField(),
+  name = Models.CharField())
 Driver::Models.ModelType = Models.Model("driver",
   driverid = Models.IDField(),
   surname = Models.CharField(),
-  dob = Models.DateField(null = true))
+  number = Models.IntegerField(null = true, unique = true),
+  dob = Models.DateField(null = true),
+  meta = Models.JSONField(null = true),
+  sponsors = Models.ManyToManyField(Sponsor, related_name = "drivers"))
 Result::Models.ModelType = Models.Model("result",
   resultid = Models.IDField(),
   driverid = Models.ForeignKey("Driver", pk_field = "driverid"),
   grid = Models.IntegerField(),
   position = Models.IntegerField(null = true),
   points = Models.FloatField(null = true))
-Models.@models Driver Result
+Models.@models Sponsor Driver Result
 PormG.Models.set_models(@__MODULE__, "fnv1878")
 end
 
 const _FNV_R = Fnv1878Models.Result
+const _FNV_D = Fnv1878Models.Driver
 const _FNV_ENGINES = (Fnv1878MockPg(), Fnv1878MockSl(), Fnv1878MockMy())
 
 _fnv_strip(s::AbstractString) = replace(s, r"\e\[[0-9;]*m" => "")
@@ -89,6 +96,8 @@ struct Fnv1878Struct; secret::String; end
                      () -> R.objects.filter("driverid__dob__@year__@isnull" => true)),
       ("alias (HAVING)", v -> () -> R.objects.values("driverid", "m" => Max("points")).filter("m" => v),
                           () -> R.objects.values("driverid", "m" => Max("points")).filter("m__@isnull" => true)),
+      ("JSON key path", v -> () -> R.objects.filter("driverid__meta__owner" => v),
+                         () -> R.objects.filter("driverid__meta__owner__@isnull" => true)),
       ("Q", v -> () -> R.objects.filter(Q("position" => v, "grid" => 1)),
              () -> R.objects.filter(Q("position__@isnull" => true, "grid" => 1))),
       ("Qor", v -> () -> R.objects.filter(Qor("position" => v, "grid" => 1)),
@@ -133,7 +142,9 @@ struct Fnv1878Struct; secret::String; end
              ("position__@ne", "position", "ne", "false"),
              ("driverid__surname__@contains", "driverid__surname", "contains", "true"),
              ("driverid__surname__@niexact", "driverid__surname", "niexact", "false"),
-             ("driverid__surname__@startswith", "driverid__surname", "startswith", "true")]
+             ("driverid__surname__@startswith", "driverid__surname", "startswith", "true"),
+             ("position__@nin", "position", "nin", "false"),
+             ("driverid__surname__@ncontains", "driverid__surname", "ncontains", "false")]
     for conn in _FNV_ENGINES, (lookup, col, op, test) in cases, (v, spelling) in ((nothing, "nothing"), (missing, "missing"))
       want = (FilterError, msg(lookup, col, op, spelling, test))
       @test (lookup, typeof(conn), _fnv_error(() -> R.objects.filter(lookup => v), conn)) == (lookup, typeof(conn), want)
@@ -171,6 +182,17 @@ struct Fnv1878Struct; secret::String; end
       @test !occursin("SECRET1878", want[2]) && !occursin("1878]", want[2])
     end
     for conn in _FNV_ENGINES
+      # A `Value(…)` is named with the hint that a filter takes the plain value.
+      e = _fnv_error(() -> R.objects.filter("grid" => PormG.QueryBuilder.Value(3)), conn)
+      @test e[1] === FilterError && occursin("a value of type SQLText is not a filter value", e[2]) &&
+            occursin("A `Value(…)` is a literal for a projection or an expression; a filter takes the plain value.", e[2])
+      # A range Tuple of one unsupported type raised `MethodError` (`convert`) in the 2-tuple arm.
+      for (tup, tname) in (((:a, :b), "Symbol"), ((Fnv1878Struct("SECRET1878a"), Fnv1878Struct("b")), "Fnv1878Struct"))
+        e = _fnv_error(() -> R.objects.filter("grid__@range" => tup), conn)
+        @test e[1] === FilterError &&
+              startswith(e[2], "Error in filter 'grid__@range': a value of type $(tname) is not a filter value.") &&
+              !occursin("SECRET1878", e[2])
+      end
       e = _fnv_error(() -> R.objects.values("driverid", "n" => Count("resultid")).filter("n__@gt" => :SECRET1878sym), conn)
       @test e[1] === FilterError && startswith(e[2], "Error in filter 'n__@gt': a value of type Symbol is not a filter value.")
       @test !occursin("SECRET1878", e[2])
@@ -203,6 +225,67 @@ struct Fnv1878Struct; secret::String; end
                           "and a range compares two bounds of one type. Write both bounds as one type. — in the pair " *
                           "\"grid__@range\" => …")
     end
+  end
+
+  # What: a range pair of two numbers no type holds both of (`(-1, UInt(5))`).
+  # Expected: `FilterError` "the range's bounds (Int64, UInt64) have no common type that holds both", located.
+  # Why: the promotion is the vector literal's, so it can raise the literal's `InexactError`, which is not a PormGError.
+  @testset "a range pair of numbers that cannot promote is refused" begin
+    for conn in _FNV_ENGINES
+      @test _fnv_error(() -> _FNV_R.objects.filter("grid__@range" => (-1, UInt(5))), conn) ==
+            (FilterError, "Error in filter 'grid__@range': the range's bounds (Int64, UInt64) have no common type that " *
+                          "holds both. Write both bounds as one type. — in the pair \"grid__@range\" => …")
+    end
+  end
+
+  # What: a `nothing`/`missing` range bound, in a Tuple and in a Vector, for `@range` and `@nrange`.
+  # Expected: one `FilterError` for every spelling: "a range bound cannot be `nothing`/`missing` (SQL NULL) … For an
+  #   open-ended range filter with "<col>__@gte" or "<col>__@lte"; to test for NULL, "<col>__@isnull" => true."
+  # Why: `BETWEEN 1 AND NULL` is not the open-ended range it looks like. Before, `[1, missing]` and `(missing, missing)`
+  #   built it, `(1, missing)` was refused as "two types", and `(nothing, nothing)` raised `MethodError`.
+  @testset "a NULL range bound is refused in a Tuple and a Vector alike" begin
+    want(op) = (FilterError, "Error in filter 'position__@$(op)': a range bound cannot be `nothing`/`missing` (SQL NULL): " *
+                "a comparison with NULL is NULL, neither true nor false, so the range would not mean what it says. For an " *
+                "open-ended range filter with \"position__@gte\" or \"position__@lte\"; to test for NULL, " *
+                "\"position__@isnull\" => true. — in the pair \"position__@$(op)\" => …")
+    bounds = Any[[1, missing], (1, missing), (missing, 5), (missing, missing), (nothing, nothing), [1, nothing], (1, nothing)]
+    for conn in _FNV_ENGINES, b in bounds, op in ("range", "nrange")
+      @test isequal((b, op, typeof(conn), _fnv_error(() -> _FNV_R.objects.filter("position__@$(op)" => b), conn)),
+                    (b, op, typeof(conn), want(op)))   # `isequal`: `b` may hold `missing`
+      @test _fnv_error(() -> _FNV_R.objects.filter(Q("position__@$(op)" => b)), conn) == want(op)
+    end
+  end
+
+  # What: `get_or_create` with a `nothing`/`missing` lookup value, and a many-to-many accessor on an owner whose primary
+  #   key is `nothing`/`missing`.
+  # Expected: `QueryBuildError` before any SQL — "Error in get_or_create, lookup field number is nothing (SQL NULL). …
+  #   Look it up with filter("number__@isnull" => true).first(), then create(...) on a miss." and "Many-to-many accessor
+  #   sponsors: the owner's primary key driverid is nothing, so it is not a saved row and has no links. Save it first."
+  # Why: both reached `filter` with the NULL and raised `MethodError`; with a `nothing` filter value now the NULL test,
+  #   get_or_create's conflict target (NULL never equals NULL) would insert a duplicate on every miss, and the accessor
+  #   would read an unsaved owner as having no links.
+  @testset "get_or_create refuses a NULL lookup; a many-to-many accessor refuses an owner with no key" begin
+    D = _FNV_D
+    for v in (nothing, missing)
+      e = try
+        D.objects.get_or_create("number" => v; defaults = ["surname" => "Senna"], show_query = :dict); nothing
+      catch err
+        err
+      end
+      @test e isa QueryBuildError && _fnv_strip(e.msg) ==
+            "Error in get_or_create, lookup field number is $(v === nothing ? "nothing" : "missing") (SQL NULL). The " *
+            "lookup is the ON CONFLICT target and NULL never equals NULL, so no unique constraint can find the row. " *
+            "Look it up with filter(\"number__@isnull\" => true).first(), then create(...) on a miss."
+      for owner in ((; driverid = v), Dict("driverid" => v))
+        e = try D.sponsors(owner); nothing catch err; err end
+        @test e isa QueryBuildError && _fnv_strip(e.msg) ==
+              "Many-to-many accessor sponsors: the owner's primary key driverid is " *
+              "$(v === nothing ? "nothing" : "missing"), so it is not a saved row and has no links. Save it first."
+      end
+    end
+    # A saved owner still builds its manager, and a non-NULL lookup still builds.
+    @test D.sponsors((; driverid = 1)) isa PormG.QueryBuilder.ManyToManyManager
+    @test D.objects.get_or_create("number" => 44; defaults = ["surname" => "Senna"], show_query = :dict) isa AbstractDict
   end
 
   # What: a NULL element in an `@in` list, which #1878 leaves as it was.

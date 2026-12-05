@@ -96,10 +96,16 @@ without inverting the logic by hand.
     `nothing` and `missing` are SQL `NULL`. As in Django, an exact match with either is the NULL test:
     `"number" => nothing` (and `"surname__@iexact" => missing`) builds exactly what `"number__@isnull" => true`
     builds — `WHERE "Tb"."number" IS NULL` — on a column, a relation path, a projection alias (`HAVING`), inside
-    `Q`/`Qor` and in a `When` condition. Under any other lookup (`@gt`, `@ne`, `@contains`, …) a comparison with
-    `NULL` matches no row, so it is refused with a `FilterError` that names the NULL test: `"<col>__@isnull" => true`,
-    or `=> false` (IS NOT NULL) for `@ne`. Inside an `@in` list a `NULL` element is written `missing`; it never
-    matches a row, and under `@nin` it makes the predicate match no row at all.
+    `Q`/`Qor` and in a `When` condition. On a JSON key path it is `@isnull`'s answer too: a JSON `null` and a missing key
+    both match (Django's `data__key=None` matches a JSON `null` only). Under any other lookup (`@gt`, `@ne`,
+    `@contains`, …) a comparison with `NULL` matches no row, so it is refused with a `FilterError` that names the NULL
+    test: `"<col>__@isnull" => true`, or `=> false` (IS NOT NULL) for a negated lookup (`@ne`, `@nin`, `@ncontains`, …).
+    A `@range`/`@nrange` bound cannot be `NULL` either, in a Tuple or a Vector; for an open-ended range use `@gte` or
+    `@lte`. Inside an `@in` list a `NULL` element is written `missing`; it never matches a row, and under `@nin` it
+    makes the predicate match no row at all.
+
+    `get_or_create` refuses a `nothing`/`missing` lookup value: its lookup is the `ON CONFLICT` target, and no unique
+    constraint finds a row by a `NULL`.
 
     A value of any other type no filter takes (a `Symbol`, a `Char`, a `Set`, a struct) is refused with a
     `FilterError` naming its type.

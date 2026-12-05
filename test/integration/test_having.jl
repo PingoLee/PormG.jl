@@ -391,4 +391,32 @@ end
         @test !issorted(Float64.(df.best); rev = true)
     end
 
+    # What: a `Count` alias filtered with a `DateTime` and with a list of `Date`s, values no number formatter takes;
+    #   and the same alias filtered with an integer.
+    # Expected: `InvalidValueError` (kind `:type`) naming the alias and the value's type, raised before any SQL runs; the
+    #   integer filter returns the constructors the alias keeps. No engine branch: the refusal is the same everywhere.
+    # Why: #1851. The value reached `format_number_sql`, which has no method for it, and Base's `MethodError` left
+    #   PormG, so a `catch e isa PormGError` around the query did not catch it.
+    @testset "an aggregate alias refuses a value no number formatter takes (#1851)" begin
+        q() = M.Result.objects.values("constructorid__name", "race_count" => Count("resultid"))
+        for (v, tname) in ((Dates.DateTime(2008, 5, 25), "DateTime"), ([Dates.Date(2008, 5, 25)], "Date"))
+            err = try
+                (v isa AbstractArray ? q().filter("race_count__@in" => v) : q().filter("race_count__@gt" => v)) |> DataFrame
+                nothing
+            catch e
+                e isa PormGError || e isa MethodError || rethrow()
+                e
+            end
+            @test err isa PormG.InvalidValueError
+            err isa PormG.InvalidValueError || continue
+            @test err.kind === :type
+            msg = replace(err.msg, r"\e\[[0-9;]*m" => "")
+            @test occursin("the `race_count` projection alias", msg)
+            @test endswith(msg, "The value has type $(tname), which a number filter cannot bind")
+        end
+        kept = q().filter("race_count__@gt" => 500) |> DataFrame
+        @test "Ferrari" in kept.constructorid__name
+        @test all(kept.race_count .> 500)
+    end
+
 end

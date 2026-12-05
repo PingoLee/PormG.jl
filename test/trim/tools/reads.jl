@@ -729,7 +729,17 @@ function having_step()::Bool
             showerror_line("having n__@gt", e)
             true
         end
-        return ok && refused
+        # #1851: a value no number formatter has a method for (a `DateTime` against the `Count` alias) is refused with
+        # the same located `InvalidValueError`, before the formatter; it raised a raw `MethodError` from it.
+        refused_type = try
+            M.Race.objects.values("year", "n" => Count("raceid")).filter("n__@gt" => DateTime(2008, 5, 25)).list(YearCountRow)
+            say("having", "n__@gt DateTime: not refused"); false
+        catch e
+            e isa PormG.InvalidValueError || (failed("having", e); return false)
+            say("having", string("n__@gt DateTime: InvalidValueError: ", (e::PormG.InvalidValueError).msg))
+            true
+        end
+        return ok && refused && refused_type
     catch e
         failed("having", e); return false
     end

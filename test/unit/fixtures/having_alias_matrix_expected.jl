@@ -308,17 +308,17 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("n n__@in => Vector{String} [\"7\", \"x\"] Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"n\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("n n__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@in => Vector{Date} [Date(\"2008-05-25\")] Qor", :postgres) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"n\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("n n__@in => Vector{Date} [Date(\"2008-05-25\")] Qor", :sqlite) =>
@@ -470,17 +470,17 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("n n__@range => Vector{Float64} [1.5, 9.5] Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"n\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("n n__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `n` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("n n__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Qor", :postgres) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"n\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("n n__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Qor", :sqlite) =>
@@ -902,17 +902,17 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("s s__@in => Vector{String} [\"7\", \"x\"] Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"s\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("s s__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@in => Vector{Date} [Date(\"2008-05-25\")] Qor", :postgres) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"s\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("s s__@in => Vector{Date} [Date(\"2008-05-25\")] Qor", :sqlite) =>
@@ -1064,17 +1064,17 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("s s__@range => Vector{Float64} [1.5, 9.5] Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"s\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("s s__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `s` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("s s__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Qor", :postgres) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"s\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("s s__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Qor", :sqlite) =>
@@ -1496,17 +1496,17 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("a a__@in => Vector{String} [\"7\", \"x\"] Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"a\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("a a__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@in => Vector{Date} [Date(\"2008-05-25\")] Qor", :postgres) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"a\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("a a__@in => Vector{Date} [Date(\"2008-05-25\")] Qor", :sqlite) =>
@@ -1658,17 +1658,17 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("a a__@range => Vector{Float64} [1.5, 9.5] Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"a\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("a a__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `a` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("a a__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Qor", :postgres) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"a\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("a a__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Qor", :sqlite) =>
@@ -3278,23 +3278,23 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("r1 r1__@in => Vector{String} [\"7\", \"x\"] Qor", :mysql) =>
     (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value is not a valid number"),
   ("r1 r1__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@in => Vector{Date} [Date(\"2008-05-25\")] filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@in => Vector{Date} [Date(\"2008-05-25\")] Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@in => Vector{Date} [Date(\"2008-05-25\")] Qor", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@in => Vector{Date} [Date(\"2008-05-25\")] Qor", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@in => Vector{Date} [Date(\"2008-05-25\")] Qor", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@in => Vector{Any} Any[1, \"2\"] filter", :postgres) =>
     (stage = :raised, error = "FilterError", message = "The filter r1__in was given a list whose values do not share a type: Int64, String. A membership list must be homogeneous — build it as a typed vector, e.g. Int[…] or String[…]. — in the pair \"r1__@in\" => …"),
   ("r1 r1__@in => Vector{Any} Any[1, \"2\"] filter", :sqlite) =>
@@ -3440,23 +3440,23 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("r1 r1__@range => Vector{Float64} [1.5, 9.5] Qor", :mysql) =>
     (stage = :ok, result = "Pair{String}[\"bucketing\" => :positional, \"dialect\" => :mysql, \"model\" => \"hvmx_race\", \"operation\" => :select, \"parameter_buckets\" => Pair{String, Vector{Any}}[\"cte\" => [], \"group\" => [], \"having\" => [], \"join\" => [], \"limit\" => [], \"order\" => [], \"select\" => [1], \"update\" => [], \"where\" => [1, \"1.5\", \"9.5\", 1900]], \"parameter_count\" => 5, \"parameters\" => Any[1, 1, \"1.5\", \"9.5\", 1900], \"sql_text\" => \"SELECT\\n    `Tb`.`year` as `year`, \\n  (`Tb`.`round` + ?) as `r1`\\nFROM `hvmx_race` as `Tb`\\nWHERE ((`Tb`.`round` + ?) BETWEEN ? AND ? OR `Tb`.`year` = ?)\\n\"]"),
   ("r1 r1__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Qor", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Qor", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@range => Vector{Date} [Date(\"2008-01-01\"), Date(\"2008-12-31\")] Qor", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching format_number_sql(::Date)"),
+    (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value has type Date, which a number filter cannot bind"),
   ("r1 r1__@range => Vector{Int64} [1] filter", :postgres) =>
     (stage = :raised, error = "FilterError", message = "Error in filter, 'range' operator requires exactly 2 values, got 1 — in the pair \"r1__@range\" => …"),
   ("r1 r1__@range => Vector{Int64} [1] filter", :sqlite) =>

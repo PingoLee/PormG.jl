@@ -1952,8 +1952,8 @@ function _set_update_query_operand(operand::Any, field_name::Any, operation::Str
     # became load-bearing with #860: `format_text_sql` now refuses anything it cannot render as text
     # with `InvalidValueError`, so `F("surname") == 1.5` (a float or a UUID against a text column)
     # reaches it and reports an `InvalidValueError` (a `FilterError` until #971). The pairs this arm can still form against
-    # `format_number_sql` (`::UUID`, `::Time`) have no method, so they raise `MethodError`, which
-    # `_locate_filter_refusal` rethrows untouched by design.
+    # `format_number_sql` (`::UUID`, `::Time`) have no method; since #1851 the filter walk refuses them before the
+    # formatter (`_format_literal_value`), with the same located `InvalidValueError`.
     #
     # `field_name` is in scope, but `f` may be `nothing` (a nested expression, an unresolvable
     # path) — there the formatter came from the OPERAND's own type above, so the type label comes

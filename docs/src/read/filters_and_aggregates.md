@@ -27,7 +27,7 @@ These work in both `filter()` and `values()`.
 | `@ne` | `<> value` | Not equal | `"status__@ne" => "Retired"` |
 | `@in` | `IN (...)` | Value in set | `"nationality__@in" => ["British", "French"]` |
 | `@nin` | `NOT IN (...)` | Value not in set | `"nationality__@nin" => ["British", "German"]` |
-| `@range` | `BETWEEN a AND b` | Between two bounds | `"driverid__@range" => [1, 50]` |
+| `@range` | `BETWEEN a AND b` | Between two bounds (a Vector or a 2-tuple; two numbers promote as `[1, 2.5]` does) | `"driverid__@range" => [1, 50]` |
 | `@isnull` | `IS NULL / IS NOT NULL` | Null check | `"dob__@isnull" => true` |
 | `@contains` | `LIKE '%val%'` | Case-sensitive substring | `"name__@contains" => "Monaco"` |
 | `@icontains` | `ILIKE '%val%'` | Case-insensitive substring | `"name__@icontains" => "monaco"` |
@@ -91,6 +91,18 @@ without inverting the logic by hand.
     the `NULL` rows, add an explicit `Qor(..., "field__@isnull" => true)`. PormG deliberately keeps
     negation per-field (there is no `.exclude()` / `~Q` group-negation) so the emitted SQL stays
     predictable — see [Q Objects](q_objects.md).
+
+!!! note "`nothing` and `missing` as a filter value"
+    `nothing` and `missing` are SQL `NULL`. As in Django, an exact match with either is the NULL test:
+    `"number" => nothing` (and `"surname__@iexact" => missing`) builds exactly what `"number__@isnull" => true`
+    builds — `WHERE "Tb"."number" IS NULL` — on a column, a relation path, a projection alias (`HAVING`), inside
+    `Q`/`Qor` and in a `When` condition. Under any other lookup (`@gt`, `@ne`, `@contains`, …) a comparison with
+    `NULL` matches no row, so it is refused with a `FilterError` that names the NULL test: `"<col>__@isnull" => true`,
+    or `=> false` (IS NOT NULL) for `@ne`. Inside an `@in` list a `NULL` element is written `missing`; it never
+    matches a row, and under `@nin` it makes the predicate match no row at all.
+
+    A value of any other type no filter takes (a `Symbol`, a `Char`, a `Set`, a struct) is refused with a
+    `FilterError` naming its type.
 
 ### Transform Functions (Modifiers)
 

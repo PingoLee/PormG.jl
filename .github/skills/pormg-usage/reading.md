@@ -87,6 +87,7 @@ M.Result.objects.
 | `__@in` / `__@nin` | `IN` / `NOT IN` | `"nationality__@in" => ["British", "French"]` |
 | `__@range` | `BETWEEN` | `"driverid__@range" => [1, 50]` |
 | `__@isnull` | `IS NULL` / `IS NOT NULL` | `"number__@isnull" => true` |
+| *(none)* with `nothing`/`missing` | `IS NULL` (as `__@isnull => true`; refused under any other lookup) | `"number" => nothing` |
 | `__@contains` / `__@icontains` | `LIKE` / case-insensitive | `"name__@icontains" => "monaco"` |
 | `__@startswith` `__@endswith` (+ `i` forms) | prefix / suffix match | `"surname__@istartswith" => "ver"` |
 | `__@iexact` | case-insensitive `=` (a `%` in the value is literal) | `"surname__@iexact" => "HAMILTON"` |

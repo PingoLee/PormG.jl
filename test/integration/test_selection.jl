@@ -488,6 +488,31 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# An exact match with `nothing`/`missing` is the NULL test (#1878)
+# What: `"position" => nothing` (and `missing`), a relation path, a projection alias (HAVING) and `Q`, against the
+#   same filter written `__@isnull => true`.
+# Expected: the same rows on every engine — 10953 results have a NULL `position` in the F1 fixture.
+# Why: Django's `filter(x=None)` rule. Before #1878 each raised Base's `MethodError`.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "An exact match with nothing/missing returns the @isnull rows (#1878)" begin
+    ids(q) = sort([r[:resultid] for r in q.values("resultid").list(:dict)])
+    want = ids(M.Result.objects.filter("position__@isnull" => true))
+    @test length(want) == 10953
+    @test ids(M.Result.objects.filter("position" => nothing)) == want
+    @test ids(M.Result.objects.filter("position" => missing)) == want
+    @test ids(M.Result.objects.filter(Q("position" => nothing, "grid__@gte" => 0))) ==
+          ids(M.Result.objects.filter(Q("position__@isnull" => true, "grid__@gte" => 0)))
+    # A relation path: results of drivers with no permanent number.
+    @test M.Result.objects.filter("driverid__number" => nothing).count() ==
+          M.Result.objects.filter("driverid__number__@isnull" => true).count() > 0
+    # A projection alias (HAVING): drivers none of whose results has a position.
+    drivers(q) = sort([r[:driverid] for r in q.list(:dict)])
+    @test drivers(M.Result.objects.values("driverid", "best" => Max("position")).filter("best" => nothing)) ==
+          drivers(M.Result.objects.values("driverid", "best" => Max("position")).filter("best__@isnull" => true))
+    @test !isempty(drivers(M.Result.objects.values("driverid", "best" => Max("position")).filter("best" => nothing)))
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Case-insensitive prefix / suffix lookups return the same ROWS on both engines (#604)
 # @istartswith / @iendswith were defined in Dialect but unreachable until #604, so nothing ever
 # executed them. Counts below were derived from the fixture independently (raw surname scan with

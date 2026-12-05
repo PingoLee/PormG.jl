@@ -172,6 +172,28 @@ function _get_pair_to_oper(x::Pair{Vector{String},T}) where T<:Union{AbstractStr
     return OperObject(operator="=", values=x.second, column=_path_sqlfield(x.first)) # TODO, maybe I need to check if the column is valid and process the function before store
   end
 end
+# #1878: `nothing` and `missing` are SQL NULL, and both fell off this ladder as Base's `MethodError`. Django's rule: an exact
+# match (`"grid" => nothing`, `"surname__@iexact" => missing`) is the NULL test, so it is re-dispatched as the pair
+# `"grid__@isnull" => true` and gets exactly what that pair gets on every path — a column, a relation path, a projection
+# alias (HAVING, where a COUNT alias keeps its "never NULL" refusal), `Q`, `Qor`, a `When` condition. Under any other
+# lookup `> NULL` matches no row, so it is refused, naming the NULL test. A path whose last segment is a transform
+# (`"date__@year" => nothing`) is an exact match on the transform, as the scalar arm above reads it.
+function _get_pair_to_oper(x::Pair{Vector{String},T}) where T<:Union{Nothing,Missing}
+  suffix = _lookup_segment(x.first)   # #1030
+  haskey(PormGsuffix, suffix) || return _get_pair_to_oper([x.first..., "isnull"] => true)
+  suffix == "iexact" && return _get_pair_to_oper([x.first[1:end-1]..., "isnull"] => true)
+  suffix == "isnull" && _check_fixed_shape_lookup(suffix, x.second)   # "'isnull' takes true or false, got a Nothing"
+  _refuse_null_filter_value(x.first, suffix, T === Nothing ? "nothing" : "missing")
+end
+# The lookups that negate an equality: their NULL test is `@isnull => false` (IS NOT NULL).
+const _NULL_NEGATED_LOOKUPS = ("ne", "niexact", "niunaccent_exact")
+@noinline function _refuse_null_filter_value(path::Vector{String}, suffix::String, spelling::String)
+  lookup = join(path, "__@")
+  column = join(path[1:end-1], "__@")
+  test = suffix in _NULL_NEGATED_LOOKUPS ? "false" : "true"
+  throw(FilterError("Error in filter '$(lookup)': `$(spelling)` is SQL NULL, and '$(suffix)' against NULL matches no " *
+                    "row. To test for NULL, filter with \e[4m\e[32m\"$(column)__@isnull\" => $(test)\e[0m instead."))
+end
 # `Sockets.IPAddr` (#28): a network-address field takes one on write, so a filter — and the lookup
 # `get_or_create` builds from its pairs — must take one too. It used to fall off this ladder as a raw
 # `MethodError`, and `get_or_create` failed on a hit where `create` succeeded. Taken as its printed
@@ -528,6 +550,10 @@ function _range_pair_of_two_types(x::Pair{Vector{String},<:Tuple})
   lo, hi = x.second[1], x.second[2]
   lookup = join(x.first, "__@")
   a, b = _range_bound_type(lo), _range_bound_type(hi)
+  # #1878: two numbers are promoted as Julia's vector literal promotes them (`(1, 2.5)` is `[1, 2.5]`, a `Vector{Float64}`;
+  # `(1, Int32(10))` is a `Vector{Int64}`), so a Tuple and a Vector of the same bounds take the same arm and build the same
+  # SQL and parameters. `Base.vect` is that literal, so the rule is the literal's, not one restated here.
+  lo isa Number && hi isa Number && return _get_pair_to_oper(x.first => Base.vect(lo, hi))
   # Both the sum of a fixed `CompoundPeriod` and the promotion can overflow the finer unit, so both are inside the `try`.
   pair = try
     flo, fhi = _range_fixed_bound(lo), _range_fixed_bound(hi)
@@ -572,6 +598,20 @@ end
 function _get_pair_to_oper(x::Pair{Vector{String},Date})
   _get_pair_to_oper(x.first => x.second |> string)
 end
+# #1878: a value of a type no arm above takes — a `Symbol`, a `Char`, a `Set`, a struct of the caller's. It fell off this
+# ladder as Base's `MethodError` naming this function, on every path and engine, which a `catch e isa PormGError` does not
+# catch and a trimmed build cannot tell from a missing compiled target (#1668). Refused naming the value's TYPE, never the
+# value (#971), and the values a filter takes. Strictly less specific than every arm above, so it catches only what they
+# miss; it is an arm of this pair ladder, not of the formatter walk (#1843).
+function _get_pair_to_oper(x::Pair{Vector{String},T}) where T
+  kind = _filter_value_type_name(x.second)
+  hint = x.second isa Symbol ? " A Symbol is not text: pass a String (`String(s)`)." : ""
+  throw(FilterError("Error in filter '$(join(x.first, "__@"))': a value of type $(kind) is not a filter value. A filter " *
+                    "value is a string, a number, a Bool, a date or time, a period, a UUID or an IP address; a Vector of " *
+                    "those (`@in`, `@range`) or a 2-tuple (`@range`); `nothing`/`missing` (SQL NULL); a column " *
+                    "expression (`F`, a function, `Subquery`) or a query (`@in`); or a Dict/NamedTuple (`@jcontains`).$(hint)"))
+end
+_filter_value_type_name(@nospecialize(v))::String = string(nameof(typeof(v)))   # refusal-value-ok: the type's name, not the value
 
 
 

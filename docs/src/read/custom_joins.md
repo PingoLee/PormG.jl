@@ -51,7 +51,9 @@ M.New_join_position.objects.create("result" => 3, "description" => "test 3")
 
 ### Simple Join
 
-Create a custom join from an IntegerField to another model:
+Create a custom join from an IntegerField to another model. The target is named the way a
+`ForeignKey("…")` target is: a model the module declares, by its binding (`"Result"`) or its model name
+(`"result"`):
 
 ```julia
 df = M.New_join_position.objects.
@@ -376,9 +378,11 @@ query.cjoin_on(M.Model; alias="b2", on=[ ... ], join_type="INNER")
 ```
 
 - **`M.Model`** — the model to join, as the model object (may be the query's **own** model, for a
-  self-join). The model's **name** is accepted too — `cjoin_on("Model"; …)` — and is resolved in
-  the query's models module; prefer the object, so a typo is an `UndefVarError` from Julia at the
-  call rather than a `QueryBuildError` at run time. A model registered on a **different connection**
+  self-join). The model's **name** is accepted too — `cjoin_on("Driver"; …)` — and is resolved, as a
+  `ForeignKey("…")` target is, among the models the query's module declares (`Models.@models`): a
+  declared binding (`"Driver"`) or the model's name (`"driver"`, as given to `Models.Model`, in any case;
+  not a `db_table`). Prefer the object, so a typo is an `UndefVarError` from Julia at the call rather than
+  a `QueryBuildError` at run time (one that lists the module's declared models). A model registered on a **different connection**
   from the one the query runs on (a `.db("key")` override counts) is refused when the query is built,
   with a `QueryBuildError`: the join would name a table that lives in another database
   ([#488](https://github.com/PingoLee/PormG.jl/issues/488)).

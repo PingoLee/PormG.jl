@@ -179,8 +179,8 @@ end
     end
 
     @testset "cjoin to unknown model name is rejected" begin
-        # Model names are looked up via isdefined/getfield in the model's module;
-        # a typo or wrong casing produces a clear error rather than a runtime crash.
+        # A name resolves among the models the module declares (a binding or a table name, #1704);
+        # one that names none is a QueryBuildError listing them, not a runtime crash.
         q = M.New_join_position.objects
         @test_throws PormGError q.cjoin("result" => "NonExistentModel")
     end
@@ -229,6 +229,37 @@ end
         @test nrow(got) == expected_pairs
         # Every base driver that appears is one that genuinely has a teammate in the race.
         @test Set(got.driverid) == drivers_with_teammate
+    end
+
+    # What: `cjoin_on("driver", …)` and `cjoin("result" => "result")`, each naming a declared model by its
+    #   table name rather than its binding (`Driver`, `Result`).
+    # Expected: each returns the same rows as the binding spelling, on a live engine.
+    # Why: until #1704 both string arms checked `isdefined` on the module first and refused the table name,
+    #   though `ForeignKey("driver")` resolves it through the declared model set.
+    @testset "cjoin_on / cjoin accept a declared model's table name (#1704)" begin
+        rows(target) = begin
+            q = M.Result.objects
+            q.cjoin_on(target, alias = "d", on = [Joined("d", "driverid") == F("driverid")])
+            q.filter("raceid" => 841)
+            q.values("resultid", Joined("d", "surname"))
+            q.order_by("resultid")
+            q |> DataFrame
+        end
+        by_binding = rows("Driver")
+        @test nrow(by_binding) > 0
+        @test rows("driver") == by_binding
+        @test rows(M.Driver) == by_binding
+
+        joined(target) = begin
+            q = M.New_join_position.objects
+            q.cjoin("result" => target, warn = false)
+            q.values("result__statusid__status", "description", "result")
+            q.order_by("result")
+            q |> DataFrame
+        end
+        by_binding = joined("Result")
+        @test nrow(by_binding) == 3
+        @test joined("result") == by_binding
     end
 
 end

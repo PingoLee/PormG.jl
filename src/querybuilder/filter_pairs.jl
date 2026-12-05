@@ -208,7 +208,7 @@ end
                     "with \e[4m\e[32m\"$(column)__@gte\"\e[0m or \e[4m\e[32m\"$(column)__@lte\"\e[0m; to test for NULL, " *
                     "\e[4m\e[32m\"$(column)__@isnull\" => true\e[0m."))
 end
-_has_null_bound(values)::Bool = any(v -> v === nothing || v === missing, values)
+_has_null_bound(values::Union{Tuple,AbstractVector})::Bool = any(v -> v === nothing || v === missing, values)
 # `Sockets.IPAddr` (#28): a network-address field takes one on write, so a filter — and the lookup
 # `get_or_create` builds from its pairs — must take one too. It used to fall off this ladder as a raw
 # `MethodError`, and `get_or_create` failed on a hit where `create` succeeded. Taken as its printed
@@ -543,6 +543,9 @@ function _get_pair_to_oper(x::Pair{Vector{String},Tuple{T,T}}) where T
     # #1878: a NULL bound, and a pair of a type no bound can be (`(:a, :b)`), raised Base's `MethodError` converting the
     # bounds into the `OperObject`.
     T <: Union{Nothing,Missing} && _refuse_null_range_bound(x.first)
+    # An IP address pair and a pair of column expressions take the Vector spelling's arm (the IP list's text, the
+    # "a list right-hand side holds literal values" refusal), so the Tuple and the Vector of the same bounds agree.
+    T <: Union{Sockets.IPAddr,SQLType,SQLObject} && return _get_pair_to_oper(x.first => [x.second[1], x.second[2]])
     T <: _RANGE_BOUND || _refuse_filter_value_type(x.first, x.second[1])
     return OperObject(operator=PormGsuffix[x.first[end]], values=[x.second[1], x.second[2]], column=_path_sqlfield(x.first[1:end-1]))
   elseif _lookup_segment(x.first) in ARRAY_CONTAINMENT_OPERATORS
@@ -551,7 +554,8 @@ function _get_pair_to_oper(x::Pair{Vector{String},Tuple{T,T}}) where T
     _raise_invalid_filter_operator(x.first, "tuple", ["range", "nrange"])
   end
 end
-# The types a range bound can be: the non-NULL element types `OperObject` takes in a list.
+# The types a range bound can be: the non-NULL element types the vector arm takes (a string arrives as a `String`,
+# `_normalize_filter_pair`).
 const _RANGE_BOUND = Union{AbstractString,Number,Bool,Dates.TimeType,Dates.Period,Dates.CompoundPeriod,Base.UUID,AbstractVector{UInt8}}
 # #28: every other Tuple — three elements, one, mixed types (`("SOFT", "MEDIUM", "HARD")`, `(12,)`,
 # `("S", 1)`). None matched a method, so each leaked a raw `MethodError` naming this function. Strictly
@@ -670,7 +674,8 @@ function _normalize_filter_pair(values::AbstractVector)
   return [v isa AbstractString ? String(v) : _interval_period(v) for v in values]
 end
 _normalize_filter_pair(value::Interval) = value.period
-_normalize_filter_pair(values::Tuple) = map(_interval_period, values)
+# #1878: a Tuple's strings become `String` as a Vector's do, so `(p[1], p[2])` over `split` pieces ranges as `[p[1], p[2]]`.
+_normalize_filter_pair(values::Tuple) = map(v -> v isa AbstractString ? String(v) : _interval_period(v), values)
 _interval_period(@nospecialize(v)) = v isa Interval ? v.period : v
 _normalize_filter_pair(value) = value
 

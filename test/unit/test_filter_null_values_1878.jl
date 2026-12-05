@@ -21,7 +21,7 @@
 
 using Test
 using PormG
-using Dates
+using Dates, Sockets
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 using PormG.QueryBuilder: Q, Qor, Count, Max, When, Case, inspect_query
 
@@ -217,6 +217,21 @@ struct Fnv1878Struct; secret::String; end
       @test _fnv_build(() -> R.objects.filter(Q("$(col)__@$(op)" => tup)), conn) ==
             _fnv_build(() -> R.objects.filter(Q("$(col)__@$(op)" => vec)), conn)
     end
+    # The other pairs whose Tuple used to disagree with the Vector: the pieces of a `split` (`SubString`s, alone or
+    # beside a `String`), an IP address pair, and a pair of column expressions (refused as the Vector is).
+    pieces = split("Alonso,Senna", ",")
+    others = [((pieces[1], pieces[2]), [pieces[1], pieces[2]], "driverid__surname"),
+              ((pieces[1], "Senna"), [pieces[1], "Senna"], "driverid__surname"),
+              ((Sockets.IPv4("1.2.3.4"), Sockets.IPv4("1.2.3.9")), [Sockets.IPv4("1.2.3.4"), Sockets.IPv4("1.2.3.9")], "driverid__surname"),
+              ((PormG.QueryBuilder.F("grid"), PormG.QueryBuilder.F("points")), [PormG.QueryBuilder.F("grid"), PormG.QueryBuilder.F("points")], "points")]
+    for conn in _FNV_ENGINES, (tup, vec, col) in others
+      @test (col, typeof(conn), _fnv_build(() -> R.objects.filter("$(col)__@range" => tup), conn)) ==
+            (col, typeof(conn), _fnv_build(() -> R.objects.filter("$(col)__@range" => vec), conn))
+    end
+    @test _fnv_build(() -> R.objects.filter("driverid__surname__@range" => (pieces[1], pieces[2])), Fnv1878MockPg()).params ==
+          Any["Alonso", "Senna"]
+    e = _fnv_error(() -> R.objects.filter("points__@range" => (PormG.QueryBuilder.F("grid"), PormG.QueryBuilder.F("points"))), Fnv1878MockPg())
+    @test e[1] === FilterError && occursin("a list of column expressions (FExpression) is not a filter value", e[2])
     pg = _fnv_build(() -> R.objects.filter("grid__@range" => (1, Int32(10))), Fnv1878MockPg())
     @test occursin("BETWEEN \$1 AND \$2", pg.sql) && pg.params == Any[1, 10]
     for conn in _FNV_ENGINES

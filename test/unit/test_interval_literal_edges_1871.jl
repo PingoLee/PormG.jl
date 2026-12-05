@@ -127,6 +127,10 @@ _ile_range(v; key = "fastestlaptime__@range") = () -> _ILE_R.objects.filter(key 
     r = _ile_build(_ile_range((Week(20000), Nanosecond(1))), Ile1871MockPg())
     @test r.error === :FilterError
     @test occursin("the range's bounds (Week, Nanosecond) cannot be written in one unit without overflowing it", r.msg)
+    # The same when the overflow is inside one bound, a CompoundPeriod summed in its finest unit.
+    r = _ile_build(_ile_range((Week(20000) + Nanosecond(1), Hour(1))), Ile1871MockPg())
+    @test r.error === :FilterError
+    @test occursin("the range's bounds (CompoundPeriod, Hour) cannot be written in one unit without overflowing it", r.msg)
   end
 
   # What: a range given three bounds.

@@ -528,17 +528,16 @@ function _range_pair_of_two_types(x::Pair{Vector{String},<:Tuple})
   lo, hi = x.second[1], x.second[2]
   lookup = join(x.first, "__@")
   a, b = _range_bound_type(lo), _range_bound_type(hi)
-  flo, fhi = _range_fixed_bound(lo), _range_fixed_bound(hi)
-  if flo !== nothing && fhi !== nothing
-    pair = try
-      promote(flo, fhi)
-    catch e
-      e isa InexactError || rethrow()
-      throw(FilterError("Error in filter '$(lookup)': the range's bounds ($(a), $(b)) cannot be written in one unit " *
-                        "without overflowing it. Write both bounds in a coarser unit."))
-    end
-    return _get_pair_to_oper(x.first => pair)
+  # Both the sum of a fixed `CompoundPeriod` and the promotion can overflow the finer unit, so both are inside the `try`.
+  pair = try
+    flo, fhi = _range_fixed_bound(lo), _range_fixed_bound(hi)
+    flo === nothing || fhi === nothing ? nothing : promote(flo, fhi)
+  catch e
+    e isa InexactError || rethrow()
+    throw(FilterError("Error in filter '$(lookup)': the range's bounds ($(a), $(b)) cannot be written in one unit " *
+                      "without overflowing it. Write both bounds in a coarser unit."))
   end
+  pair === nothing || return _get_pair_to_oper(x.first => pair)
   calendar = (lo isa Dates.OtherPeriod) ⊻ (hi isa Dates.OtherPeriod) && lo isa Dates.Period && hi isa Dates.Period
   why = calendar ? "a calendar period has no fixed length, so it has no common unit with a fixed duration" :
                    "a range compares two bounds of one type"

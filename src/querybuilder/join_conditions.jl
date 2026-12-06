@@ -63,7 +63,11 @@ function _require_bound_model(model::PormGModel, name::AbstractString)::PormGMod
     "`$(name)` is not one of the models $(mod) declares (`Models.@models`: $(_declared_list(mod))), so the query on " *
     "$(model.name) cannot name it. Name a declared model's binding or its model name, or pass the model itself."))
 end
-_declared_list(mod::Module)::String = (set = Models._model_set(mod); set === nothing || isempty(set.bindings) ? "none" : join(set.bindings, ", "))
+# The bindings a models module declares, for a refusal; "none" when it declares none.
+function _declared_list(mod::Module)::String
+  set = Models._model_set(mod)
+  return set === nothing || isempty(set.bindings) ? "none" : join(set.bindings, ", ")
+end
 @noinline function _refuse_blank_target(model::PormGModel)
   mod = model._module::Module
   throw(QueryBuildError(
@@ -1455,8 +1459,8 @@ function _cjoin(
     # `nothing`, and `_lower_join_conditions` below raised Base's `MethodError`.
     field_to = _relation_to(field)   # #1599 layer 5: the static answer for PormG's own field types
     field_to isa Union{PormGModel,AbstractString} || throw(QueryBuildError(
-      "cjoin's `field` names no target model: the $(_field_kind_name(field)) passed has none. Pass the relation that names it, " *
-      "Models.ForeignKey(<Model>, pk_field = \"<target column>\")."))
+      "cjoin's `field` names no target model: the $(_field_kind_name(field)) passed has none. Pass the relation " *
+      "that names it, Models.ForeignKey(<Model>, pk_field = \"<target column>\")."))
     foreign_model = _relation_target(q.model, field_to)   # a model as is; a name through the declared models
   end
 

@@ -572,8 +572,8 @@ function _forward_fk_hop(instruct::SQLInstruction, src_model::PormGModel, src_ta
   target = field.to
   target === nothing && throw(QueryBuildError(no_target_message))
   # #388: the two arms are ONE arm now. A String `.to` names a declared model (its binding or, since
-  # #1601/#1602, its model name), so resolving it yields the same model a `set_models`-resolved `.to` already holds, and the table comes off that
-  # model either way. Carrying the model forward (matching the reverse hop below, #343) also
+  # #1601/#1602, its model name), so resolving it yields the same model a `set_models`-resolved `.to`
+  # already holds, and the table comes off that model either way. Carrying the model forward (matching the reverse hop below, #343) also
   # spares the next hop and `_solve_field` from repeating the binding lookup.
   #
   # #1599 slice A: `isa Models.ModelType`, the one `PormGModel`, so `next_model` is concrete and the

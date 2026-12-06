@@ -55,17 +55,20 @@ _bound_model(model::PormGModel, name::AbstractString)::Union{Nothing,PormGModel}
 # The field kind a user writes (`IntegerField`), from its struct's name (`sIntegerField`): never the value.
 _field_kind_name(@nospecialize(field))::String = replace(string(nameof(typeof(field))), r"^s(?=[A-Z])" => "")   # refusal-value-ok: a type's name
 function _require_bound_model(model::PormGModel, name::AbstractString)::PormGModel
-  mod = model._module::Module
-  set = Models._model_set(mod)
-  listed = set === nothing || isempty(set.bindings) ? "none" : join(set.bindings, ", ")
-  isempty(strip(name)) && throw(QueryBuildError(
-    "The target model is blank, so it names none: name one of the models $(mod) declares (`Models.@models`: " *
-    "$(listed)), or pass the model itself, so the query on $(model.name) can name it."))
-  found = _bound_model(model, name)
+  found = _bound_model(model, name)   # a blank name never resolves, so the refusals below cost a hit nothing
   found === nothing || return found
+  isempty(strip(name)) && _refuse_blank_target(model)
+  mod = model._module::Module
   throw(QueryBuildError(
-    "`$(name)` is not one of the models $(mod) declares (`Models.@models`: $(listed)), so the query on " *
+    "`$(name)` is not one of the models $(mod) declares (`Models.@models`: $(_declared_list(mod))), so the query on " *
     "$(model.name) cannot name it. Name a declared model's binding or its model name, or pass the model itself."))
+end
+_declared_list(mod::Module)::String = (set = Models._model_set(mod); set === nothing || isempty(set.bindings) ? "none" : join(set.bindings, ", "))
+@noinline function _refuse_blank_target(model::PormGModel)
+  mod = model._module::Module
+  throw(QueryBuildError(
+    "The target model is blank, so it names none: name one of the models $(mod) declares (`Models.@models`: " *
+    "$(_declared_list(mod))), or pass the model itself, so the query on $(model.name) can name it."))
 end
 
 # The model a target slot names: a model, or a binding name in the model's module.
@@ -1451,15 +1454,10 @@ function _cjoin(
     # refusal (#1704). An unresolved name, and a field with no `to` at all (`IntegerField()`), left `foreign_model` as
     # `nothing`, and `_lower_join_conditions` below raised Base's `MethodError`.
     field_to = _relation_to(field)   # #1599 layer 5: the static answer for PormG's own field types
-    if field_to isa PormGModel
-      foreign_model = field_to
-    elseif field_to isa AbstractString
-      foreign_model = _require_bound_model(q.model, String(field_to))
-    else
-      throw(QueryBuildError(
-        "cjoin's `field` names no target model: the $(_field_kind_name(field)) passed has none. Pass the relation that names it, " *
-        "Models.ForeignKey(<Model>, pk_field = \"<target column>\")."))
-    end
+    field_to isa Union{PormGModel,AbstractString} || throw(QueryBuildError(
+      "cjoin's `field` names no target model: the $(_field_kind_name(field)) passed has none. Pass the relation that names it, " *
+      "Models.ForeignKey(<Model>, pk_field = \"<target column>\")."))
+    foreign_model = _relation_target(q.model, field_to)   # a model as is; a name through the declared models
   end
 
   # #977: the conditions are STORED as written and bound onto the path at build
@@ -1586,7 +1584,8 @@ end
 # models file that has no `M.` prefix at hand. The alias is validated here too, so the two arms
 # report a bad alias and an unknown model in the same order they always did.
 function _cjoin_on(q::SQLObject, target_model::String, on::AbstractVector; alias::String, join_type::Union{String,Nothing}="INNER")
-  # #1879: a blank target is refused by `_require_bound_model`, with the declared models listed.
+  # #1879: a blank target is refused first, as it always was, with `_require_bound_model`'s refusal (the declared models).
+  isempty(strip(target_model)) && _refuse_blank_target(q.model)
   _validate_identifier(alias)
   # #1704: one resolver, as `ForeignKey("…")` has (#1601/#1602): a declared binding or a declared model's name (the one
   # given to `Models.Model`). An `isdefined` check on the module ran first and refused the model name.

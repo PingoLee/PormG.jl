@@ -115,6 +115,12 @@ end
     # A blank name on a column that is already a ForeignKey goes through the same check.
     e = _rt_error(() -> (q = _RT.Result.objects; q.cjoin("driverid" => " "); inspect_query(q; connection = Rt1879MockPg())))
     @test e isa QueryBuildError && _rt_msg(e) == _rt_blank()
+    # An explicit field whose `to` is blank, and a blank `cjoin_on` target with a bad alias: the blank name is refused
+    # first, as "cjoin_on requires a target model name." was before the alias check.
+    e = _rt_error(() -> _rt_join_sql(_RT_FK(" ", pk_field = "constructorid")))
+    @test e isa QueryBuildError && _rt_msg(e) == _rt_blank()
+    e = _rt_error(() -> (q = _RT.Result.objects; q.cjoin_on(" "; alias = "bad alias", on = [Joined("c", "constructorid") == F("constructorid")])))
+    @test e isa QueryBuildError && _rt_msg(e) == _rt_blank()
   end
 
   # What: `fk_target_table` for an unresolved `to`, and registration's refusal for an undeclared target.
@@ -149,6 +155,14 @@ end
       @test e isa QueryBuildError
       @test _rt_msg(e) == want
     end
+    # A blank `to`: named as blank, never quoted as an empty name.
+    PormG.Models.add_field!(m, "ownerid", _RT_FK(" ", pk_field = "ownerid"))
+    e = _rt_error(() -> (q = m.objects; q.values("ownerid__name"); inspect_query(q; connection = Rt1879MockPg())))
+    @test e isa QueryBuildError
+    @test _rt_msg(e) == "Invalid field path: the foreign key ownerid in result targets a blank model name, which is not " *
+                        "one of the models $(_RT2) declares (`Models.@models`: Driver, Result), so there is no table to " *
+                        "join. A `to` string names a declared model, by its binding or its model name: declare the " *
+                        "target, or pass the model itself."
     q = m.objects; q.values("teamid")
     @test inspect_query(q; connection = Rt1879MockPg())[:sql_text] == "SELECT\n    \"Tb\".\"teamid\" as \"teamid\"\nFROM \"result\" as \"Tb\"\n"
   end

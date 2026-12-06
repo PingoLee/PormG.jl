@@ -357,8 +357,8 @@ function _reverse_join_table(reverse_model::PormGModel, logical_name::AbstractSt
   return django !== nothing ? string(django, lowercase(logical_name)) : lowercase(logical_name)
 end
 
-# FORWARD FK/O2O join target whose `.to` is still a STRING (#388). `.to` names the target's Julia
-# BINDING (#360/#386), never its table, so the only correct move is to resolve the binding in the
+# FORWARD FK/O2O join target whose `.to` is still a STRING (#388). `.to` names a declared model — its Julia binding
+# (#360/#386) or, since #1601/#1602, its model name — never its table, so the only correct move is to resolve it in the
 # owning models module and read the table off the model — which is exactly what the resolved-`.to`
 # arm beside each call site already does, and what the next-hop lookup does one line later.
 #
@@ -396,8 +396,7 @@ function _forward_join_model(to::AbstractString, mod::Module, owner::PormGModel,
   # not resolve, and a path through it lands here. Since #1601/#1602 a `to` string resolves by a declared model's
   # binding or its model name, so the refusal says that and lists what the module declares, as `_require_bound_model`
   # does; it used to say a `to` "names a Julia model binding, not a table".
-  set = Models._model_set(mod)
-  listed = set === nothing || isempty(set.bindings) ? "none" : join(set.bindings, ", ")
+  listed = _declared_list(mod)
   named = isempty(strip(to)) ? "a blank model name" : "\e[31m$(to)\e[0m"
   throw(QueryBuildError(
     "Invalid field path: the foreign key \e[31m$(column)\e[0m in \e[32m$(owner.name)\e[0m targets $(named), which " *

@@ -628,6 +628,9 @@ else
   # Why: the helper followed the body only through an `:invoke`, so an inlined body was read at its default keywords and
   #   a dynamic call on a non-default path was missed; only the inliner's cost model kept that from happening (#1880).
   @testset "a keyword pin reads an inlined body at its keyword types (#1880)" begin
+    # The precondition's positive control: a body with a dynamic call is not inlined, so it is seen `:invoke`d. Without
+    # it, a helper that never matched would make every `!_tsp_invokes_kwbody` below pass vacuously.
+    @test _tsp_invokes_kwbody(_tsp_opt_kw, (Int,))
     @test !_tsp_invokes_kwbody(_tsp_inline_kw, (Int,))
     @test any(c -> occursin("+", c), _dynamic_calls_kw(_tsp_inline_kw, (Int,)))
     @test !_tsp_invokes_kwbody(_tsp_inline_kw_clean, (Int,))

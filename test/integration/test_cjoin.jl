@@ -179,7 +179,7 @@ end
     end
 
     @testset "cjoin to unknown model name is rejected" begin
-        # A name resolves among the models the module declares (a binding or a table name, #1704);
+        # A name resolves among the models the module declares (a binding or a model name, #1704);
         # one that names none is a QueryBuildError listing them, not a runtime crash.
         q = M.New_join_position.objects
         @test_throws PormGError q.cjoin("result" => "NonExistentModel")

@@ -136,12 +136,13 @@ end
     end
   end
 
-  # What: the empty name and a bad alias, which `cjoin_on`'s string arm checks before resolving.
-  # Expected: the same refusals as before, in the same order.
+  # What: the blank name and a bad alias, which `cjoin_on`'s string arm checks.
+  # Expected: a blank name is refused as missing, naming the declared models (#1879: `_require_bound_model`'s refusal,
+  #   shared with `cjoin`; it was "cjoin_on requires a target model name."); a bad alias is refused before the name.
   # Why: dropping the `isdefined` check must not move them.
-  @testset "the string arm's own checks are unchanged" begin
+  @testset "the string arm's own checks" begin
     err = _cjd_error(() -> _cjd_on_sql(" "))
-    @test err isa QueryBuildError && occursin("cjoin_on requires a target model name", err.msg)
+    @test err isa QueryBuildError && occursin("The target model is blank, so it names none", err.msg)
     # A bad alias is refused before the name is resolved: the alias refusal, not the unknown-name one.
     err = _cjd_error(() -> begin
       q = _CJD.Result.objects

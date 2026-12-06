@@ -513,8 +513,14 @@ _takes_collection(f_meta) = _is_json_field(f_meta) || _is_binary_field(f_meta) |
 # per value type rather than once per field and value type (a split on both compiled 406 bodies and
 # about 9,000 verifier rows). Reading them first changes nothing: neither can raise.
 function _format_single(f_meta, field::AbstractString, @nospecialize(value), op::AbstractString; conn = nothing)
-  return _format_single_at(_write_formatter(f_meta, conn), _takes_collection(f_meta), field,
-                           _written_value(f_meta, conn, value), op)
+  # #1877: the PostgreSQL period table's refusal names the field, as the formatter's does below.
+  written = try
+    _written_value(f_meta, conn, value)
+  catch e
+    e isa InvalidValueError && throw(with_location(e; op = op, field = field))
+    rethrow()
+  end
+  return _format_single_at(_write_formatter(f_meta, conn), _takes_collection(f_meta), field, written, op)
 end
 
 @noinline function _format_single_at(@nospecialize(formatter), takes::Bool, field::AbstractString,

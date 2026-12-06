@@ -5,8 +5,9 @@
 - **Recorded**: 2026-12-05
 - **Severity**: behavior change. On PostgreSQL a `DurationField` write (`create`, `update`, `bulk_insert`,
   `bulk_update`, `bulk_copy`) of a period whose nanosecond count is no whole number of microseconds raises
-  `InvalidValueError` where it ran. A filter against the column, and a duration written as a string, are unchanged.
-  SQLite and MySQL are unchanged.
+  `InvalidValueError` where it ran. A filter against the column, a duration written as a string, and a value computed
+  by date arithmetic in the statement (`update("fastestlaptime" => F("fastestlaptime") + Nanosecond(1500))`, still
+  rounded by the server) are unchanged. SQLite and MySQL are unchanged.
 
 ### What changed
 
@@ -22,6 +23,10 @@ write of `Nanosecond(1500)` and one of `Nanosecond(2500)` both stored 2 microsec
 | `Quarter(1)` | `InvalidValueError`: "… Months and years are ambiguous for SQL intervals." | unchanged: a quarter is three months, refused as a month is |
 
 SQLite keeps the nanoseconds in its text, and MySQL rounds them to microseconds as it did (#1130).
+
+The refusal applies to the value written, not to date arithmetic: `F("fastestlaptime") + Nanosecond(1500)` decomposes
+the duration into `make_interval` arguments (its nanoseconds as fractional seconds) on every engine, as it did, and
+PostgreSQL still rounds that part.
 
 ### How to find the calls to migrate
 

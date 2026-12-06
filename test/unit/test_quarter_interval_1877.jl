@@ -23,6 +23,7 @@ using InteractiveUtils: subtypes
 using PormG
 using PormG.Models: Model, IDField, IntegerField, DurationField
 using PormG.QueryBuilder: inspect_query, F, Q, Value, Subquery, Interval
+using PormG: FilterError, InvalidValueError
 using PormG.Functions: Case, When, Coalesce
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
@@ -203,6 +204,45 @@ end
   @test e isa InvalidValueError && occursin("not a whole number of microseconds", sprint(showerror, e))
   @test QB._format_copy_column(m, "fastestlaptime", meta, Any[Nanosecond(3000)], 1, 1) ==
         QB._format_copy_column(m, "fastestlaptime", meta, Any[Microsecond(3)], 1, 1)
+end
+
+# What: the sums and products that can leave their unit's range — a `CompoundPeriod` whose parts of one unit sum past
+#   `typemax(Int64)` (`Month(typemax) + Quarter(1)`, `Microsecond(typemax) + Nanosecond(1000)`), a range bound whose
+#   quarter or month sum overflows, a quarter in date arithmetic too large for months — and where a write's refusal is.
+# Expected: `InvalidValueError` "A duration whose parts of one unit sum past that unit's range cannot be bound on
+#   PostgreSQL."; the range `FilterError` "… cannot be written in one unit without overflowing it. …" (it was Base's
+#   `InexactError`, printing the value, or a range over a wrapped, negative count); `InvalidValueError` "A Quarter duration
+#   too large to write in months cannot be used in date arithmetic." on every engine; no message holds the count. A
+#   single-row `update` refused by the table names the field, as `bulk_insert` does.
+# Why: the table refuses what it cannot write exactly, and `CompoundPeriod`'s `+`, `Dates.Month(::Quarter)` and `3 * n`
+#   wrapped or raised Base's errors instead.
+@testset "#1877: no sum or product of periods wraps; a write refusal is located" begin
+  P = QI1877_POSITIONS
+  big = typemax(Int64)
+  @testset "a CompoundPeriod's parts of one unit" begin
+    for x in (Month(big) + Quarter(1), Microsecond(big) + Nanosecond(1000))
+      r = qi1877_render(:pg, P.projection, x)
+      @test r.error == (InvalidValueError, "A duration whose parts of one unit sum past that unit's range cannot be bound on PostgreSQL.")
+    end
+  end
+  @testset "a range bound's months" begin
+    for engine in keys(QI1877_ENGINES), lo in (Quarter(big ÷ 2), Quarter(1) + Month(big))
+      r = qi1877_render(engine, (q, x) -> (q.values("v" => Value(Month(4))); q.filter("v__@range" => (x, Month(6)))), lo)
+      @test r.error !== nothing && r.error[1] === FilterError
+      @test occursin("cannot be written in one unit without overflowing it", r.error[2]) && !occursin(string(big ÷ 2), r.error[2])
+    end
+  end
+  @testset "a quarter in date arithmetic" begin
+    for engine in keys(QI1877_ENGINES)
+      r = qi1877_render(engine, P.arithmetic, Quarter(big ÷ 2))
+      @test r.error == (InvalidValueError, "A Quarter duration too large to write in months cannot be used in date arithmetic.")
+    end
+  end
+  @testset "a single-row write's refusal names the field" begin
+    q = QI1877_MODELS[:pg].objects; q.filter("resultid" => 1)
+    e = try q.update("fastestlaptime" => Nanosecond(1500); show_query = :dict); nothing catch err; err end
+    @test e isa InvalidValueError && e.field == "fastestlaptime"
+  end
 end
 
 # What: a period type the table has no row for (a caller's own `Qi1877Semester <: DatePeriod`), on PostgreSQL.

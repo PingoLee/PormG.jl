@@ -245,7 +245,7 @@ function _decompose_period(@nospecialize(period::Union{Dates.Period, Dates.Compo
   frac_nanos = Int64(0)
   for p in Dates.periods(cp)
     if     p isa Year        ; acc[:year]   = get(acc, :year, 0)   + Dates.value(p)
-    elseif p isa Quarter     ; acc[:month]  = get(acc, :month, 0)  + 3 * Dates.value(p)
+    elseif p isa Quarter     ; acc[:month]  = get(acc, :month, 0)  + _quarter_months(p)   # #1877: checked, as the table is
     elseif p isa Month       ; acc[:month]  = get(acc, :month, 0)  + Dates.value(p)
     elseif p isa Week        ; acc[:week]   = get(acc, :week, 0)   + Dates.value(p)
     elseif p isa Day         ; acc[:day]    = get(acc, :day, 0)    + Dates.value(p)
@@ -271,6 +271,14 @@ function _decompose_period(@nospecialize(period::Union{Dates.Period, Dates.Compo
     push!(comps, (:second, whole_sec))
   end
   return comps
+end
+
+# #1877: a quarter's months (`3n`) in date arithmetic, checked: the unchecked product wrapped to a negative count. The
+# PostgreSQL period table (`_pg_interval_period`) has the same rule; this walk is engine-independent, so it keeps its own.
+function _quarter_months(p::Quarter)::Int
+  months, overflow = Base.mul_with_overflow(3, Dates.value(p))
+  overflow && throw(InvalidValueError("A Quarter duration too large to write in months cannot be used in date arithmetic.", :type))
+  return months
 end
 
 # `Dates.value(p)` on a component of a `Period` type no arm above names: the one dynamic call.

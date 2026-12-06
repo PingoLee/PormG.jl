@@ -170,11 +170,33 @@ function _pg_interval_period(p::Dates.Period)::Dates.Period
   return _refuse_uncovered_period(p)
 end
 function _pg_interval_period(c::Dates.CompoundPeriod)::Union{Dates.Period,Dates.CompoundPeriod}
-  acc = Dates.CompoundPeriod()
+  # One counter per unit the table writes, summed with an overflow check: `CompoundPeriod`'s own `+` wraps silently
+  # (`Month(typemax(Int64)) + Quarter(1)` would bind a negative count).
+  n = zeros(Int64, 9)
   for p in c.periods
-    acc += _pg_interval_period(p)
+    i, v = _pg_unit_slot(_pg_interval_period(p))
+    total, overflow = Base.add_with_overflow(n[i], v)
+    overflow && throw(InvalidValueError("A duration whose parts of one unit sum past that unit's range cannot be " *
+                                        "bound on PostgreSQL.", :type))
+    n[i] = total
   end
+  acc = Dates.CompoundPeriod(Dates.Period[Dates.Year(n[1]), Dates.Month(n[2]), Dates.Week(n[3]), Dates.Day(n[4]),
+                                          Dates.Hour(n[5]), Dates.Minute(n[6]), Dates.Second(n[7]),
+                                          Dates.Millisecond(n[8]), Dates.Microsecond(n[9])])   # zero parts dropped
   return isempty(acc.periods) ? Dates.Second(0) : acc
+end
+# The counter a period the table returned is summed in, and its count: an `isa` walk over the nine units it writes.
+function _pg_unit_slot(q::Dates.Period)::Tuple{Int,Int64}
+  q isa Dates.Year && return (1, Int64(Dates.value(q)))
+  q isa Dates.Month && return (2, Int64(Dates.value(q)))
+  q isa Dates.Week && return (3, Int64(Dates.value(q)))
+  q isa Dates.Day && return (4, Int64(Dates.value(q)))
+  q isa Dates.Hour && return (5, Int64(Dates.value(q)))
+  q isa Dates.Minute && return (6, Int64(Dates.value(q)))
+  q isa Dates.Second && return (7, Int64(Dates.value(q)))
+  q isa Dates.Millisecond && return (8, Int64(Dates.value(q)))
+  q isa Dates.Microsecond && return (9, Int64(Dates.value(q)))
+  return _refuse_uncovered_period(q)   # unreachable: `_pg_interval_period` returns one of the nine
 end
 function _pg_quarter_months(p::Dates.Quarter)::Dates.Month
   months, overflow = Base.mul_with_overflow(3, Dates.value(p))

@@ -49,12 +49,20 @@ _bound_model(model::PormGModel, name::AbstractString)::Union{Nothing,PormGModel}
 # `isdefined` on the module first, so a declared model's name was refused there and a stray binding got
 # this message; both now come straight here. "Model name" is the name given to `Models.Model("driver", …)`,
 # which `_resolve_target_model` matches; a `db_table` is not.
+#
+# #1879: a blank or whitespace name is refused as MISSING, not quoted as a name ("`` is not one of the models …"), the way
+# `Models.fk_target_table` reads a blank `to` as unset. Here, so `cjoin`, `cjoin_on` and the FK-mismatch check share it.
+# The field kind a user writes (`IntegerField`), from its struct's name (`sIntegerField`): never the value.
+_field_kind_name(@nospecialize(field))::String = replace(string(nameof(typeof(field))), r"^s(?=[A-Z])" => "")   # refusal-value-ok: a type's name
 function _require_bound_model(model::PormGModel, name::AbstractString)::PormGModel
-  found = _bound_model(model, name)
-  found === nothing || return found
   mod = model._module::Module
   set = Models._model_set(mod)
   listed = set === nothing || isempty(set.bindings) ? "none" : join(set.bindings, ", ")
+  isempty(strip(name)) && throw(QueryBuildError(
+    "The target model is blank, so it names none: name one of the models $(mod) declares (`Models.@models`: " *
+    "$(listed)), or pass the model itself, so the query on $(model.name) can name it."))
+  found = _bound_model(model, name)
+  found === nothing || return found
   throw(QueryBuildError(
     "`$(name)` is not one of the models $(mod) declares (`Models.@models`: $(listed)), so the query on " *
     "$(model.name) cannot name it. Name a declared model's binding or its model name, or pass the model itself."))
@@ -1439,13 +1447,18 @@ function _cjoin(
       how=join_type
     )
   else
-    if hasproperty(field, :to)
-      field_to = getproperty(field, :to)
-      if field_to isa PormGModel
-        foreign_model = field_to
-      elseif field_to isa String && (bound = _bound_model(q.model, field_to)) !== nothing
-        foreign_model = bound
-      end
+    # #1879: an explicit field's `to` resolves as the `main_join` target does, through the declared models, with the same
+    # refusal (#1704). An unresolved name, and a field with no `to` at all (`IntegerField()`), left `foreign_model` as
+    # `nothing`, and `_lower_join_conditions` below raised Base's `MethodError`.
+    field_to = _relation_to(field)   # #1599 layer 5: the static answer for PormG's own field types
+    if field_to isa PormGModel
+      foreign_model = field_to
+    elseif field_to isa AbstractString
+      foreign_model = _require_bound_model(q.model, String(field_to))
+    else
+      throw(QueryBuildError(
+        "cjoin's `field` names no target model: the $(_field_kind_name(field)) passed has none. Pass the relation that names it, " *
+        "Models.ForeignKey(<Model>, pk_field = \"<target column>\")."))
     end
   end
 
@@ -1573,7 +1586,7 @@ end
 # models file that has no `M.` prefix at hand. The alias is validated here too, so the two arms
 # report a bad alias and an unknown model in the same order they always did.
 function _cjoin_on(q::SQLObject, target_model::String, on::AbstractVector; alias::String, join_type::Union{String,Nothing}="INNER")
-  isempty(strip(target_model)) && throw(QueryBuildError("cjoin_on requires a target model name."))
+  # #1879: a blank target is refused by `_require_bound_model`, with the declared models listed.
   _validate_identifier(alias)
   # #1704: one resolver, as `ForeignKey("…")` has (#1601/#1602): a declared binding or a declared model's name (the one
   # given to `Models.Model`). An `isdefined` check on the module ran first and refused the model name.

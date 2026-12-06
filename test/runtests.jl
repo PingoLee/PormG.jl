@@ -83,6 +83,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "Model Field Order (#544)" include("unit/test_model_field_order.jl")
     @testset "cjoin_on Anchor-less Joins (#45)" include("unit/test_cjoin_on.jl")
     @testset "cjoin_on / cjoin Resolve a Name Through the Declared Models (#1704)" include("unit/test_cjoin_declared_target_1704.jl")
+    @testset "Relation Targets After #1704: cjoin field, blank names, to-string refusals (#1879)" include("unit/test_relation_targets_1879.jl")
     @testset "Joined Reference — Joined(alias, path) (#481)" include("unit/test_joined_reference.jl")
     @testset "Operator SQL Generation" include("unit/test_operators.jl")
     @testset "Columns Named Like a Lookup (#1030)" include("unit/test_lookup_named_columns.jl")

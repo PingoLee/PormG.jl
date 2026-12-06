@@ -2853,8 +2853,8 @@ function fk_target_table(field::PormGField;
   end
   throw(ModelDefinitionError(
     "Cannot determine the table a foreign key references$where: its target $named, so the physical " *
-    "table name is unknown. A `to` string names a Julia model BINDING, not a table, and PormG " *
-    "will not guess a table name from it. Either declare the target model in the models module " *
+    "table name is unknown. A `to` string names a declared model, by its binding or its model name, and " *
+    "PormG will not guess a table name from it. Either declare the target model in the models module " *
     "(giving it db_table=\"…\" when its table name differs from the model name), or — if the file " *
     "was generated with include_table/ignore_table — add the parent's table to that filter and " *
     "re-import, so the key has a model to point at."))
@@ -2902,7 +2902,7 @@ function _declared_target(lookup::Union{Module, ModelSet}, to, model::PormGModel
   throw(ModelDefinitionError(
     "The model $(to) in the $(kind) $(field_name) in the model $(model.name) is not one of the " *
     "models $(mod) declares (`Models.@models`: $(listed)). Name a declared model's binding or " *
-    "table name, or pass the model itself."))
+    "model name, or pass the model itself."))
 end
 
 # A relation target as text for a message, from its declared type — never `string` of an untyped
@@ -2944,7 +2944,7 @@ function resolve_fk_target!(field, field_name::AbstractString,
       "The model $(_target_label(field.to)) in the field $field_name in the model $model_name is not defined: it " *
       "is not one of the models $(lookup isa ModelSet ? lookup.mod : lookup) declares " *
       "(`Models.@models`)."))
-    @debug "makemigrations: FK target $(field.to) of field $field_name in model $model_name is not a model binding in the models module; leaving as a string"
+    @debug "makemigrations: FK target $(field.to) of field $field_name in model $model_name names no declared model (a binding or a model name) in the models module; leaving as a string"
     return nothing
   end
   # #62: persist the resolved target so `fk_target_column` honors a referenced parent's db_column for

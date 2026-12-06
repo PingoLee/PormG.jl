@@ -375,7 +375,7 @@ end
 # arm only fired when a key happened to reach the String branch, which rendered ONE foreign key as
 # two different tables depending on whether `set_models` had resolved its target yet.
 #
-# Raises rather than returning `nothing`: an unresolvable binding cannot produce a join at all. What
+# Raises rather than returning `nothing`: an unresolvable target cannot produce a join at all. What
 # changes here is the ERROR, not whether there is one — the old code always failed too, just as a
 # bare `UndefVarError` from a `getfield`: at this hop when the path had exactly two segments, and
 # one iteration later in the `while` loop (`new_object = getfield(…)`) when it had more. Both name a
@@ -392,10 +392,17 @@ end
 function _forward_join_model(to::AbstractString, mod::Module, owner::PormGModel, column::AbstractString)::Models.ModelType
   model = Models._resolve_target_model(to, mod)
   model isa Models.ModelType && return model
+  # #1879: reachable from a public call — `Models.add_field!` on a registered model takes a relation whose `to` it does
+  # not resolve, and a path through it lands here. Since #1601/#1602 a `to` string resolves by a declared model's
+  # binding or its model name, so the refusal says that and lists what the module declares, as `_require_bound_model`
+  # does; it used to say a `to` "names a Julia model binding, not a table".
+  set = Models._model_set(mod)
+  listed = set === nothing || isempty(set.bindings) ? "none" : join(set.bindings, ", ")
+  named = isempty(strip(to)) ? "a blank model name" : "\e[31m$(to)\e[0m"
   throw(QueryBuildError(
-    "Invalid field path: the foreign key \e[31m$(column)\e[0m in \e[32m$(owner.name)\e[0m targets " *
-    "\e[31m$(to)\e[0m, which is not a model binding in \e[32m$(mod)\e[0m. A ForeignKey `to` string " *
-    "names a Julia model binding, not a table, so there is no table to join."))
+    "Invalid field path: the foreign key \e[31m$(column)\e[0m in \e[32m$(owner.name)\e[0m targets $(named), which " *
+    "is not one of the models \e[32m$(mod)\e[0m declares (`Models.@models`: $(listed)), so there is no table to join. " *
+    "A `to` string names a declared model, by its binding or its model name: declare the target, or pass the model itself."))
 end
 
 # Shared helper used at the four sites in `_build_row_join` where a many-to-many
@@ -565,8 +572,8 @@ function _forward_fk_hop(instruct::SQLInstruction, src_model::PormGModel, src_ta
   how = _hop_join_type(field, prev_how, size(vector, 1) > 1 ? vector[2] : nothing, column)
   target = field.to
   target === nothing && throw(QueryBuildError(no_target_message))
-  # #388: the two arms are ONE arm now. A String `.to` is the target's binding, so resolving it
-  # yields the same model a `set_models`-resolved `.to` already holds, and the table comes off that
+  # #388: the two arms are ONE arm now. A String `.to` names a declared model (its binding or, since
+  # #1601/#1602, its model name), so resolving it yields the same model a `set_models`-resolved `.to` already holds, and the table comes off that
   # model either way. Carrying the model forward (matching the reverse hop below, #343) also
   # spares the next hop and `_solve_field` from repeating the binding lookup.
   #

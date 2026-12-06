@@ -367,8 +367,9 @@ function add_parameter!(pq::PormGPostgresParam, value::AbstractArray; contains::
     value = Any[v isa PormGBytes ? _pg_bytea_text(v) : v for v in value]
   end
   # #1877: a list of durations takes each element through the PostgreSQL table, as a scalar does below.
+  # `map` keeps the element type when every element maps to one type (`Vector{Hour}` stays one), as the driver encoded it.
   if any(v -> v isa Union{Dates.Period,Dates.CompoundPeriod}, value)
-    value = Any[v isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(v) : v for v in value]
+    value = map(v -> v isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(v) : v, value)
   end
   _push_parameter!(pq, value)
   return "\$$(pq.parameter_count)$(_postgres_parameter_cast(sql_type))"

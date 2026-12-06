@@ -101,6 +101,37 @@ struct _MembershipBuilt{H<:SQLObjectHandler} <: Function
 end
 (b::_MembershipBuilt)(inner) = (b.kind[] = _subquery_projection_kind(b.rhs, inner))
 
+# #1885 — the queryset under `NOT IN`, with its NULLs left out (NULL takes no part in a membership test). One NULL among
+# the values made `x NOT IN (…)` false for every row: `"grid__@nin" => M.Result.objects.values("position")` returned no
+# row, where 1639 rows have a grid no position equals. Returns the queryset to build and, when its NULLs are dropped
+# outside it, the label they are dropped by (`nothing` otherwise):
+#   - a COUNT never returns NULL, so it is built as it is;
+#   - a column (`values("position")`, `values("driverid__number")`, or an alias of one, `values("p" => "position")`)
+#     gets `<path>__@isnull => false` in the queryset's own WHERE, keyed on its PATH, never its alias (an alias of a field
+#     path cannot be filtered by its name, #1004, and one named as a field is ambiguous, #703). On a copy
+#     (`_terminal_copy`: the caller's handler is never written), beside the queryset's own filters. Unless it is sliced:
+#     a slice picks its rows before any filter could;
+#   - anything else is built as it is and filtered outside, by the label every projection renders under (`AS "<label>"`):
+#     a slice keeps the rows it picked, `ISNULL` takes no expression in WHERE (#197), a window cannot be filtered in the
+#     query that computes it (#685), and an aggregate's HAVING with no GROUP BY is refused by SQLite before 3.39;
+#   - a projection with no label PormG can name (`"<expression>"`) is built as it is.
+# The outside filter is applied by the caller (`_render_filter_oper`), which knows whether the queryset read the outer
+# row. `IS NOT NULL` binds nothing, so the parameters keep their order. An `@in` queryset needs nothing: a NULL there
+# never matches.
+function _nin_members(rhs::SQLObjectHandler)::Tuple{SQLObjectHandler,Union{Nothing,String}}
+  label = Base.first(_subquery_projection_labels(rhs))
+  values = rhs.object.values
+  node = isempty(values) ? nothing : Base.first(values)
+  part = node isa SQLField ? node.field : nothing
+  part isa SQLTypeFunction && part.function_name == "COUNT" && return (rhs, nothing)
+  label == "<expression>" && return (rhs, nothing)
+  path = isempty(values) ? label : part isa String ? part : nothing
+  (path === nothing || _is_sliced(rhs.object)) && return (rhs, label)
+  members = _terminal_copy(rhs)
+  _filter!(members.object, (Pair{String,Bool}(string(path, "__@isnull"), false),))
+  return (members, nothing)
+end
+
 function _resolve_outer_ref_field_name(ref::OuterRefObject, outer::SQLInstruction)::String
   if ref.field_name == "pk"
     pk_field = Models.get_model_pk_field(outer.object.model)
@@ -1777,6 +1808,9 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
       throw(FilterError("Invalid subquery filter on \"$(part_text)\": a queryset value requires a membership operator — use \"$(part_text)__@in\" => subquery or __@nin."))
     end
     _validate_membership_subquery(v)
+    # #1885: under `NOT IN`, the queryset's NULLs are left out (`_nin_members`): one NULL among them made
+    # `x NOT IN (…)` false for every row.
+    members, nin_wrap = v.operator == "NOT IN" ? _nin_members(rhs_qs) : (rhs_qs, nothing)
     # #432: same nested-run reordering — the subquery renders inside this predicate's clause.
     nested_mark = nested_parameter_mark(instruc)
     # #1002: `IN (…)` is a set test, so a repeated row is invisible — unless a slice picks rows by count.
@@ -1786,10 +1820,20 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
     # #1599 layer 7: the nested build is a run-time call (rooted, `_trim_render_roots(P)`), and with no `show_query` it
     # returns its SQL; asserted, the text built around it below is static (MySQL's derived table had no code in a
     # trimmed image, the cascade's child scoped by its parent).
-    placeholders = query(rhs_qs, table_alias=instruc.table_alias, connection=instruc.connection, parameters=instruc.parameters, outer=instruc,
-                         semi_join = !_is_sliced(getfield(rhs_qs, :object)),
-                         built = _MembershipBuilt(rhs_qs, inner_kind))::String
+    placeholders = query(members, table_alias=instruc.table_alias, connection=instruc.connection, parameters=instruc.parameters, outer=instruc,
+                         semi_join = !_is_sliced(getfield(members, :object)),
+                         built = _MembershipBuilt(members, inner_kind))::String
     reattach_parameters!(instruc, detach_nested_run!(instruc, nested_mark))
+    # #1885: what `_nin_members` could not filter in its body (a slice, an expression, an alias, an aggregate) has its
+    # NULLs dropped from what it returns, outside it, by its column's label (every projection renders `AS "<label>"`).
+    # A correlated queryset then reads the outer row from inside a derived table, which an engine must allow
+    # (`_derived_table_reads_outer_row`); where it is not known to, the queryset is left as it was.
+    if nin_wrap !== nothing && (_lazy_length(instruc.outer_refs) == correlated_before ||
+                                _derived_table_reads_outer_row(instruc.connection))
+      label = quote_identifier(nin_wrap, instruc.connection)
+      placeholders = string("SELECT ", label, " FROM (", placeholders, ") AS ",
+                            quote_identifier("__pormg_nin_members", instruc.connection), " WHERE ", label, " IS NOT NULL")
+    end
     # Where an interval is its integer (MySQL), membership of an interval column in a queryset of
     # numbers, or of a number in a queryset of intervals, compares a count with microseconds. A column
     # the queryset's build cannot type (a NULL literal) is left to the server, as on PostgreSQL.

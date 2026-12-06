@@ -303,18 +303,21 @@ struct Fnv1878Struct; secret::String; end
     @test D.objects.get_or_create("number" => 44; defaults = ["surname" => "Senna"], show_query = :dict) isa AbstractDict
   end
 
-  # What: a NULL element in an `@in` list, which #1878 leaves as it was.
-  # Expected: a `nothing` element is refused ("write a NULL element as `missing`"); a `missing` element binds as a
-  #   NULL in the list (`= ANY($1)` with `[1, missing]` on PostgreSQL).
-  # Why: pins that the scalar NULL rule did not reach the list shape, whose meaning is a separate question.
-  @testset "a NULL element in an @in list keeps its behavior" begin
+  # What: a NULL element in an `@in` list. #1878 left it as it was (a `nothing` element refused, a `missing` one bound
+  #   as a NULL in the list); #1885 decided it: NULL takes no part in `@in`/`@nin`, and the element is dropped.
+  # Expected: `[1, nothing]` and `[1, missing]` build what `[1]` builds (`= ANY($1)` with `[1]` on PostgreSQL). The
+  #   full #1885 contract (`@nin`, every path, the all-NULL list, a subquery) is test_null_in_membership_1885.jl's.
+  # Why: the scalar NULL rule's neighbour; this pin used to hold the list's old behavior, which #1885 replaced.
+  @testset "a NULL element in an @in list is dropped (#1885)" begin
     R = _FNV_R
     for conn in _FNV_ENGINES
-      e = _fnv_error(() -> R.objects.filter("grid__@in" => [1, nothing]), conn)
-      @test e[1] === FilterError && occursin("a filter value cannot hold `nothing`; write a NULL element as `missing`", e[2])
-      @test _fnv_build(() -> R.objects.filter("grid__@in" => [1, missing]), conn).error === nothing
+      plain = _fnv_build(() -> R.objects.filter("grid__@in" => [1]), conn)
+      for v in (nothing, missing)
+        r = _fnv_build(() -> R.objects.filter("grid__@in" => [1, v]), conn)
+        @test (r.sql, r.params) == (plain.sql, plain.params)
+      end
     end
     pg = _fnv_build(() -> R.objects.filter("grid__@in" => [1, missing]), Fnv1878MockPg())
-    @test occursin("= ANY(\$1)", pg.sql) && isequal(pg.params, Any[[1, missing]])
+    @test occursin("= ANY(\$1)", pg.sql) && isequal(pg.params, Any[[1]])
   end
 end

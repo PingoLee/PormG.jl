@@ -35,7 +35,8 @@ row, created = M.Status.objects.update_or_create("statusid" => 900;
 ```
 
 The lookup pairs become the `ON CONFLICT` target (PostgreSQL; SQLite 3.24 or later), so a real
-`UNIQUE`/primary-key constraint must back them.
+`UNIQUE`/primary-key constraint must back them. A lookup value cannot be `nothing`/`missing`: NULL never equals NULL, so
+both refuse it with `QueryBuildError` before any SQL; look the row up with `filter("<col>__@isnull" => true).first()`.
 
 ## Update and delete querysets
 

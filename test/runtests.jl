@@ -300,6 +300,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "A Filter on a Projection Alias Renders and Binds as Recorded (#1846)" include("unit/test_having_alias_matrix_1846.jl")
     @testset "A Filter Value No Number Formatter Takes Is Refused as a Type Mismatch (#1851)" include("unit/test_filter_unformattable_number_1851.jl")
     @testset "A nothing/missing Filter Value Is the NULL Test, an Unsupported Value Is Refused, a Range Tuple Promotes (#1878)" include("unit/test_filter_null_values_1878.jl")
+    @testset "NULL Takes No Part in @in/@nin; update_or_create Refuses a NULL Lookup (#1885)" include("unit/test_null_in_membership_1885.jl")
     @testset "A Quarter Binds as Three Months and a Nanosecond as Microseconds on PostgreSQL, One Table Decides (#1877)" include("unit/test_quarter_interval_1877.jl")
     @testset "The Write Residue Writes as Before (#1599, #1694)" include("unit/test_write_residue_trim_1694.jl")
     @testset "The Bulk Upsert Paths and the Render's Build Call Answer as Before (#1599, #1694)" include("unit/test_bulk_upsert_trim_1694.jl")

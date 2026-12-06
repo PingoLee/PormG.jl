@@ -66,6 +66,41 @@ end
     residual.exists() && residual.delete()
 end
 
+# What: `update_or_create` with a `nothing`/`missing` lookup value, then its non-NULL control on `M.Status` (pk
+#   `statusid`, a high id no seeded row has).
+# Expected: the NULL lookup raises `QueryBuildError` ("Error in update_or_create, lookup field status is nothing (SQL
+#   NULL). …") and inserts no row; the control inserts once (`created` true), then updates that one row (`created`
+#   false, `status` the new value), leaving one row.
+# Why (#1885): the lookup is the ON CONFLICT target and NULL never equals NULL, so every NULL call inserted another row
+#   and reported `created = true` (3 rows after 3 calls, measured on SQLite and on both PostgreSQL drivers).
+@testset "update_or_create refuses a NULL lookup value; the non-NULL control updates its row (#1885)" begin
+    sid = 360185
+    cleanup() = (q = M.Status.objects.filter("statusid" => sid); q.exists() && q.delete())
+    cleanup()
+    try
+        before = M.Status.objects.count()
+        for v in (nothing, missing)
+            err = try
+                M.Status.objects.update_or_create("status" => v; defaults = ["statusid" => sid]); nothing
+            catch e
+                e
+            end
+            @test err isa QueryBuildError
+            @test occursin("Error in update_or_create, lookup field status is $(v === nothing ? "nothing" : "missing") (SQL NULL).",
+                           PormG._emsg(sprint(showerror, err); color = false))
+        end
+        @test M.Status.objects.count() == before
+        row, created = M.Status.objects.update_or_create("statusid" => sid; defaults = ["status" => "First"])
+        @test created === true && row.status == "First"
+        row, created = M.Status.objects.update_or_create("statusid" => sid; defaults = ["status" => "Second"])
+        @test created === false && row.status == "Second"
+        @test M.Status.objects.filter("statusid" => sid).count() == 1
+        @test M.Status.objects.filter("statusid" => sid).values("status").list(:dict)[1][:status] == "Second"
+    finally
+        cleanup()
+    end
+end
+
 @testset "last / earliest / latest (#208)" begin
     # A populated, bounded subset: one race's results, ordered by the numeric `points` column.
     raceid = (M.Result.objects.values("raceid").list() |> first)[:raceid]

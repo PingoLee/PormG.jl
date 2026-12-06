@@ -703,6 +703,25 @@ _normalize_filter_pair(values::Tuple) = map(v -> v isa AbstractString ? String(v
 _interval_period(@nospecialize(v)) = v isa Interval ? v.period : v
 _normalize_filter_pair(value) = value
 
+# #1885 — NULL takes no part in a membership list (Django's rule: its `In` lookup drops `None`). A NULL is never
+# equal to anything, so in `@in` it matched no row, and in `@nin` it made `x NOT IN (…, NULL)` false for every row:
+# `"position__@nin" => [1, missing]` returned no row at all. A `missing` or `nothing` element is dropped from an
+# `@in`/`@nin` list, so `[1, missing]` filters as `[1]` does, and a list that holds only NULLs filters as `[]` does
+# (`String[]`, the `Vector{Any}` arm's empty list). The one point every pair spelling passes through (`filter`, `Q`/
+# `Qor`, `When`, a join condition, an alias), before the `_get_pair_to_oper` ladder, so `nothing` never reaches the
+# list refusal there. Decided by the element type first: a list that cannot hold NULL is passed on as it is. Only
+# `@in`/`@nin`: an array lookup keeps #28's refusal of a NULL element, and `@range` its refusal of a NULL bound.
+_membership_without_null(check::Vector{String}, value) = value
+function _membership_without_null(check::Vector{String}, value::AbstractVector{T}) where {T}
+  (Missing <: T || Nothing <: T) || return value
+  _lookup_segment(check) in ("in", "nin") || return value
+  kept = Base.nonnothingtype(Base.nonmissingtype(T))[]
+  for v in value
+    (v === nothing || v === missing) || push!(kept, v)
+  end
+  return isempty(kept) ? String[] : kept
+end
+
 function _is_wildcard_projection(value)
   return false
 end
@@ -897,7 +916,7 @@ function _check_filter(x::Pair)
   if isa(x.first, AbstractString)
     key = String(x.first)
     check = String.(split(key, "__@"))
-    normalized_value = _normalize_filter_pair(x.second)
+    normalized_value = _membership_without_null(check, _normalize_filter_pair(x.second))   # #1885
     located = try
       # @pormg_debug
       return _get_pair_to_oper(check => normalized_value)

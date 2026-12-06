@@ -429,6 +429,22 @@ function _normalize_uoc_pairs(x, what::AbstractString; op::AbstractString = "upd
   end
   return out
 end
+# A NULL lookup value in `get_or_create` (#1878) and `update_or_create` (#1885), refused before any SQL. The lookup
+# fields are the ON CONFLICT target, and NULL never equals NULL, so no unique constraint finds the row: every call
+# inserted another row and reported `created = true` (measured for `update_or_create` on SQLite and on both PostgreSQL
+# drivers), and SQLite's read-back (`col = NULL`) found nothing, so the row returned had no primary key. The text names
+# the field and whether it was `nothing` or `missing`, never another value (#971).
+function _refuse_null_lookup(op::String, lookup_pairs::Vector{Pair{String,Any}})
+  for (k, v) in lookup_pairs
+    (v === nothing || v === missing) && throw(QueryBuildError(
+      "Error in $op, lookup field \e[4m\e[31m$(k)\e[0m is $(v === nothing ? "nothing" : "missing") (SQL NULL). " *
+      "The lookup is the ON CONFLICT target and NULL never equals NULL, so no unique constraint can find the row. " *
+      "Look it up with filter(\"$(k)__@isnull\" => true).first(), then " *
+      "$(op == "update_or_create" ? "update(...) it on a hit or " : "")create(...) on a miss."))
+  end
+  return nothing
+end
+
 _uoc_key(@nospecialize(k))::String = k isa String ? k : _uoc_key_other(k)
 @noinline _uoc_key_other(@nospecialize(k))::String = string(k)
 
@@ -477,6 +493,7 @@ function _update_or_create!(q::SQLObject, lookup; defaults = Pair[], show_query:
   end
   length(unique(lookup_keys)) == length(lookup_keys) ||
     throw(QueryBuildError("Error in update_or_create, duplicate lookup field(s)"))
+  _refuse_null_lookup("update_or_create", lookup_pairs)   # #1885
   length(unique(default_keys)) == length(default_keys) ||
     throw(QueryBuildError("Error in update_or_create, duplicate defaults field(s)"))
   overlap = intersect(Set(lookup_keys), Set(default_keys))
@@ -529,15 +546,7 @@ function _get_or_create!(q::SQLObject, lookup; defaults = Pair[], show_query::Sy
   end
   length(unique(lookup_keys)) == length(lookup_keys) ||
     throw(QueryBuildError("Error in get_or_create, duplicate lookup field(s)"))
-  # #1878: a NULL lookup value. The lookup fields are the ON CONFLICT target, and NULL never equals NULL, so no unique
-  # constraint finds the row: a miss would insert a duplicate on every call, and the read-back (`col = NULL`) finds
-  # nothing. Its hit used to raise Base's `MethodError` in `filter`; a `nothing` filter value is the NULL test now.
-  for (k, v) in lookup_pairs
-    (v === nothing || v === missing) && throw(QueryBuildError(
-      "Error in get_or_create, lookup field \e[4m\e[31m$(k)\e[0m is $(v === nothing ? "nothing" : "missing") (SQL NULL). " *
-      "The lookup is the ON CONFLICT target and NULL never equals NULL, so no unique constraint can find the row. " *
-      "Look it up with filter(\"$(k)__@isnull\" => true).first(), then create(...) on a miss."))
-  end
+  _refuse_null_lookup("get_or_create", lookup_pairs)   # #1878
   length(unique(default_keys)) == length(default_keys) ||
     throw(QueryBuildError("Error in get_or_create, duplicate defaults field(s)"))
   overlap = intersect(Set(lookup_keys), Set(default_keys))

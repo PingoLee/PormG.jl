@@ -1,11 +1,13 @@
-## A `nothing`/`missing` filter value is the NULL test; an unsupported value type raises `FilterError`; a range tuple of two numbers promotes (#1878)
+## A `nothing`/`missing` filter value is the NULL test; an unsupported value type raises `FilterError`; a range tuple of two numbers promotes; NULL takes no part in `@in`/`@nin` (#1878, #1885)
 
 - **Version**: Unreleased
-- **PormG ref**: #1878 ; `src/querybuilder/filter_pairs.jl` (`_get_pair_to_oper`, `_range_pair_of_two_types`)
+- **PormG ref**: #1878, #1885 ; `src/querybuilder/filter_pairs.jl` (`_get_pair_to_oper`, `_range_pair_of_two_types`, `_membership_without_null`), `src/querybuilder/filter_nodes.jl` (`_nin_members`), `src/querybuilder/object_manager.jl` (`_refuse_null_lookup`)
 - **Recorded**: 2026-12-05
 - **Severity**: behavior change. A filter that raised Base's `MethodError` now returns rows (an exact match with
   `nothing`/`missing`) or raises `FilterError` (any other lookup with them, or a value of an unsupported type); a range
-  Tuple of two number types that was refused now filters.
+  Tuple of two number types that was refused now filters. `@nin` over a list with a NULL element, or over a subquery
+  that returns a NULL, now returns rows where it returned none; `update_or_create` with a NULL lookup value raises
+  `QueryBuildError` where it inserted a row on every call (#1885).
 
 ### What changed
 
@@ -25,10 +27,28 @@ condition. A `catch e; e isa PormGError` did not catch it. Now:
 | a range Tuple of two column expressions, `filter("points__@range" => (F("grid"), F("position")))` | `InvalidValueError` ("The value has type FExpression, which a number filter cannot bind") | the `FilterError` the Vector `[F("grid"), F("position")]` raises: "a list of column expressions … is not a filter value. A list right-hand side holds literal values." |
 | a range Tuple of two `SubString`s (pieces of `split`), or of an IP address pair | `MethodError` (`convert`) | the range the Vector of the same bounds builds |
 | `M.Driver.objects.get_or_create("number" => nothing, …)` | `MethodError` (its lookup `filter`) | `QueryBuildError`: "Error in get_or_create, lookup field number is nothing (SQL NULL). The lookup is the ON CONFLICT target and NULL never equals NULL, …" |
+| `M.Driver.objects.update_or_create("number" => nothing; defaults = …)` (or `missing`) (#1885) | inserted a new row on every call and reported `created = true` (three calls, three rows, on SQLite and PostgreSQL); on SQLite the row returned had no primary key | `QueryBuildError` before any SQL: "Error in update_or_create, lookup field number is nothing (SQL NULL). The lookup is the ON CONFLICT target and NULL never equals NULL, so no unique constraint can find the row. Look it up with filter("number__@isnull" => true).first(), then update(...) it on a hit or create(...) on a miss." |
 | a many-to-many accessor called on an owner whose primary key is `nothing`/`missing` (an unsaved row) | `MethodError` when its query ran | `QueryBuildError`: "Many-to-many accessor …: the owner's primary key … is nothing, so it is not a saved row and has no links. Save it first." |
 
-A `NULL` element inside an `@in` list is unchanged: `nothing` there is refused ("write a NULL element as `missing`"), and
-`missing` is bound as a NULL element.
+### NULL takes no part in `@in`/`@nin` (#1885)
+
+A `NULL` is never equal to anything, so it is not a member of any list (Django's rule: its `In` lookup drops `None`).
+Bound into the list, it matched no row under `@in`, and under `@nin` it made `x NOT IN (…, NULL)` false for every row.
+Measured on the F1 data (`result.position` has 10953 NULL rows), identical on SQLite and on PostgreSQL with LibPQ and
+Postgres.jl (MySQL renders the same `IN`/`NOT IN` SQL as SQLite):
+
+| filter | before | now |
+|---|---|---|
+| `M.Result.objects.filter("position__@in" => [1, missing])` | 1128 rows (`missing` bound as a NULL element: `= ANY($1)` with `{1,NULL}` on PostgreSQL, `IN (?, ?)` elsewhere) | 1128 rows: the element is dropped, the query is the one `[1]` builds |
+| `filter("position__@in" => [1, nothing])`, `Any[1, nothing]` | `FilterError`: "a filter value cannot hold \`nothing\`; write a NULL element as \`missing\`" | 1128 rows, as above |
+| `filter("position__@nin" => [1, missing])` (or `nothing`) | **0 rows** (or the `FilterError` above) | 14678 rows: what `@nin [1]` returns |
+| `filter("position__@in" => [missing])`, `[nothing]`, any list of NULLs only | `@in`: no row; `@nin`: no row (or the `FilterError`) | the empty list's answer: `@in` no row, `@nin` every row (`(1 = 0)` / `(1 = 1)` on SQLite and MySQL; `= ANY($1)` / `<> ALL($1)` with an empty array on PostgreSQL) |
+| `filter("grid__@nin" => M.Result.objects.values("position"))` | **0 rows**: one NULL the subquery returns makes `NOT IN` false | 1639 rows: the subquery gets `WHERE "R1"."position" IS NOT NULL` (on the column's path for an alias of it too). Any other projection (an aggregate, an expression, a literal) and a sliced subquery are wrapped, `SELECT "<label>" FROM (…) AS "__pormg_nin_members" WHERE "<label>" IS NOT NULL`, so a slice keeps the rows it picked. On MySQL a correlated subquery that needs the wrap is left as written |
+| `filter("grid__@in" => M.Result.objects.values("position"))` | unchanged | unchanged |
+
+Every path that builds a membership test drops the element: a column, a relation path, a projection alias (`HAVING`),
+`Q`/`Qor`, a `When` condition. An array lookup keeps its refusal of a NULL element (#28), and a `@range` bound its refusal
+of a NULL (above).
 
 ### How to find the calls to migrate
 
@@ -37,7 +57,11 @@ Code that relied on the old errors, or that built the NULL test some other way:
 ```
 grep -rn "MethodError\|requires exactly 2 values" --include=*.jl .
 grep -rn "=> nothing\|=> missing" --include=*.jl .
+grep -rn "__@nin\|update_or_create" --include=*.jl .
 ```
+
+For `@nin`, look for a list that can hold `missing`/`nothing` or a subquery over a nullable column, whose result was
+empty and may have been worked around. For `update_or_create`, look for a lookup value that can be `nothing`/`missing`.
 
 ### Migrate your app
 
@@ -59,4 +83,17 @@ end
 catch e
   e isa PormG.FilterError || rethrow()
 end
+
+# ✗ before: a NULL in the list emptied @nin, so it was filtered out by hand
+ids = filter(!ismissing, wanted_positions)
+rows = M.Result.objects.filter("position__@nin" => ids).list()
+
+# ✓ after: NULL takes no part in @nin; the list can be passed as it is
+rows = M.Result.objects.filter("position__@nin" => wanted_positions).list()
+
+# ✗ before: update_or_create with a NULL lookup inserted a row on every call
+row, created = M.Driver.objects.update_or_create("number" => maybe_number; defaults = ["surname" => "Senna"])
+
+# ✓ after: it raises QueryBuildError; decide what a NULL key means
+row = M.Driver.objects.filter("number__@isnull" => true, "surname" => "Senna").first()
 ```

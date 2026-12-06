@@ -98,18 +98,89 @@ function _dynamic_calls_kw(f, argtypes::Tuple)::Vector{String}
     end
   end
   walk(Base.signature_type(f, argtypes), 1)
-  return found
+  # #1880: the walk above follows the keyword body only where the positional method `:invoke`s it. Where the compiler
+  # INLINES the body (an `@inline`, `@constprop :aggressive`, a body under the inliner's cost threshold), there is no
+  # `:invoke`, and the code read is the body constant-folded at the DEFAULT keyword values, so a branch only a
+  # non-default keyword reaches is never read. The inliner's cost model kept that sound by accident (a dynamic call
+  # costs `inline_nonleaf_penalty`, so a body that gains one is not inlined). So the keyword body of every method the
+  # call can select is also read directly, at its declared keyword types, which no inlining decision changes.
+  for m in methods(f, argtypes)
+    isempty(Base.kwarg_decl(m)) && continue
+    append!(found, _tsp_kwbody_calls(f, m, argtypes))
+  end
+  return unique!(found)
 end
+
+# The dynamic calls in method `m`'s keyword body (`Base.bodyfunction(m)`, `#f#N`), read at `m`'s keyword types (#1880),
+# then `f` itself, then the positional types `argtypes` narrowed to `m`'s signature. The body is read as its own function,
+# at TYPES, so no branch is folded away whatever the inliner does with the positional method. A keyword's type is what
+# the compiler compiles the body at:
+#   - a keyword declared at a concrete type (`renew::Bool`): that type, which every value passed has;
+#   - a `@nospecialize` keyword: its declared type (`Any` when untyped), the one body the compiler compiles;
+#   - any other keyword (untyped, or declared abstract: `op::AbstractString`, `server_version::Union{Integer,Nothing}`):
+#     the type of its DEFAULT, the specialization a call that does not pass it compiles (read from the positional
+#     method's call into the body). At the declared abstract type every call on the keyword's value reads as dynamic
+#     (`_2 == "field"`, `Float64(_3)`), which no compiled body holds; a caller passing another type compiles another
+#     specialization, which no pin reads, as before (#1880's `_update_or_create!` question). A required keyword of this
+#     kind has no default and is read at its declared type;
+#   - a `kw...` splat: the empty `Pairs`, the call with no extra keywords.
+function _tsp_kwbody_calls(f, m::Method, argtypes::Tuple)::Vector{String}
+  body = Base.bodyfunction(m)
+  body === nothing && error("_dynamic_calls_kw($(nameof(f)), $(argtypes)): method $(m) declares keywords but has no keyword body.")
+  bm = only(methods(body))
+  bsig = Base.unwrap_unionall(bm.sig)::DataType
+  narrowed = Base.unwrap_unionall(typeintersect(Base.signature_type(f, argtypes), m.sig))
+  narrowed isa DataType || error("_dynamic_calls_kw($(nameof(f)), $(argtypes)): cannot narrow the positional types to $(m).")
+  postypes = map(T -> T isa TypeVar ? T.ub : T, Tuple(narrowed.parameters[2:end]))
+  defaults = _tsp_kw_default_types(f, body, postypes)
+  kwtypes = map(enumerate(Base.kwarg_decl(m))) do (i, name)
+    endswith(string(name), "...") && return typeof(pairs(NamedTuple()))
+    T = bsig.parameters[1 + i]
+    T isa TypeVar && (T = T.ub)
+    nospecialized = (bm.nospecialize >> (i - 1)) & 1 == 1
+    (nospecialized || isconcretetype(T) || defaults === nothing) ? T : defaults[i]
+  end
+  return ["#$(nameof(f))# body: " * c for c in _dynamic_calls(body, (kwtypes..., typeof(f), postypes...))]
+end
+
+# The types of the keyword values the positional method of `f(postypes...)` passes to its keyword body `body` (the
+# defaults), from its unoptimized typed code; `nothing` when it does not call the body (a required keyword throws).
+function _tsp_kw_default_types(f, body, postypes::Tuple)::Union{Nothing,Vector{Any}}
+  for (ci, _) in Base.code_typed_by_type(Tuple{typeof(f), postypes...}; optimize = false), stmt in ci.code
+    (stmt isa Expr && stmt.head === :call) || continue
+    callee = stmt.args[1]
+    callee isa Core.SSAValue && (callee = ci.code[callee.id])
+    callee isa GlobalRef && isdefined(callee.mod, callee.name) && getglobal(callee.mod, callee.name) === body || continue
+    nkw = length(stmt.args) - 2 - length(postypes)
+    return Any[_tsp_arg_type(ci, a) for a in stmt.args[2:1+nkw]]
+  end
+  return nothing
+end
+_tsp_arg_type(ci::Core.CodeInfo, a) =
+  a isa Core.SSAValue ? Core.Compiler.widenconst(ci.ssavaluetypes[a.id]) :
+  a isa Core.Argument ? Core.Compiler.widenconst(ci.slottypes[a.n]) :
+  a isa Core.SlotNumber ? Core.Compiler.widenconst(ci.slottypes[a.id]) :
+  a isa GlobalRef ? (isdefined(a.mod, a.name) ? Core.Typeof(getglobal(a.mod, a.name)) : Any) :
+  a isa QuoteNode ? Core.Typeof(a.value) : Core.Typeof(a)
 
 # Whether optimized code `ci` throws an `UndefKeywordError`: the whole positional method of a function whose keyword
 # has no default (#1763).
 _tsp_throws_undef_keyword(ci::Core.CodeInfo)::Bool =
   any(stmt -> stmt isa Expr && occursin("UndefKeywordError", string(stmt)), ci.code)
 
-# The dynamic calls in `f`'s keyword body, read directly (#1763): `Base.bodyfunction` of its one method, called with
-# the keyword values (`kwtypes`, in declaration order), then `f` itself, then the positional arguments.
-_dynamic_calls_kwbody(f, kwtypes::Tuple, argtypes::Tuple)::Vector{String} =
-  _dynamic_calls(Base.bodyfunction(only(methods(f))), (kwtypes..., typeof(f), argtypes...))
+# The dynamic calls in `f`'s keyword body, read directly (#1763): `Base.bodyfunction` of the method `argtypes` selects,
+# called with the keyword values (`kwtypes`, in declaration order), then `f` itself, then the positional arguments.
+# #1880: the method is chosen by `argtypes`, not `only(methods(f))`, which raised `ArgumentError` for a function with
+# more than one method (`finalize_transaction_connection!` has a pool method and a settings method); no method, or
+# more than one, is an error rather than a guess.
+function _dynamic_calls_kwbody(f, kwtypes::Tuple, argtypes::Tuple)::Vector{String}
+  ms = collect(methods(f, argtypes))
+  length(ms) == 1 || error("_dynamic_calls_kwbody($(nameof(f)), $(kwtypes), $(argtypes)): the positional types select " *
+                           "$(length(ms)) methods, not one: $(ms). Narrow them to the method to pin.")
+  body = Base.bodyfunction(only(ms))
+  body === nothing && error("_dynamic_calls_kwbody($(nameof(f)), $(kwtypes), $(argtypes)): $(only(ms)) has no keyword body.")
+  return _dynamic_calls(body, (kwtypes..., typeof(f), argtypes...))
+end
 
 # The same, following every `:invoke` `depth` levels down (#1706): a dynamic call inside a callee —
 # `WeakKeyDict`'s `isequal(pool, ::WeakRef)` under a registry lookup — is invisible to the one-level
@@ -469,6 +540,16 @@ end
 # A required keyword over a dynamic call, and its twin with a default, for the #1763 helper testset.
 _tsp_req_kw(x; k::String) = Base.inferencebarrier(x)::Any + length(k)
 _tsp_opt_kw(x; k::String = "a") = Base.inferencebarrier(x)::Any + length(k)
+# #1880: an `@inline` keyword function whose non-default branch makes a dynamic call, its twin with no dynamic call, and a
+# two-method function (one dynamic call, in the `String` method's body), for the keyword-body helper testsets.
+@inline _tsp_inline_kw(x::Int; flag::Bool = false) = flag ? Base.inferencebarrier(x)::Any + 1 : x + 1
+@inline _tsp_inline_kw_clean(x::Int; flag::Bool = false) = flag ? x + 2 : x + 1
+_tsp_two(x::Int; k::Int = 1) = x + k
+_tsp_two(x::String; k::Int = 1) = Base.inferencebarrier(x)::Any * "a"
+# Whether the positional method of `f(argtypes...)` calls its keyword body (an `:invoke` of `#f#N`), or the body was inlined.
+_tsp_invokes_kwbody(f, argtypes::Tuple)::Bool = any(
+  s -> s isa Expr && s.head === :invoke && occursin("#$(nameof(f))#", string(s.args[1])),
+  first(only(Base.code_typed_by_type(Base.signature_type(f, argtypes); optimize = true))).code)
 
 # #1729: with inlining off the pins read code the inlining pass never shaped (see the header), so they are skipped.
 if _TSP_INLINING_OFF
@@ -493,6 +574,32 @@ else
     @test_throws "no method matches" _dynamic_calls_kw(_tsp_opt_kw, (Int, Int))   # no method: loud, not String[]
     @test any(c -> occursin("+", c), _dynamic_calls_kwbody(_tsp_req_kw, (String,), (Int,)))
     @test any(c -> occursin("+", c), _dynamic_calls_kw(_tsp_opt_kw, (Int,)))
+  end
+
+  # What: `_dynamic_calls_kw` over an `@inline` keyword function whose `flag = true` branch adds an untyped value
+  #   (`_tsp_inline_kw`), and over its twin whose branches are both static (`_tsp_inline_kw_clean`).
+  # Expected: the positional method does not `:invoke` the body (it is inlined, folded at `flag = false`); the helper
+  #   still reports the `+` on the untyped value, read from the keyword body at `flag::Bool`; the twin reads `String[]`.
+  # Why: the helper followed the body only through an `:invoke`, so an inlined body was read at its default keywords and
+  #   a dynamic call on a non-default path was missed; only the inliner's cost model kept that from happening (#1880).
+  @testset "a keyword pin reads an inlined body at its declared keyword types (#1880)" begin
+    @test !_tsp_invokes_kwbody(_tsp_inline_kw, (Int,))
+    @test any(c -> occursin("+", c), _dynamic_calls_kw(_tsp_inline_kw, (Int,)))
+    @test !_tsp_invokes_kwbody(_tsp_inline_kw_clean, (Int,))
+    @test isempty(_dynamic_calls_kw(_tsp_inline_kw_clean, (Int,)))
+  end
+
+  # What: `_dynamic_calls_kwbody` on `_tsp_two`, a function with two keyword methods, at `Int`, at `String`, at
+  #   `Float64` (no method) and at `Any` (both).
+  # Expected: at `String` it reports the `*` on the untyped value, at `Int` it reads `String[]`, and the other two raise
+  #   an error naming how many methods the positional types select ("select 0 methods", "select 2 methods").
+  # Why: it took `only(methods(f))`, an `ArgumentError` for any function with more than one method, among them
+  #   `finalize_transaction_connection!`, the function #1880's mutant is about.
+  @testset "_dynamic_calls_kwbody reads the method its positional types select (#1880)" begin
+    @test any(c -> occursin("*", c), _dynamic_calls_kwbody(_tsp_two, (Int,), (String,)))
+    @test isempty(_dynamic_calls_kwbody(_tsp_two, (Int,), (Int,)))
+    @test_throws "select 0 methods" _dynamic_calls_kwbody(_tsp_two, (Int,), (Float64,))
+    @test_throws "select 2 methods" _dynamic_calls_kwbody(_tsp_two, (Int,), (Any,))
   end
 
   # What: `_is_interactive()`, the bootstrap's one input on whether the process is a REPL, read by

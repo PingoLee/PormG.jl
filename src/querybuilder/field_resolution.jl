@@ -333,8 +333,7 @@ _solve_field(field::String, _module::Module, model_name::PormGModel, instruct::S
 # only tests it with `isa`. Specialized on it, the call had no compiled target in a trimmed image.
 function _infer_parameter_sql_type(@nospecialize(value), instruc::SQLInstruction; fallback::Union{Nothing,String}=nothing)
   _casts_bind_parameters(instruc.connection) || return nothing
-  # #1867: an `Interval` binds the period it wraps (`_add_parameter_on`), so it is typed as that period, with the
-  # same #1316 rules: `Interval(Month(1))` is `interval`, `Interval(Quarter(1))` untyped, as a bare `Quarter(1)` is.
+  # #1867: an `Interval` binds the period it wraps (`_add_parameter_on`), so it is typed as that period.
   value isa Interval && (value = value.period)
   # #1175: a zoned literal reaches a declared type (a `Case` `output_field`) through its instant.
   # Cast straight to `date`, PostgreSQL would read the offset text's wall-clock date instead.
@@ -350,33 +349,15 @@ function _infer_parameter_sql_type(@nospecialize(value), instruc::SQLInstruction
   # of the offset written, and a projected `Value(zdt)` read back as text. `timestamptz` is the instant.
   value isa TimeZones.ZonedDateTime && return "timestamptz"
   # #1316: untyped, two durations compared as text — `Value(Hour(100))`'s alias filtered
-  # `@gt Hour(99)` kept no row, and a `Case` over duration literals projected its text.
-  value isa Union{Dates.Period,Dates.CompoundPeriod} && _interval_input(value) && return "interval"
+  # `@gt Hour(99)` kept no row, and a `Case` over duration literals projected its text. #1877: every period is bound
+  # in a unit PostgreSQL's interval input takes (`_pg_interval_period`, applied where the collector pushes it), so
+  # every one is cast; the table refuses the ones it cannot write exactly.
+  value isa Union{Dates.Period,Dates.CompoundPeriod} && return "interval"
   value isa Sockets.IPAddr && return "inet"   # #903 — bound as its text by `add_parameter!`
   return nothing
 end
 
-# #1316 — whether a duration's text (`string`, what the driver sends) is PostgreSQL interval input.
-# Nanoseconds and quarters are not (`1500 nanoseconds`, `1 quarter`: SQLSTATE 22007, measured), so
-# such a literal binds untyped, as every duration did before, rather than failing when it runs.
-_interval_input(p::Dates.Period) = !(p isa Union{Dates.Nanosecond,Dates.Quarter})
-_interval_input(p::Dates.CompoundPeriod) = all(_interval_input, p.periods)
-
-# #1871: the refusal for a declared-`interval` `Case` default with no interval input. Named by its unit (the first such
-# part of a `CompoundPeriod`), never its text; the unit's name is read from its concrete type.
-@noinline function _refuse_uninputtable_interval_default(period::Union{Dates.Period,Dates.CompoundPeriod})
-  unit = period isa Dates.CompoundPeriod ? _first_uninputtable(period) : period
-  quarter = unit isa Dates.Quarter
-  unit_name = quarter ? "Quarter" : "Nanosecond"
-  hint = quarter ? "Write it in months (`Month(3)` is one quarter)." : "Write it in microseconds or a coarser unit."
-  throw(InvalidValueError(
-    "A Case default of $(unit_name) cannot be bound as the interval its output_field declares: PostgreSQL's " *
-    "interval input has no $(lowercase(unit_name)) unit, so the statement would fail when it runs. $(hint)", :type))
-end
-_first_uninputtable(p::Dates.CompoundPeriod)::Dates.Period = p.periods[findfirst(!_interval_input, p.periods)::Int]
-# Whether a declared bind type is an interval: `interval`, a sized `interval(3)`, `interval hour to minute`; not an array.
-_declares_interval(declared::AbstractString)::Bool =
-  (t = lowercase(declared); startswith(t, "interval") && !endswith(t, "]"))
+# #1877: the PostgreSQL period table (`_pg_interval_period`) lives in `src/value_repr.jl`, beside the interval formatter.
 
 function _deferred_kwarg_sql_type(v::SQLTypeFunction, key::String, resolved_kwargs::Dict{String,Any}, instruc::SQLInstruction)
   value = v.kwargs[key]
@@ -394,14 +375,9 @@ function _deferred_kwarg_sql_type(v::SQLTypeFunction, key::String, resolved_kwar
     declared = _cast_type_sql_at(output_field, instruc.connection, "output_field")
     # #1222: a `Case`'s literal default binds as the type of its branches, not of the cast.
     if key == "else"
-      # #1871: a duration with no interval input (`1 quarter`, `1500 nanoseconds`, #1316) cast to the declared
-      # `interval` fails when the statement runs (SQLSTATE 22007, measured on both drivers). Binding it uncast does
-      # not help: the server types the parameter from the interval branches and fails the same way. So it is
-      # refused here, naming the unit, as SQLite and MySQL refuse a calendar period at build.
-      # An `Interval(p)` literal is the period it wraps (#1867).
-      period = value isa Interval ? value.period : value
-      _declares_interval(declared) && period isa Union{Dates.Period,Dates.CompoundPeriod} && !_interval_input(period) &&
-        _refuse_uninputtable_interval_default(period)
+      # #1871 refused a quarter or nanosecond default here; #1877 binds it through the PostgreSQL table
+      # (`_pg_interval_period`) as every other period is, so a quarter is three months and an inexact nanosecond is
+      # refused where it is pushed.
       branch_type = _case_default_bind_type(v, value, instruc)
       branch_type === nothing || return branch_type
     end
@@ -430,8 +406,6 @@ end
 # the `output_field` bind made it: a `numeric` has no `-0.0`, nor an infinity before PostgreSQL 14.
 function _case_default_bind_type(v::SQLTypeFunction, value, instruc::SQLInstruction)
   (v isa FObject && v.function_name == "CASE") || return nothing
-  # A duration whose text is no interval input binds untyped (`_interval_input`), never `::interval`.
-  value isa Union{Dates.Period,Dates.CompoundPeriod} && !_interval_input(value) && return nothing
   float_declared = _sql_type_field(something(get(v.kwargs, "output_field", nothing), "")) isa Models.sFloatField
   kind = value isa Base.IEEEFloat && !float_declared ? CDecimal(nothing, nothing) : _literal_kind(value, _AllKinds())
   kind === nothing && return nothing

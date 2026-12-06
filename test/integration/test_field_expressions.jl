@@ -1385,11 +1385,11 @@ end
   # #1871 — two interval-literal edges, stated without an engine branch.
   # Case 1: a `Case` declared as an interval with a `Quarter(1)` default. On PostgreSQL it bound `$n::interval` and the
   # server refused `1 quarter` as interval input when the statement ran (SQLSTATE 22007, LibPQ and Postgres.jl); SQLite
-  # and MySQL refused the calendar period at build. Expected now: `InvalidValueError` at build on every engine, so no
-  # statement runs.
+  # and MySQL refused the calendar period at build. #1871 refused it at build everywhere; since #1877 it does exactly
+  # what `Month(3)` does: it runs on PostgreSQL, and SQLite and MySQL refuse it as they refuse a month.
   # Case 2: `@range` over two fixed durations of different types was refused ("requires exactly 2 values, got 2").
   # Expected now: the same rows as the pair in one unit, on every engine. The oracle is that converted pair's own rows.
-  @testset "a quarter default under a declared interval is refused at build; a mixed fixed-duration range filters (#1871)" begin
+  @testset "a quarter default under a declared interval does what three months do; a mixed fixed-duration range filters (#1871)" begin
     built(default) = try
       q = M.Result.objects
       q.filter("resultid" => 1)
@@ -1401,8 +1401,8 @@ end
       e isa PormG.PormGError || rethrow()
       typeof(e)
     end
-    @test built(Dates.Quarter(1)) === PormG.InvalidValueError
-    @test built(PormG.QueryBuilder.Interval(Dates.Quarter(1))) === PormG.InvalidValueError   # the wrapper is the period (#1867)
+    @test built(Dates.Quarter(1)) === built(Dates.Month(3))
+    @test built(PormG.QueryBuilder.Interval(Dates.Quarter(1))) === built(Dates.Month(3))   # the wrapper is the period (#1867)
 
     ids(lo, hi) = (q = M.Result.objects;
                    q.filter("fastestlaptime__@range" => (lo, hi), "raceid__year" => 2009);
@@ -1413,6 +1413,35 @@ end
     @test !isempty(want)
     @test ids(Dates.Minute(1), Dates.Second(120)) == want
     @test ids(Dates.Millisecond(60_000), Dates.Minute(2)) == want
+  end
+
+  # #1877 — a `Quarter` is three months. On PostgreSQL a projected `Value(Quarter(1))` bound uncast and read back as the
+  # `String` "1 quarter" (LibPQ and Postgres.jl, measured); it now binds `Month(3)` and reads back as `Value(Month(3))`
+  # does. SQLite and MySQL refuse a quarter as they refuse a month. A range pair `(Quarter(1), Month(6))` on a month
+  # alias keeps the rows of `(Month(3), Month(6))`. Stated without an engine branch: the oracle is the months' own
+  # outcome on the same rows, the read's Julia type and value, or the refusal's type.
+  @testset "a Quarter literal does what the months it is do (#1877)" begin
+    read1(x) = (q = M.Result.objects; q.filter("resultid" => 1); q.values("x" => Value(x)); (q |> DataFrame).x[1])
+    outcome(f) = try
+      v = f(); (:read, typeof(v), v)
+    catch e
+      e isa PormG.PormGError || rethrow()
+      (:refused, typeof(e))
+    end
+    for (q, m) in ((Dates.Quarter(1), Dates.Month(3)), (Dates.Quarter(1) + Dates.Day(2), Dates.Month(3) + Dates.Day(2)),
+                   (PormG.QueryBuilder.Interval(Dates.Quarter(2)), Dates.Month(6)))
+      a, b = outcome(() -> read1(q)), outcome(() -> read1(m))
+      @test isequal(a, b)
+      a[1] === :read && @test a[2] === Dates.CompoundPeriod   # never the String "1 quarter"
+    end
+    kept(lo, hi) = (q = M.Result.objects;
+                    q.values("resultid", "v" => Value(Dates.Month(4)));
+                    q.filter("v__@range" => (lo, hi), "resultid__@lte" => 5);
+                    size(q |> DataFrame, 1))
+    k = outcome(() -> kept(Dates.Quarter(1), Dates.Month(6)))
+    @test isequal(k, outcome(() -> kept(Dates.Month(3), Dates.Month(6))))
+    k[1] === :read && @test k[3] == 5   # four months lie between a quarter and six months, on every row
+    @test isequal(outcome(() -> kept(Dates.Quarter(2), Dates.Month(6))), outcome(() -> kept(Dates.Month(6), Dates.Month(6))))
   end
 
   # #882 — an IntegerField beside a date is a whole number of days on both engines. SQLite used to

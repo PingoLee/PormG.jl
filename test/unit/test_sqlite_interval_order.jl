@@ -1378,10 +1378,17 @@ end
   @test occursin("\$1::interval as \"v\"", insp[:sql_text])
   @test occursin("WHERE \$2::interval > \$3", insp[:sql_text])
   @test insp[:parameters] == Any[Dates.Hour(100), Dates.Hour(100), Dates.Hour(99)]
-  # A nanosecond or a quarter is no interval input text (`1500 nanoseconds`): untyped, as before.
-  for lit in (Dates.Nanosecond(1500), Dates.Quarter(1), Dates.Second(1) + Dates.Nanosecond(500))
-    @test occursin("WHERE \$2 > \$3", _io_value_alias(lit, "@gt", Dates.Hour(1); conn = _IO_PG)[:sql_text])
+  # #1877: a quarter binds as the months it is, cast like any interval (it was untyped: `1 quarter` is no interval
+  # input); a nanosecond count that is no whole number of microseconds is refused (it was untyped text the server
+  # could not read), and an exact one binds as microseconds.
+  insp = _io_value_alias(Dates.Quarter(1), "@gt", Dates.Hour(1); conn = _IO_PG)
+  @test occursin("WHERE \$2::interval > \$3", insp[:sql_text]) && insp[:parameters] == Any[Dates.Month(3), Dates.Month(3), Dates.Hour(1)]
+  for lit in (Dates.Nanosecond(1500), Dates.Second(1) + Dates.Nanosecond(500))
+    err = try _io_value_alias(lit, "@gt", Dates.Hour(1); conn = _IO_PG); nothing catch e; e end
+    @test err isa PormG.InvalidValueError && occursin("not a whole number of microseconds", sprint(showerror, err))
   end
+  insp = _io_value_alias(Dates.Nanosecond(3000), "@gt", Dates.Hour(1); conn = _IO_PG)
+  @test occursin("WHERE \$2::interval > \$3", insp[:sql_text]) && insp[:parameters][1] == Dates.Microsecond(3)
   # A month is an interval there, and builds.
   @test occursin("WHERE \$2::interval > \$3", _io_value_alias(Dates.Month(1), "@gt", Dates.Hour(1); conn = _IO_PG)[:sql_text])
   # A `Case` over duration literals was untyped text; its branches are intervals now.

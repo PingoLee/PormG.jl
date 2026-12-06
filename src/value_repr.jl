@@ -140,6 +140,92 @@ value_formatter(::CTime,     ::PormGBackend) = Models.format_text_sql
 value_formatter(::CInterval, ::PormGBackend) = Models.format_duration_sql
 # #1130: MySQL's `DurationField` is a BIGINT of microseconds, so a duration binds as that count.
 value_formatter(::CInterval, ::PormGMySQL) = Dialect._format_mysql_duration
+# #1877 — THE table from a `Dates` period to the period PostgreSQL's interval input takes for it, the one conversion
+# point for a duration a PostgreSQL statement binds or writes. The driver sends a period as its `string` (`3 months`),
+# and PostgreSQL has no quarter or nanosecond unit (`1 quarter`, `1500 nanoseconds`: SQLSTATE 22007, measured in #1316):
+#   Year, Month, Week, Day, Hour, Minute, Second, Millisecond, Microsecond → itself
+#   Quarter(n)    → Month(3n), exactly the same duration (#1316 left it uncast; #1871 refused it as a Case default)
+#   Nanosecond(n) → Microsecond(n ÷ 1000) when exact; refused otherwise: PostgreSQL keeps microseconds, and the server
+#                   would round it silently (measured: a `DurationField` write of 1500 or of 2500 nanoseconds stored 2
+#                   microseconds)
+#   any other `Period` (one a caller defines) → refused, naming its type, never sent as its `string`
+# An `isa` walk with no fallback arm: a trimmed build cannot dispatch on a period's run-time type (#1599), and no arm
+# here walks into another walk (#1843). `test/unit/test_quarter_interval_1877.jl` fails when a concrete `Dates` period
+# type has no row. A `CompoundPeriod` maps part by part and sums, so a unit never repeats (`Quarter(1) + Month(1)` is
+# `Month(4)`); one whose parts cancel (`Quarter(1) - Month(3)`) is `Second(0)`, since an empty one prints as `empty
+# period`, which is no interval input. Applied where the PostgreSQL collector pushes a duration (`parameters.jl`) and
+# to the value a PostgreSQL `DurationField` write formats (`_written_duration`); SQLite and MySQL never reach it.
+function _pg_interval_period(p::Dates.Period)::Dates.Period
+  p isa Dates.Year && return p
+  p isa Dates.Quarter && return _pg_quarter_months(p)
+  p isa Dates.Month && return p
+  p isa Dates.Week && return p
+  p isa Dates.Day && return p
+  p isa Dates.Hour && return p
+  p isa Dates.Minute && return p
+  p isa Dates.Second && return p
+  p isa Dates.Millisecond && return p
+  p isa Dates.Microsecond && return p
+  p isa Dates.Nanosecond && return _pg_microseconds(p)
+  return _refuse_uncovered_period(p)
+end
+function _pg_interval_period(c::Dates.CompoundPeriod)::Union{Dates.Period,Dates.CompoundPeriod}
+  # One counter per unit the table writes, summed with an overflow check: `CompoundPeriod`'s own `+` wraps silently
+  # (`Month(typemax(Int64)) + Quarter(1)` would bind a negative count).
+  n = zeros(Int64, 9)
+  for p in c.periods
+    i, v = _pg_unit_slot(_pg_interval_period(p))
+    total, overflow = Base.add_with_overflow(n[i], v)
+    overflow && throw(InvalidValueError("A duration whose parts of one unit sum past that unit's range cannot be " *
+                                        "bound on PostgreSQL.", :type))
+    n[i] = total
+  end
+  acc = Dates.CompoundPeriod(Dates.Period[Dates.Year(n[1]), Dates.Month(n[2]), Dates.Week(n[3]), Dates.Day(n[4]),
+                                          Dates.Hour(n[5]), Dates.Minute(n[6]), Dates.Second(n[7]),
+                                          Dates.Millisecond(n[8]), Dates.Microsecond(n[9])])   # zero parts dropped
+  return isempty(acc.periods) ? Dates.Second(0) : acc
+end
+# The counter a period the table returned is summed in, and its count: an `isa` walk over the nine units it writes.
+function _pg_unit_slot(q::Dates.Period)::Tuple{Int,Int64}
+  q isa Dates.Year && return (1, Int64(Dates.value(q)))
+  q isa Dates.Month && return (2, Int64(Dates.value(q)))
+  q isa Dates.Week && return (3, Int64(Dates.value(q)))
+  q isa Dates.Day && return (4, Int64(Dates.value(q)))
+  q isa Dates.Hour && return (5, Int64(Dates.value(q)))
+  q isa Dates.Minute && return (6, Int64(Dates.value(q)))
+  q isa Dates.Second && return (7, Int64(Dates.value(q)))
+  q isa Dates.Millisecond && return (8, Int64(Dates.value(q)))
+  q isa Dates.Microsecond && return (9, Int64(Dates.value(q)))
+  return _refuse_uncovered_period(q)   # unreachable: `_pg_interval_period` returns one of the nine
+end
+function _pg_quarter_months(p::Dates.Quarter)::Dates.Month
+  months, overflow = Base.mul_with_overflow(3, Dates.value(p))
+  overflow && throw(InvalidValueError("A Quarter duration too large to write in months cannot be bound on PostgreSQL.", :type))
+  return Dates.Month(months)
+end
+function _pg_microseconds(p::Dates.Nanosecond)::Dates.Microsecond
+  q, r = divrem(Dates.value(p), 1000)
+  r == 0 || _refuse_submicrosecond(p)
+  return Dates.Microsecond(q)
+end
+@noinline _refuse_submicrosecond(::Dates.Nanosecond) = throw(InvalidValueError(
+  "A Nanosecond duration that is not a whole number of microseconds cannot be bound on PostgreSQL: its intervals " *
+  "keep microseconds, and the server would round it silently. Round it to microseconds first (for a `Nanosecond`, " *
+  "`round(d, Microsecond)`).", :type))
+@noinline _refuse_uncovered_period(@nospecialize(p)) = throw(InvalidValueError(
+  "A $(nameof(typeof(p))) period cannot be bound as a PostgreSQL interval: PormG writes the Dates periods (Year " *   # refusal-value-ok: the type's name, not the value
+  "through Nanosecond) in a unit PostgreSQL's interval input takes, and has no rule for this type. Convert it to one " *
+  "of them (`Month`, `Day`, `Second`, …) first.", :type))
+
+# #1877: the duration a `DurationField` write formats, per backend. The field's formatter (`format_duration_sql`, or
+# MySQL's) writes it; on PostgreSQL the value first goes through the table above, so a quarter is refused as a month
+# is and a sub-microsecond count is refused where the server would round it. SQLite keeps the nanoseconds in its text,
+# and MySQL's formatter rounds them to microseconds itself (#1130). The value changes, not the formatter: the slot stays
+# the field's own (`value_formatter`), which the formatter walk calls statically (`Models.apply_formatter`).
+_written_duration(@nospecialize(conn::PormGPostgres), @nospecialize(value)) =
+  value isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(value) : value
+_written_duration(@nospecialize(conn::PormGBackend), @nospecialize(value)) = value
+
 # #648: the field's own formatter, named here for the same reason as the four above. Nothing ASKS for
 # it yet — every consumer of slot 1 narrows to a date kind first — but a kind a field declares must
 # answer, which is what `test_value_repr_table.jl`'s totality testset holds the table to.

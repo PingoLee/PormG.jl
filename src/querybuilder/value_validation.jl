@@ -513,7 +513,14 @@ _takes_collection(f_meta) = _is_json_field(f_meta) || _is_binary_field(f_meta) |
 # per value type rather than once per field and value type (a split on both compiled 406 bodies and
 # about 9,000 verifier rows). Reading them first changes nothing: neither can raise.
 function _format_single(f_meta, field::AbstractString, @nospecialize(value), op::AbstractString; conn = nothing)
-  return _format_single_at(_write_formatter(f_meta, conn), _takes_collection(f_meta), field, value, op)
+  # #1877: the PostgreSQL period table's refusal names the field, as the formatter's does below.
+  written = try
+    _written_value(f_meta, conn, value)
+  catch e
+    e isa InvalidValueError && throw(with_location(e; op = op, field = field))
+    rethrow()
+  end
+  return _format_single_at(_write_formatter(f_meta, conn), _takes_collection(f_meta), field, written, op)
 end
 
 @noinline function _format_single_at(@nospecialize(formatter), takes::Bool, field::AbstractString,
@@ -593,6 +600,11 @@ end
 # formatter is already what the column stores, and an array's (`ArrayFormatter`) is not the table's.
 _write_formatter(f_meta, conn) = f_meta isa Models.sDurationField ? value_formatter(CInterval(), conn) : f_meta.formatter
 _write_formatter(f_meta, ::Nothing) = f_meta.formatter
+# #1877: the value a write formats on `conn`. A `DurationField` duration takes the backend's rule first
+# (`_written_duration`, `value_repr.jl`): on PostgreSQL the period table, which refuses a sub-microsecond count the server
+# would round silently. The formatter stays the field's own, so the formatter walk keeps calling it statically.
+_written_value(f_meta, conn, @nospecialize(value)) = f_meta isa Models.sDurationField ? _written_duration(conn, value) : value
+_written_value(f_meta, ::Nothing, @nospecialize(value)) = value
 
 # Every expression `update` writes into its SET clause as SQL (#1320): an `F` expression, a function,
 # a joined-copy or CTE column and a scalar `Subquery`. `Value(x)` is not one: it wraps a literal, and

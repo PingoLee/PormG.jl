@@ -1,11 +1,11 @@
-## A `@range` over two fixed durations of different units filters; a declared-interval `Case` refuses a `Quarter` default at build (#1871)
+## A `@range` over two fixed durations of different units filters; a declared-interval `Case` binds a `Quarter` default as months (#1871, #1877)
 
 - **Version**: Unreleased
-- **PormG ref**: #1871 ; `src/querybuilder/filter_pairs.jl` (`_range_pair_of_two_types`), `src/querybuilder/field_resolution.jl` (`_deferred_kwarg_sql_type`)
+- **PormG ref**: #1871, #1877 ; `src/querybuilder/filter_pairs.jl` (`_range_pair_of_two_types`), `src/querybuilder/field_resolution.jl` (`_deferred_kwarg_sql_type`), `src/value_repr.jl` (`_pg_interval_period`)
 - **Recorded**: 2026-12-04
 - **Severity**: behavior change. A `@range`/`@nrange` pair of two types now builds or is refused with a different
-  message, and on PostgreSQL a declared-interval `Case` with a `Quarter` or `Nanosecond` default raises at build
-  instead of when the statement runs.
+  message, and on PostgreSQL a declared-interval `Case` with a `Quarter` default builds as months, and one with a
+  `Nanosecond` default that is no whole number of microseconds raises at build, instead of when the statement runs.
 
 ### What changed
 
@@ -19,16 +19,18 @@ refused with "'range' operator requires exactly 2 values, got 2", whatever the t
 | `(Month(1), Hour(1))` | the same `FilterError` | `FilterError`: "the range's two bounds have different types (Month, Hour), and a calendar period has no fixed length, so it has no common unit with a fixed duration. Write both bounds as one type." |
 | any other pair of two types (`(Month(1), Year(1))`, `("S", 1)`) | the same `FilterError` | `FilterError`: "the range's two bounds have different types (…, …), and a range compares two bounds of one type. Write both bounds as one type." |
 | a pair of two numbers, `(1, 2.5)` | the same `FilterError` | the range over the promoted pair, as `[1, 2.5]` builds (#1878) |
+| a quarter beside a month, `(Quarter(1), Month(6))`, or a `CompoundPeriod` of months and quarters | the same `FilterError` | the range over the months, `(Month(3), Month(6))` (#1877): over an interval alias or expression it filters on PostgreSQL; against a `DurationField` column, and on SQLite and MySQL, it is refused as any month is |
 
 **A `Quarter` default under a declared interval (PostgreSQL).** `Case(…; default = Quarter(1), output_field =
 DurationField())` rendered `ELSE $n::interval` binding `Quarter(1)`, and the server refused `1 quarter` as
-interval input when the statement ran (`StatementError`, SQLSTATE 22007). It now raises `InvalidValueError`
-(kind `:type`) while the query is built: "A Case default of Quarter cannot be bound as the interval its
-output_field declares: PostgreSQL's interval input has no quarter unit, so the statement would fail when it runs.
-Write it in months (`Month(3)` is one quarter)." A `Nanosecond` default, and a `CompoundPeriod` holding either,
-get the same refusal naming its unit, under `output_field = "interval"` or a sized `"interval(3)"` too. SQLite and MySQL
-already refused a calendar period there and are unchanged. The refusal covers a literal `default`; a quarter as a `then`
-branch, as a `Value(…)` default, or in a `Case` with no `output_field` is bound uncast, and still fails when it runs.
+interval input when the statement ran (`StatementError`, SQLSTATE 22007). It now binds the quarter as the months it is
+(#1877): `ELSE $n::interval` binding `Month(3)`, and the column reads back as three months. The same holds for a
+quarter in a `CompoundPeriod` or an `Interval`, under `output_field = "interval"` or a sized `"interval(3)"`, and for a
+quarter as a `then` branch, as a `Value(…)` default or in a `Case` with no `output_field` (each failed when it ran). A
+`Nanosecond` default binds as microseconds when its count is a whole number of them; any other count raises
+`InvalidValueError` (kind `:type`) while the query is built: "A Nanosecond duration that is not a whole number of
+microseconds cannot be bound on PostgreSQL: its intervals keep microseconds, and the server would round it silently.
+…". SQLite and MySQL refuse a calendar period there, a quarter included, and are unchanged.
 
 ### How to find the calls to migrate
 
@@ -38,18 +40,24 @@ grep -rn "Quarter(" --include=*.jl .
 ```
 
 Look for a range written as a Tuple of two different types, code that matches the "requires exactly 2 values"
-text, and a `Case` with `output_field = DurationField()` (or `"interval"`) whose `default` is a `Quarter`.
+text, a `Case` whose literal is a `Quarter` (it builds now) and one whose literal is a `Nanosecond` count that is no
+whole number of microseconds (it is refused now).
 
 ### Migrate your app
 
 ```julia
-# ✗ before: a quarter default failed when the statement ran
+# ✗ before: a quarter default failed when the statement ran, so it was written in months by hand
+q = M.Result.objects
+q.values("resultid", "slack" => Case(When("statusid" => 1, then = F("fastestlaptime")),
+                                     default = Dates.Month(3), output_field = DurationField()))
+
+# ✓ after: a quarter is three months; either spelling builds and reads back the same
 q = M.Result.objects
 q.values("resultid", "slack" => Case(When("statusid" => 1, then = F("fastestlaptime")),
                                      default = Dates.Quarter(1), output_field = DurationField()))
 
-# ✓ after: write it in months (it is refused at build otherwise)
-q = M.Result.objects
-q.values("resultid", "slack" => Case(When("statusid" => 1, then = F("fastestlaptime")),
-                                     default = Dates.Month(3), output_field = DurationField()))
+# ✗ before: a sub-microsecond default reached the server as text it refused
+default = Dates.Nanosecond(1500)
+# ✓ after: round it to what PostgreSQL keeps
+default = round(Dates.Nanosecond(1500), Dates.Microsecond)
 ```

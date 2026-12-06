@@ -4,8 +4,8 @@
 # 1. A `Case` whose `output_field` is declared an interval, with a `Quarter(1)` default, bound the default as
 #    `$n::interval` on PostgreSQL. `1 quarter` is no interval input (#1316), so the statement failed when it ran
 #    (SQLSTATE 22007, measured on db_2 with LibPQ and Postgres.jl). Binding it uncast fails the same way: the server
-#    types the parameter from the interval branch. It is now refused at build, naming the unit, as SQLite and MySQL
-#    already refuse a calendar period there.
+#    types the parameter from the interval branch. #1871 refused it at build; since #1877 a quarter binds as the
+#    months it is (`Month(3)`), and only a nanosecond count that is no whole number of microseconds is refused.
 # 2. `"x__@range" => (Hour(1), Minute(90))` — a `Tuple{Hour,Minute}` — missed the 2-tuple arm and was refused with
 #    "'range' operator requires exactly 2 values, got 2". Two fixed durations are one quantity in two units, so the
 #    pair is converted to the finer one, which is what the Vector spelling `[Hour(1), Minute(90)]` already gave.
@@ -109,14 +109,17 @@ _ile_range(v; key = "fastestlaptime__@range") = () -> _ILE_R.objects.filter(key 
       r = _ile_build(_ile_range((Month(1), Hour(1))), conn)
       @test r.error === :FilterError
       @test occursin("Error in filter 'fastestlaptime__@range': " * cal, r.msg)
-      for (v, a, b) in (((Month(1), Year(1)), "Month", "Year"), ((Quarter(1), Month(4)), "Quarter", "Month"),
-                        (("S", 1), "String", "Int64"))
+      for (v, a, b) in (((Month(1), Year(1)), "Month", "Year"), (("S", 1), "String", "Int64"))
         r = _ile_build(_ile_range(v), conn)
         @test r.error === :FilterError
         @test occursin("the range's two bounds have different types ($(a), $(b)), and a range compares two bounds " *
                        "of one type. Write both bounds as one type.", r.msg)
         @test !occursin("got 2", r.msg)
       end
+      # #1877: a quarter is three months, so `(Quarter(1), Month(4))` ranges as `(Month(3), Month(4))` (on SQLite and
+      # MySQL, the refusal any month gets) — before, the "two types" refusal above.
+      q, m = _ile_build(_ile_range((Quarter(1), Month(4))), conn), _ile_build(_ile_range((Month(3), Month(4))), conn)
+      @test isequal(q, m)
     end
   end
 
@@ -149,49 +152,51 @@ _ile_range(v; key = "fastestlaptime__@range") = () -> _ILE_R.objects.filter(key 
     Case([When("resultid" => 1, then = F("fastestlaptime"))], default = default)
   _case_build(default, conn; declared = true) = _ile_build(() -> _ILE_R.objects.values("x" => _case(default; declared = declared)), conn)
 
-  # What: on PostgreSQL, a `Case` declared as an interval with a `Quarter(1)`, `Nanosecond(1500)` or
-  #   `Month(1) + Quarter(1)` default.
-  # Expected: `InvalidValueError` (kind `:type`) at build, naming the unit and the way to write it; no SQL.
-  # Why: it rendered `ELSE $2::interval` binding `Quarter(1)`, and the server refused `1 quarter` as interval input
-  #   when the statement ran (SQLSTATE 22007, both drivers, measured on db_2).
-  @testset "PostgreSQL refuses a declared-interval default with no interval input" begin
-    quarter = "A Case default of Quarter cannot be bound as the interval its output_field declares: PostgreSQL's " *
-              "interval input has no quarter unit, so the statement would fail when it runs. Write it in months " *
-              "(`Month(3)` is one quarter)."
-    nano = "A Case default of Nanosecond cannot be bound as the interval its output_field declares: PostgreSQL's " *
-           "interval input has no nanosecond unit, so the statement would fail when it runs. Write it in " *
-           "microseconds or a coarser unit."
-    for (d, want) in ((Quarter(1), quarter), (Month(1) + Quarter(1), quarter), (Nanosecond(1500), nano),
-                      (Interval(Quarter(1)), quarter))   # the wrapper is the period it wraps (#1867)
+  # What: on PostgreSQL, a `Case` declared as an interval with a `Quarter(1)`, `Month(1) + Quarter(1)` or
+  #   `Interval(Quarter(1))` default, and with a `Nanosecond(1500)` default.
+  # Expected (#1877, replacing #1871's refusal): a quarter binds as the months it is, `ELSE $2::interval END)::interval`
+  #   with `Month(3)` (`Month(4)` for the compound), under `"interval"`, `"INTERVAL"` and `"interval(3)"` too; a nanosecond
+  #   count that is no whole number of microseconds is refused (`InvalidValueError`, kind `:type`) by the PostgreSQL period
+  #   table, naming no value.
+  # Why: #1871 refused the quarter because `1 quarter` is no interval input (SQLSTATE 22007, measured on db_2); a quarter
+  #   is exactly three months, which PostgreSQL stores.
+  @testset "PostgreSQL binds a declared-interval quarter default as months, and refuses an inexact nanosecond" begin
+    for (d, months) in ((Quarter(1), Month(3)), (Month(1) + Quarter(1), Month(4)), (Interval(Quarter(1)), Month(3)))
       r = _case_build(d, Ile1871MockPg())
-      @test r.error === :InvalidValueError
-      @test r.msg == want
+      @test !hasproperty(r, :error)
+      @test occursin("ELSE \$2::interval END)::interval", r.sql)
+      @test isequal(r.params, Any[1, months])
     end
-    # A sized or spelled-out interval declaration is an interval too.
     for of in ("interval", "INTERVAL", "interval(3)")
       r = _ile_build(() -> _ILE_R.objects.values("x" => Case([When("resultid" => 1, then = F("fastestlaptime"))],
                                                            default = Quarter(1), output_field = of)), Ile1871MockPg())
-      @test r.error === :InvalidValueError
-      @test r.msg == quarter
+      @test !hasproperty(r, :error)
+      @test isequal(r.params[end], Month(3))
     end
+    r = _case_build(Nanosecond(1500), Ile1871MockPg())
+    @test r.error === :InvalidValueError
+    @test r.msg == "A Nanosecond duration that is not a whole number of microseconds cannot be bound on PostgreSQL: " *
+                   "its intervals keep microseconds, and the server would round it silently. Round it to microseconds " *
+                   "first (for a `Nanosecond`, `round(d, Microsecond)`)."
     err = try
-      inspect_query(_ILE_R.objects.values("x" => _case(Quarter(1))); connection = Ile1871MockPg()); nothing
+      inspect_query(_ILE_R.objects.values("x" => _case(Nanosecond(1500))); connection = Ile1871MockPg()); nothing
     catch e
       e
     end
     @test err isa InvalidValueError && err.kind === :type
   end
 
-  # What: the same declared `Case` with an interval-input default, and with no declaration.
-  # Expected: unchanged: `Month(3)` binds `$2::interval`; an undeclared `Case` binds the quarter uncast.
-  # Why: only the declared cast of a duration with no interval input is refused; nothing else moves.
-  @testset "an interval-input default, and an undeclared Case, are unchanged" begin
+  # What: the same `Case` with a `Month(3)` default, and an undeclared `Case` with a quarter default.
+  # Expected: `Month(3)` binds `$2::interval` as before; the undeclared quarter now binds `$2::interval` with `Month(3)`
+  #   (#1877; before, `$2` binding `Quarter(1)`, which the server failed on as `1 quarter`).
+  # Why: a quarter does exactly what three months do, declared or not.
+  @testset "a Month(3) default, and an undeclared quarter Case, bind as months" begin
     r = _case_build(Month(3), Ile1871MockPg())
     @test occursin("ELSE \$2::interval END)::interval", r.sql)
     @test r.params == Any[1, Month(3)]
     r = _case_build(Quarter(1), Ile1871MockPg(); declared = false)
-    @test occursin("ELSE \$2 END", r.sql)
-    @test r.params == Any[1, Quarter(1)]
+    @test occursin("ELSE \$2::interval END", r.sql)
+    @test isequal(r.params, Any[1, Month(3)])
   end
 
   # What: the declared `Quarter` default on SQLite and MySQL.

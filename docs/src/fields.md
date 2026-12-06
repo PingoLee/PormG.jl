@@ -1243,7 +1243,11 @@ in one of three forms — `HH:MM:SS(.sss)`, `M:SS(.sss)` or bare seconds `SS(.ss
 written in the same canonical `HH:MM:SS` form as the period it spells, so a field past its range
 is carried into the next one: `"125:30"` is stored as `"02:05:30"`, `"90"` as `"00:01:30"`, and
 `"01:75:00"` as `"02:15:00"`. Hours are never carried into days. Months and years are refused,
-because they have no fixed length. Before #891 a string was stored as it was spelled (`1:27:30`,
+because they have no fixed length, and so is a `Quarter` (three months). On PostgreSQL, whose intervals keep
+microseconds, a period written to the field (`create`, `update`, the bulk writes, `bulk_copy`) whose nanosecond count
+is not a whole number of microseconds is refused too, where the server would round it silently (#1877); a string is
+written as it is spelled, and a value computed by date arithmetic (`F("fastestlaptime") + Nanosecond(1500)`) is still
+rounded by the server. SQLite keeps the nanoseconds, and MySQL rounds them to microseconds. Before #891 a string was stored as it was spelled (`1:27:30`,
 `00:00:90`, `00:125:30`), so on SQLite a row written then can still hold that spelling. The upgrade
 guide's #891 entry shows how to re-save those rows.
 

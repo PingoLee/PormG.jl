@@ -97,6 +97,11 @@ end
 
 function (descriptor::ManyToManyDescriptor)(owner)
   owner_id = _m2m_extract_pk(owner, descriptor.relation.owner_pk)
+  # #1878: an owner with no primary key (an unsaved row) has no linked rows. Its `nothing`/`missing` used to fail the
+  # link query with Base's `MethodError`; since a `nothing` filter value is the NULL test, it would read as no rows.
+  (owner_id === nothing || owner_id === missing) && throw(QueryBuildError(
+    "Many-to-many accessor $(descriptor.accessor): the owner's primary key $(descriptor.relation.owner_pk) is " *
+    "$(owner_id === nothing ? "nothing" : "missing"), so it is not a saved row and has no links. Save it first."))
   descriptor.owner_model._module === nothing && throw(InvalidConfigurationError("Many-to-many descriptor $(descriptor.accessor) requires initialized models. Call set_models() before using it."))
   related_model = descriptor.relation.related_model_resolved   # #1601: resolved at registration
   return ManyToManyManager(descriptor.owner_model, related_model, descriptor.relation, owner_id)

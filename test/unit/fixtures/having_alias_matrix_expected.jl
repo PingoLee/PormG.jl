@@ -182,23 +182,23 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("n n__@gt => Date Date(\"2008-05-25\") Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"n\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("n n__@gt => Nothing nothing filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'n__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"n__@isnull\" => true instead. — in the pair \"n__@gt\" => …"),
   ("n n__@gt => Nothing nothing filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'n__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"n__@isnull\" => true instead. — in the pair \"n__@gt\" => …"),
   ("n n__@gt => Nothing nothing filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'n__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"n__@isnull\" => true instead. — in the pair \"n__@gt\" => …"),
   ("n n__@gt => Nothing nothing Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'n__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"n__@isnull\" => true instead. — in the pair \"n__@gt\" => …"),
   ("n n__@gt => Nothing nothing Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'n__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"n__@isnull\" => true instead. — in the pair \"n__@gt\" => …"),
   ("n n__@gt => Nothing nothing Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'n__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"n__@isnull\" => true instead. — in the pair \"n__@gt\" => …"),
   ("n n__@gt => Nothing nothing Qor", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'n__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"n__@isnull\" => true instead. — in the pair \"n__@gt\" => …"),
   ("n n__@gt => Nothing nothing Qor", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'n__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"n__@isnull\" => true instead. — in the pair \"n__@gt\" => …"),
   ("n n__@gt => Nothing nothing Qor", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'n__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"n__@isnull\" => true instead. — in the pair \"n__@gt\" => …"),
   ("n n__@gt => Int32 4 filter", :postgres) =>
     (stage = :ok, result = "Pair{String}[\"bucketing\" => :numbered, \"dialect\" => :postgresql, \"model\" => \"hvmx_race\", \"operation\" => :select, \"parameter_buckets\" => Pair{String, Vector{Any}}[], \"parameter_count\" => 1, \"parameters\" => Any[4], \"sql_text\" => \"SELECT\\n    \\\"Tb\\\".\\\"year\\\" as \\\"year\\\", \\n  COUNT(\\\"Tb\\\".\\\"raceid\\\") as \\\"n\\\"\\nFROM \\\"hvmx_race\\\" as \\\"Tb\\\"\\nGROUP BY 1 \\nHAVING COUNT(\\\"Tb\\\".\\\"raceid\\\") > \\\$1\\n\"]"),
   ("n n__@gt => Int32 4 filter", :sqlite) =>
@@ -776,23 +776,23 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("s s__@gt => Date Date(\"2008-05-25\") Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"s\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("s s__@gt => Nothing nothing filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 's__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"s__@isnull\" => true instead. — in the pair \"s__@gt\" => …"),
   ("s s__@gt => Nothing nothing filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 's__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"s__@isnull\" => true instead. — in the pair \"s__@gt\" => …"),
   ("s s__@gt => Nothing nothing filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 's__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"s__@isnull\" => true instead. — in the pair \"s__@gt\" => …"),
   ("s s__@gt => Nothing nothing Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 's__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"s__@isnull\" => true instead. — in the pair \"s__@gt\" => …"),
   ("s s__@gt => Nothing nothing Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 's__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"s__@isnull\" => true instead. — in the pair \"s__@gt\" => …"),
   ("s s__@gt => Nothing nothing Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 's__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"s__@isnull\" => true instead. — in the pair \"s__@gt\" => …"),
   ("s s__@gt => Nothing nothing Qor", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 's__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"s__@isnull\" => true instead. — in the pair \"s__@gt\" => …"),
   ("s s__@gt => Nothing nothing Qor", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 's__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"s__@isnull\" => true instead. — in the pair \"s__@gt\" => …"),
   ("s s__@gt => Nothing nothing Qor", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 's__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"s__@isnull\" => true instead. — in the pair \"s__@gt\" => …"),
   ("s s__@gt => Int32 4 filter", :postgres) =>
     (stage = :ok, result = "Pair{String}[\"bucketing\" => :numbered, \"dialect\" => :postgresql, \"model\" => \"hvmx_race\", \"operation\" => :select, \"parameter_buckets\" => Pair{String, Vector{Any}}[], \"parameter_count\" => 1, \"parameters\" => Any[4], \"sql_text\" => \"SELECT\\n    \\\"Tb\\\".\\\"year\\\" as \\\"year\\\", \\n  SUM(\\\"Tb\\\".\\\"round\\\") as \\\"s\\\"\\nFROM \\\"hvmx_race\\\" as \\\"Tb\\\"\\nGROUP BY 1 \\nHAVING SUM(\\\"Tb\\\".\\\"round\\\") > \\\$1\\n\"]"),
   ("s s__@gt => Int32 4 filter", :sqlite) =>
@@ -1370,23 +1370,23 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("a a__@gt => Date Date(\"2008-05-25\") Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"a\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("a a__@gt => Nothing nothing filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'a__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"a__@isnull\" => true instead. — in the pair \"a__@gt\" => …"),
   ("a a__@gt => Nothing nothing filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'a__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"a__@isnull\" => true instead. — in the pair \"a__@gt\" => …"),
   ("a a__@gt => Nothing nothing filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'a__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"a__@isnull\" => true instead. — in the pair \"a__@gt\" => …"),
   ("a a__@gt => Nothing nothing Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'a__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"a__@isnull\" => true instead. — in the pair \"a__@gt\" => …"),
   ("a a__@gt => Nothing nothing Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'a__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"a__@isnull\" => true instead. — in the pair \"a__@gt\" => …"),
   ("a a__@gt => Nothing nothing Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'a__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"a__@isnull\" => true instead. — in the pair \"a__@gt\" => …"),
   ("a a__@gt => Nothing nothing Qor", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'a__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"a__@isnull\" => true instead. — in the pair \"a__@gt\" => …"),
   ("a a__@gt => Nothing nothing Qor", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'a__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"a__@isnull\" => true instead. — in the pair \"a__@gt\" => …"),
   ("a a__@gt => Nothing nothing Qor", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'a__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"a__@isnull\" => true instead. — in the pair \"a__@gt\" => …"),
   ("a a__@gt => Int32 4 filter", :postgres) =>
     (stage = :ok, result = "Pair{String}[\"bucketing\" => :numbered, \"dialect\" => :postgresql, \"model\" => \"hvmx_race\", \"operation\" => :select, \"parameter_buckets\" => Pair{String, Vector{Any}}[], \"parameter_count\" => 1, \"parameters\" => Any[4], \"sql_text\" => \"SELECT\\n    \\\"Tb\\\".\\\"year\\\" as \\\"year\\\", \\n  AVG(\\\"Tb\\\".\\\"points\\\") as \\\"a\\\"\\nFROM \\\"hvmx_race\\\" as \\\"Tb\\\"\\nGROUP BY 1 \\nHAVING AVG(\\\"Tb\\\".\\\"points\\\") > \\\$1\\n\"]"),
   ("a a__@gt => Int32 4 filter", :sqlite) =>
@@ -1964,23 +1964,23 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("mx mx__@gt => Date Date(\"2008-05-25\") Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"mx\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("mx mx__@gt => Nothing nothing filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mx__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mx__@isnull\" => true instead. — in the pair \"mx__@gt\" => …"),
   ("mx mx__@gt => Nothing nothing filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mx__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mx__@isnull\" => true instead. — in the pair \"mx__@gt\" => …"),
   ("mx mx__@gt => Nothing nothing filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mx__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mx__@isnull\" => true instead. — in the pair \"mx__@gt\" => …"),
   ("mx mx__@gt => Nothing nothing Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mx__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mx__@isnull\" => true instead. — in the pair \"mx__@gt\" => …"),
   ("mx mx__@gt => Nothing nothing Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mx__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mx__@isnull\" => true instead. — in the pair \"mx__@gt\" => …"),
   ("mx mx__@gt => Nothing nothing Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mx__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mx__@isnull\" => true instead. — in the pair \"mx__@gt\" => …"),
   ("mx mx__@gt => Nothing nothing Qor", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mx__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mx__@isnull\" => true instead. — in the pair \"mx__@gt\" => …"),
   ("mx mx__@gt => Nothing nothing Qor", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mx__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mx__@isnull\" => true instead. — in the pair \"mx__@gt\" => …"),
   ("mx mx__@gt => Nothing nothing Qor", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mx__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mx__@isnull\" => true instead. — in the pair \"mx__@gt\" => …"),
   ("mx mx__@gt => Int32 4 filter", :postgres) =>
     (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `mx` projection alias (date): The date must be a Date, DateTime, ZonedDateTime or a string in the format YYYY-MM-DD"),
   ("mx mx__@gt => Int32 4 filter", :sqlite) =>
@@ -2558,23 +2558,23 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("mn mn__@gt => Date Date(\"2008-05-25\") Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"mn\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("mn mn__@gt => Nothing nothing filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mn__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mn__@isnull\" => true instead. — in the pair \"mn__@gt\" => …"),
   ("mn mn__@gt => Nothing nothing filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mn__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mn__@isnull\" => true instead. — in the pair \"mn__@gt\" => …"),
   ("mn mn__@gt => Nothing nothing filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mn__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mn__@isnull\" => true instead. — in the pair \"mn__@gt\" => …"),
   ("mn mn__@gt => Nothing nothing Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mn__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mn__@isnull\" => true instead. — in the pair \"mn__@gt\" => …"),
   ("mn mn__@gt => Nothing nothing Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mn__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mn__@isnull\" => true instead. — in the pair \"mn__@gt\" => …"),
   ("mn mn__@gt => Nothing nothing Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mn__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mn__@isnull\" => true instead. — in the pair \"mn__@gt\" => …"),
   ("mn mn__@gt => Nothing nothing Qor", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mn__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mn__@isnull\" => true instead. — in the pair \"mn__@gt\" => …"),
   ("mn mn__@gt => Nothing nothing Qor", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mn__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mn__@isnull\" => true instead. — in the pair \"mn__@gt\" => …"),
   ("mn mn__@gt => Nothing nothing Qor", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'mn__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"mn__@isnull\" => true instead. — in the pair \"mn__@gt\" => …"),
   ("mn mn__@gt => Int32 4 filter", :postgres) =>
     (stage = :ok, result = "Pair{String}[\"bucketing\" => :numbered, \"dialect\" => :postgresql, \"model\" => \"hvmx_race\", \"operation\" => :select, \"parameter_buckets\" => Pair{String, Vector{Any}}[], \"parameter_count\" => 1, \"parameters\" => Any[\"4\"], \"sql_text\" => \"SELECT\\n    \\\"Tb\\\".\\\"year\\\" as \\\"year\\\", \\n  MAX(\\\"Tb\\\".\\\"name\\\") as \\\"mn\\\"\\nFROM \\\"hvmx_race\\\" as \\\"Tb\\\"\\nGROUP BY 1 \\nHAVING MAX(\\\"Tb\\\".\\\"name\\\") > \\\$1\\n\"]"),
   ("mn mn__@gt => Int32 4 filter", :sqlite) =>
@@ -3152,23 +3152,23 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("r1 r1__@gt => Date Date(\"2008-05-25\") Qor", :mysql) =>
     (stage = :raised, error = "InvalidValueError", message = "Error in filter on the `r1` projection alias (number): The value is not a valid number"),
   ("r1 r1__@gt => Nothing nothing filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'r1__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"r1__@isnull\" => true instead. — in the pair \"r1__@gt\" => …"),
   ("r1 r1__@gt => Nothing nothing filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'r1__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"r1__@isnull\" => true instead. — in the pair \"r1__@gt\" => …"),
   ("r1 r1__@gt => Nothing nothing filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'r1__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"r1__@isnull\" => true instead. — in the pair \"r1__@gt\" => …"),
   ("r1 r1__@gt => Nothing nothing Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'r1__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"r1__@isnull\" => true instead. — in the pair \"r1__@gt\" => …"),
   ("r1 r1__@gt => Nothing nothing Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'r1__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"r1__@isnull\" => true instead. — in the pair \"r1__@gt\" => …"),
   ("r1 r1__@gt => Nothing nothing Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'r1__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"r1__@isnull\" => true instead. — in the pair \"r1__@gt\" => …"),
   ("r1 r1__@gt => Nothing nothing Qor", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'r1__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"r1__@isnull\" => true instead. — in the pair \"r1__@gt\" => …"),
   ("r1 r1__@gt => Nothing nothing Qor", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'r1__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"r1__@isnull\" => true instead. — in the pair \"r1__@gt\" => …"),
   ("r1 r1__@gt => Nothing nothing Qor", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'r1__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"r1__@isnull\" => true instead. — in the pair \"r1__@gt\" => …"),
   ("r1 r1__@gt => Int32 4 filter", :postgres) =>
     (stage = :ok, result = "Pair{String}[\"bucketing\" => :numbered, \"dialect\" => :postgresql, \"model\" => \"hvmx_race\", \"operation\" => :select, \"parameter_buckets\" => Pair{String, Vector{Any}}[], \"parameter_count\" => 3, \"parameters\" => Any[1, 1, 4], \"sql_text\" => \"SELECT\\n    \\\"Tb\\\".\\\"year\\\" as \\\"year\\\", \\n  (\\\"Tb\\\".\\\"round\\\" + \\\$1::bigint) as \\\"r1\\\"\\nFROM \\\"hvmx_race\\\" as \\\"Tb\\\"\\nWHERE (\\\"Tb\\\".\\\"round\\\" + \\\$2::bigint) > \\\$3\\n\"]"),
   ("r1 r1__@gt => Int32 4 filter", :sqlite) =>
@@ -3746,23 +3746,23 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("ct ct__@gt => Date Date(\"2008-05-25\") Qor", :mysql) =>
     (stage = :raised, error = "QueryBuildError", message = "Qor(…) mixes the aggregate alias \"ct\" with a condition on rows. An aggregate alias filters groups (HAVING) and a column filters rows (WHERE), and an OR cannot be split between the two clauses. To test a grouped column in the same OR, project it as an aggregate alias as well, so every term filters groups — values(\"raceid\", \"n\" => Count(\"resultid\"), \"race\" => Max(\"raceid\")); filter(Qor(\"n\" => 20, \"race\" => 1)) (#692)."),
   ("ct ct__@gt => Nothing nothing filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'ct__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"ct__@isnull\" => true instead. — in the pair \"ct__@gt\" => …"),
   ("ct ct__@gt => Nothing nothing filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'ct__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"ct__@isnull\" => true instead. — in the pair \"ct__@gt\" => …"),
   ("ct ct__@gt => Nothing nothing filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'ct__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"ct__@isnull\" => true instead. — in the pair \"ct__@gt\" => …"),
   ("ct ct__@gt => Nothing nothing Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'ct__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"ct__@isnull\" => true instead. — in the pair \"ct__@gt\" => …"),
   ("ct ct__@gt => Nothing nothing Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'ct__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"ct__@isnull\" => true instead. — in the pair \"ct__@gt\" => …"),
   ("ct ct__@gt => Nothing nothing Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'ct__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"ct__@isnull\" => true instead. — in the pair \"ct__@gt\" => …"),
   ("ct ct__@gt => Nothing nothing Qor", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'ct__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"ct__@isnull\" => true instead. — in the pair \"ct__@gt\" => …"),
   ("ct ct__@gt => Nothing nothing Qor", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'ct__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"ct__@isnull\" => true instead. — in the pair \"ct__@gt\" => …"),
   ("ct ct__@gt => Nothing nothing Qor", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'ct__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"ct__@isnull\" => true instead. — in the pair \"ct__@gt\" => …"),
   ("ct ct__@gt => Int32 4 filter", :postgres) =>
     (stage = :ok, result = "Pair{String}[\"bucketing\" => :numbered, \"dialect\" => :postgresql, \"model\" => \"hvmx_race\", \"operation\" => :select, \"parameter_buckets\" => Pair{String, Vector{Any}}[], \"parameter_count\" => 1, \"parameters\" => Any[\"4\"], \"sql_text\" => \"SELECT\\n    \\\"Tb\\\".\\\"year\\\" as \\\"year\\\", \\n  (COUNT(\\\"Tb\\\".\\\"raceid\\\"))::text as \\\"ct\\\"\\nFROM \\\"hvmx_race\\\" as \\\"Tb\\\"\\nGROUP BY 1 \\nHAVING (COUNT(\\\"Tb\\\".\\\"raceid\\\"))::text > \\\$1\\n\"]"),
   ("ct ct__@gt => Int32 4 filter", :sqlite) =>
@@ -4340,23 +4340,23 @@ const _HVMX_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("v v__@gt => Date Date(\"2008-05-25\") Qor", :mysql) =>
     (stage = :ok, result = "Pair{String}[\"bucketing\" => :positional, \"dialect\" => :mysql, \"model\" => \"hvmx_race\", \"operation\" => :select, \"parameter_buckets\" => Pair{String, Vector{Any}}[\"cte\" => [], \"group\" => [], \"having\" => [], \"join\" => [], \"limit\" => [], \"order\" => [], \"select\" => [3], \"update\" => [], \"where\" => [3, \"2008-05-25\", 1900]], \"parameter_count\" => 4, \"parameters\" => Any[3, 3, \"2008-05-25\", 1900], \"sql_text\" => \"SELECT\\n    `Tb`.`year` as `year`, \\n  ? as `v`\\nFROM `hvmx_race` as `Tb`\\nWHERE (? > ? OR `Tb`.`year` = ?)\\n\"]"),
   ("v v__@gt => Nothing nothing filter", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'v__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"v__@isnull\" => true instead. — in the pair \"v__@gt\" => …"),
   ("v v__@gt => Nothing nothing filter", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'v__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"v__@isnull\" => true instead. — in the pair \"v__@gt\" => …"),
   ("v v__@gt => Nothing nothing filter", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'v__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"v__@isnull\" => true instead. — in the pair \"v__@gt\" => …"),
   ("v v__@gt => Nothing nothing Q", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'v__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"v__@isnull\" => true instead. — in the pair \"v__@gt\" => …"),
   ("v v__@gt => Nothing nothing Q", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'v__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"v__@isnull\" => true instead. — in the pair \"v__@gt\" => …"),
   ("v v__@gt => Nothing nothing Q", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'v__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"v__@isnull\" => true instead. — in the pair \"v__@gt\" => …"),
   ("v v__@gt => Nothing nothing Qor", :postgres) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'v__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"v__@isnull\" => true instead. — in the pair \"v__@gt\" => …"),
   ("v v__@gt => Nothing nothing Qor", :sqlite) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'v__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"v__@isnull\" => true instead. — in the pair \"v__@gt\" => …"),
   ("v v__@gt => Nothing nothing Qor", :mysql) =>
-    (stage = :raised, error = "MethodError", message = "MethodError: no method matching _get_pair_to_oper(::Pair{Vector{String}, Nothing})"),
+    (stage = :raised, error = "FilterError", message = "Error in filter 'v__@gt': `nothing` is SQL NULL, and 'gt' against NULL matches no row. To test for NULL, filter with \"v__@isnull\" => true instead. — in the pair \"v__@gt\" => …"),
   ("v v__@gt => Int32 4 filter", :postgres) =>
     (stage = :ok, result = "Pair{String}[\"bucketing\" => :numbered, \"dialect\" => :postgresql, \"model\" => \"hvmx_race\", \"operation\" => :select, \"parameter_buckets\" => Pair{String, Vector{Any}}[], \"parameter_count\" => 3, \"parameters\" => Any[3, 3, 4], \"sql_text\" => \"SELECT\\n    \\\"Tb\\\".\\\"year\\\" as \\\"year\\\", \\n  \\\$1::bigint as \\\"v\\\"\\nFROM \\\"hvmx_race\\\" as \\\"Tb\\\"\\nWHERE \\\$2::bigint > \\\$3\\n\"]"),
   ("v v__@gt => Int32 4 filter", :sqlite) =>

@@ -626,7 +626,7 @@ function _refuse_cte_string_in_join(x, q::SQLObject, context::String, depth::Int
     #
     # There is no in-clause escape for someone who genuinely meant the literal, and an earlier draft
     # of this comment claimed `Value("ev__sku")` was one — it is not: a `Value` on the RHS of an ON
-    # pair is a `MethodError` out of `_get_pair_to_oper`, independently of anything #492 did. The
+    # pair is refused by `_get_pair_to_oper` (a `FilterError` since #1878), independently of anything #492 did. The
     # remedy is the one the message already prints: move the predicate into `.filter(...)`, where the
     # same pair IS a value comparison. Failing that, rename the CTE.
     with_oper_value(_refuse_cte_string_in_join, x, q, context, depth + 1)

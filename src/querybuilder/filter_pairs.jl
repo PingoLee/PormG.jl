@@ -172,6 +172,43 @@ function _get_pair_to_oper(x::Pair{Vector{String},T}) where T<:Union{AbstractStr
     return OperObject(operator="=", values=x.second, column=_path_sqlfield(x.first)) # TODO, maybe I need to check if the column is valid and process the function before store
   end
 end
+# #1878: `nothing` and `missing` are SQL NULL, and both fell off this ladder as Base's `MethodError`. Django's rule: an exact
+# match (`"grid" => nothing`, `"surname__@iexact" => missing`) is the NULL test, so it is re-dispatched as the pair
+# `"grid__@isnull" => true` and gets exactly what that pair gets on every path — a column, a relation path, a projection
+# alias (HAVING, where a COUNT alias keeps its "never NULL" refusal), `Q`, `Qor`, a `When` condition. Under any other
+# lookup `> NULL` matches no row, so it is refused, naming the NULL test. A path whose last segment is a transform
+# (`"date__@year" => nothing`) is an exact match on the transform, as the scalar arm above reads it.
+function _get_pair_to_oper(x::Pair{Vector{String},T}) where T<:Union{Nothing,Missing}
+  suffix = _lookup_segment(x.first)   # #1030
+  haskey(PormGsuffix, suffix) || return _get_pair_to_oper([x.first..., "isnull"] => true)
+  suffix == "iexact" && return _get_pair_to_oper([x.first[1:end-1]..., "isnull"] => true)
+  suffix == "isnull" && _check_fixed_shape_lookup(suffix, x.second)   # "'isnull' takes true or false, got a Nothing"
+  _refuse_null_filter_value(x.first, suffix, T === Nothing ? "nothing" : "missing")
+end
+# The negated lookups (`@ne`, `@nin`, and the negated twins of the pattern and range lookups, #207): the NULL test
+# their caller means is `@isnull => false` (IS NOT NULL).
+const _NULL_NEGATED_LOOKUPS = ("ne", "nin", "nrange", "ncontains", "nicontains", "niexact", "niunaccent_contains",
+                               "niunaccent_exact", "nstartswith", "nistartswith", "nendswith", "niendswith", "nregex",
+                               "niregex")
+@noinline function _refuse_null_filter_value(path::Vector{String}, suffix::String, spelling::String)
+  lookup = join(path, "__@")
+  column = join(path[1:end-1], "__@")
+  test = suffix in _NULL_NEGATED_LOOKUPS ? "false" : "true"
+  throw(FilterError("Error in filter '$(lookup)': `$(spelling)` is SQL NULL, and '$(suffix)' against NULL matches no " *
+                    "row. To test for NULL, filter with \e[4m\e[32m\"$(column)__@isnull\" => $(test)\e[0m instead."))
+end
+# #1878: a `@range`/`@nrange` bound that is `nothing`/`missing`, in a Tuple or a Vector. A comparison with NULL is NULL,
+# neither true nor false, so `BETWEEN 1 AND NULL` does not mean the open-ended range a caller reaches for it to mean. One refusal for both
+# spellings, so a Tuple and a Vector of the same bounds still get the same answer.
+@noinline function _refuse_null_range_bound(path::Vector{String})
+  lookup = join(path, "__@")
+  column = join(path[1:end-1], "__@")
+  throw(FilterError("Error in filter '$(lookup)': a range bound cannot be `nothing`/`missing` (SQL NULL): a comparison " *
+                    "with NULL is NULL, neither true nor false, so the range would not mean what it says. For an open-ended range filter " *
+                    "with \e[4m\e[32m\"$(column)__@gte\"\e[0m or \e[4m\e[32m\"$(column)__@lte\"\e[0m; to test for NULL, " *
+                    "\e[4m\e[32m\"$(column)__@isnull\" => true\e[0m."))
+end
+_has_null_bound(values::Union{Tuple,AbstractVector})::Bool = any(v -> v === nothing || v === missing, values)
 # `Sockets.IPAddr` (#28): a network-address field takes one on write, so a filter — and the lookup
 # `get_or_create` builds from its pairs — must take one too. It used to fall off this ladder as a raw
 # `MethodError`, and `get_or_create` failed on a hit where `create` succeeded. Taken as its printed
@@ -209,6 +246,8 @@ end
 function _get_pair_to_oper(x::Pair{String,T}) where T<:Union{AbstractString,Number,Bool,Dates.Date,Dates.DateTime,Dates.TimeType,Dates.Period,Dates.CompoundPeriod}
   return _get_pair_to_oper(String.(split(x.first, "__@")) => x.second)
 end
+# #1878: the NULL arm's twin, as the vector arms keep one (not reachable from `_check_filter`, which splits first).
+_get_pair_to_oper(x::Pair{String,T}) where T<:Union{Nothing,Missing} = _get_pair_to_oper(String.(split(x.first, "__@")) => x.second)
 # A FLAT `Vector{UInt8}` is one binary payload, not a list of small numbers (#596).
 #
 # `UInt8 <: Number`, so a byte payload used to land in the vector arm below, whose every branch
@@ -414,6 +453,7 @@ function _get_pair_to_oper(x::Pair{Vector{String},<:AbstractVector})
   # `Vector{Union{Nothing, String}}`). In a filter value a NULL element is spelled `missing` — except
   # in an array lookup, which takes no NULL element in either spelling (`_refuse_null_array_element`).
   _lookup_segment(x.first) in ARRAY_CONTAINMENT_OPERATORS && _refuse_null_array_element(x.second, lookup)
+  _lookup_segment(x.first) in ("range", "nrange") && any(isnothing, x.second) && _refuse_null_range_bound(x.first)   # #1878
   any(isnothing, x.second) && throw(FilterError(
     "Error in filter '$(lookup)': a filter value cannot hold `nothing`; write a NULL element as " *
     "`missing` — \e[4m\e[32m\"$(path)\" => [\"SOFT\", missing]\e[0m."))
@@ -453,6 +493,7 @@ function _vector_oper_from_suffix(x::Pair{Vector{String},<:AbstractVector})
     if length(x.second) != 2
       throw(FilterError("Error in filter, '$(suffix)' operator requires exactly 2 values, got $(length(x.second))"))
     end
+    _has_null_bound(x.second) && _refuse_null_range_bound(x.first)   # #1878
     return OperObject(operator=PormGsuffix[suffix], values=x.second, column=_path_sqlfield(x.first[1:end-1]))
   elseif suffix in ("has_any_keys", "has_keys")
     # #27: JSONB overlap operators (?| / ?&) take an array of keys; the render branch binds the
@@ -499,6 +540,13 @@ function _get_pair_to_oper(x::Pair{Vector{String},<:NamedTuple})
 end
 function _get_pair_to_oper(x::Pair{Vector{String},Tuple{T,T}}) where T
   if _lookup_segment(x.first) in ("range", "nrange")   # #207: nrange = NOT BETWEEN, same 2-value shape
+    # #1878: a NULL bound, and a pair of a type no bound can be (`(:a, :b)`), raised Base's `MethodError` converting the
+    # bounds into the `OperObject`.
+    T <: Union{Nothing,Missing} && _refuse_null_range_bound(x.first)
+    # An IP address pair and a pair of column expressions take the Vector spelling's arm (the IP list's text, the
+    # "a list right-hand side holds literal values" refusal), so the Tuple and the Vector of the same bounds agree.
+    T <: Union{Sockets.IPAddr,SQLType,SQLObject} && return _get_pair_to_oper(x.first => [x.second[1], x.second[2]])
+    T <: _RANGE_BOUND || _refuse_filter_value_type(x.first, x.second[1])
     return OperObject(operator=PormGsuffix[x.first[end]], values=[x.second[1], x.second[2]], column=_path_sqlfield(x.first[1:end-1]))
   elseif _lookup_segment(x.first) in ARRAY_CONTAINMENT_OPERATORS
     _refuse_array_lookup_tuple(x)
@@ -506,6 +554,9 @@ function _get_pair_to_oper(x::Pair{Vector{String},Tuple{T,T}}) where T
     _raise_invalid_filter_operator(x.first, "tuple", ["range", "nrange"])
   end
 end
+# The types a range bound can be: the non-NULL element types the vector arm takes (a string arrives as a `String`,
+# `_normalize_filter_pair`).
+const _RANGE_BOUND = Union{AbstractString,Number,Bool,Dates.TimeType,Dates.Period,Dates.CompoundPeriod,Base.UUID,AbstractVector{UInt8}}
 # #28: every other Tuple — three elements, one, mixed types (`("SOFT", "MEDIUM", "HARD")`, `(12,)`,
 # `("S", 1)`). None matched a method, so each leaked a raw `MethodError` naming this function. Strictly
 # less specific than the 2-tuple arm above, so it only catches what that arm does not.
@@ -527,6 +578,21 @@ end
 function _range_pair_of_two_types(x::Pair{Vector{String},<:Tuple})
   lo, hi = x.second[1], x.second[2]
   lookup = join(x.first, "__@")
+  _has_null_bound(x.second) && _refuse_null_range_bound(x.first)   # #1878: `(1, missing)`, as `[1, missing]` is
+  # #1878: two numbers are promoted as Julia's vector literal promotes them (`(1, 2.5)` is `[1, 2.5]`, a `Vector{Float64}`;
+  # `(1, Int32(10))` is a `Vector{Int64}`), so a Tuple and a Vector of the same bounds take the same arm and build the same
+  # SQL and parameters. `Base.vect` is that literal, so the rule is the literal's, not one restated here. A promotion that
+  # cannot hold both bounds (`(-1, UInt(5))`) is the literal's `InexactError` too, refused as the duration overflow is.
+  if lo isa Number && hi isa Number
+    promoted = try
+      Base.vect(lo, hi)
+    catch e
+      e isa InexactError || rethrow()
+      throw(FilterError("Error in filter '$(lookup)': the range's bounds ($(_range_bound_type(lo)), " *
+                        "$(_range_bound_type(hi))) have no common type that holds both. Write both bounds as one type."))
+    end
+    return _get_pair_to_oper(x.first => promoted)
+  end
   a, b = _range_bound_type(lo), _range_bound_type(hi)
   # Both the sum of a fixed `CompoundPeriod` and the promotion can overflow the finer unit, so both are inside the `try`.
   pair = try
@@ -572,6 +638,22 @@ end
 function _get_pair_to_oper(x::Pair{Vector{String},Date})
   _get_pair_to_oper(x.first => x.second |> string)
 end
+# #1878: a value of a type no arm above takes — a `Symbol`, a `Char`, a `Set`, a struct of the caller's. It fell off this
+# ladder as Base's `MethodError` naming this function, on every path and engine, which a `catch e isa PormGError` does not
+# catch and a trimmed build cannot tell from a missing compiled target (#1668). Refused naming the value's TYPE, never the
+# value (#971), and the values a filter takes. Strictly less specific than every arm above, so it catches only what they
+# miss; it is an arm of this pair ladder, not of the formatter walk (#1843).
+_get_pair_to_oper(x::Pair{Vector{String},T}) where T = _refuse_filter_value_type(x.first, x.second)
+@noinline function _refuse_filter_value_type(path::Vector{String}, @nospecialize(value))
+  kind = _filter_value_type_name(value)
+  hint = value isa Symbol ? " A Symbol is not text: pass a String (`String(s)`)." :
+         value isa SQLText ? " A `Value(…)` is a literal for a projection or an expression; a filter takes the plain value." : ""
+  throw(FilterError("Error in filter '$(join(path, "__@"))': a value of type $(kind) is not a filter value. A filter " *
+                    "value is a string, a number, a Bool, a date or time, a period, a UUID or an IP address; a Vector of " *
+                    "those (`@in`, `@range`) or a 2-tuple (`@range`); `nothing`/`missing` (SQL NULL); a column " *
+                    "expression (`F`, a function, `Subquery`) or a query (`@in`); or a Dict/NamedTuple (`@jcontains`).$(hint)"))
+end
+_filter_value_type_name(@nospecialize(v))::String = string(nameof(typeof(v)))   # refusal-value-ok: the type's name, not the value
 
 
 
@@ -592,7 +674,8 @@ function _normalize_filter_pair(values::AbstractVector)
   return [v isa AbstractString ? String(v) : _interval_period(v) for v in values]
 end
 _normalize_filter_pair(value::Interval) = value.period
-_normalize_filter_pair(values::Tuple) = map(_interval_period, values)
+# #1878: a Tuple's strings become `String` as a Vector's do, so `(p[1], p[2])` over `split` pieces ranges as `[p[1], p[2]]`.
+_normalize_filter_pair(values::Tuple) = map(v -> v isa AbstractString ? String(v) : _interval_period(v), values)
 _interval_period(@nospecialize(v)) = v isa Interval ? v.period : v
 _normalize_filter_pair(value) = value
 

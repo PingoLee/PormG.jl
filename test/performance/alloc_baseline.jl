@@ -8,13 +8,23 @@
 ## and Julia version, and compares. It is not in the unit suite and not a CI gate: the numbers move
 ## between Julia versions and machines, so only a same-machine before/after comparison means anything.
 ##
-## Same checkout path, too (#1738). The same source allocates differently depending on the path it is
-## checked out at: a 0.2 KiB step on some queries, reproduced with byte-identical `src/` in two worktrees.
-## So run "before" and "after" from ONE worktree: check out the base's sources there
-## (`git checkout origin/main -- src/`), run, restore the branch's (`git checkout HEAD -- src/`, or copy
-## the edited files back), and run again. Not `git stash`: it restores HEAD, not the base, and the stash
-## list is shared by every worktree of the repository. Interleave the two sides (before, after, after,
-## before) and record the load average. Even then, do not attribute a difference of 0.2 KiB or less.
+## The checkout path (#1738). Byte-identical sources once measured 0.1–0.2 KiB apart on some queries from two
+## worktrees. At 10a87a265 it reproduces (four queries), and the short path allocates MORE, so it is no string built
+## from the path. Profile.Allocs of the two-hop join's build, diffed by frame, finds the whole step: five 32-byte
+## `Vector{String}` allocations from the `collect` of a filtered comprehension (`_covers_unique_key`), made in one
+## checkout's compiled code and not the other's, whose stacks otherwise differ only in the package image's symbol
+## names. So the difference tracks the precompiled image each checkout builds, not the path. (The other three
+## queries were not profiled.) At 020c94eb4 the path changes no allocation figure below: identical from a
+## 19-character and a 165-character path, on Julia 1.13.4 and 1.13.3, rounds interleaved. But two builds of the SAME
+## source in the SAME worktree (main's sources checked out, a recompile between them) still put those four figures
+## 0.1–0.2 KiB apart (two-hop join 32.8 vs 33.0 KiB): the step comes with each precompile, not with the path. So
+## compare like this:
+##   - Run "before" and "after" from ONE worktree, which removes the path as a variable. Check out the base's sources
+##     there (`git checkout origin/main -- src/`), run, restore the branch's (`git checkout HEAD -- src/`, or copy the
+##     edited files back), and run again. Not `git stash`: it restores HEAD, not the base, and the stash list is
+##     shared by every worktree of the repository.
+##   - Interleave the two sides (before, after, after, before) and record the load average.
+##   - Do not attribute a difference of 0.2 KiB or less without the frames that make it (Profile.Allocs).
 ##
 ## For each query below, two phases:
 ##   build — the chain from `M.Model.objects` to its terminal with `show_query = :sql`: the queryset,

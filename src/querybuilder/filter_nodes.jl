@@ -118,18 +118,6 @@ end
 # The outside filter is applied by the caller (`_render_filter_oper`), which knows whether the queryset read the outer
 # row. `IS NOT NULL` binds nothing, so the parameters keep their order. An `@in` queryset needs nothing: a NULL there
 # never matches.
-# #1893: the refusal above, on the engine that departs. Names the engine at hand and the spelling that works: select the
-# keys with the read (which leaves the NULLs out correctly), then write by them.
-@noinline function _refuse_correlated_nin_mutation(instruc::SQLInstruction)
-  engine = _backend_name(instruc.connection)
-  throw(QueryBuildError(
-    "An update or delete filtered by a correlated `@nin` subquery (one with an OuterRef) over a slice, an aggregate or " *
-    "an expression cannot leave the subquery's NULLs out on $(engine): $(engine) reads such a subquery again as the " *
-    "statement writes, so it would select rows the same filter does not select when read. Read the keys first, " *
-    "e.g. \e[4m\e[32mids = [r[:resultid] for r in query.values(\"resultid\").list()]\e[0m, then filter the write " *
-    "with \e[4m\e[32m\"resultid__@in\" => ids\e[0m (#1893)."))
-end
-
 function _nin_members(rhs::SQLObjectHandler)::Tuple{SQLObjectHandler,Union{Nothing,String}}
   label = Base.first(_subquery_projection_labels(rhs))
   values = rhs.object.values
@@ -142,6 +130,30 @@ function _nin_members(rhs::SQLObjectHandler)::Tuple{SQLObjectHandler,Union{Nothi
   members = _terminal_copy(rhs)
   _filter!(members.object, (Pair{String,Bool}(string(path, "__@isnull"), false),))
   return (members, nothing)
+end
+
+# #1893: an UPDATE or DELETE that reads a correlated `@nin` subquery through the NULL guard's derived table, on an engine
+# that reads such a derived table again as the statement writes (`_mutation_rereads_correlated_derived_table`). The
+# write is the statement being built or any one it is nested in (an `Exists` or another subquery of a write is built as
+# a query of its own, with `mutation = false`), so the chain of outer queries is walked.
+function _within_mutation(instruc::SQLInstruction)::Bool
+  i = instruc
+  while i !== nothing
+    i.mutation && return true
+    i = i.outer
+  end
+  return false
+end
+# The refusal names the engine at hand and the spelling that works: read the keys (the read leaves the NULLs out
+# correctly), then write by them.
+@noinline function _refuse_correlated_nin_mutation(instruc::SQLInstruction)
+  engine = _backend_name(instruc.connection)
+  throw(QueryBuildError(
+    "An update or delete filtered by a correlated `@nin` subquery (one with an OuterRef) over a slice, an aggregate or " *
+    "an expression is refused on $(engine): leaving the subquery's NULLs out takes a derived table, which $(engine) " *
+    "reads again as the statement writes, so over the table being written it would select rows a read of the same " *
+    "filter does not. Read the primary keys with the same filter first, then filter the write with " *
+    "\e[4m\e[32m\"pk__@in\" => ids\e[0m (#1893)."))
 end
 
 function _resolve_outer_ref_field_name(ref::OuterRefObject, outer::SQLInstruction)::String
@@ -1856,8 +1868,8 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
     correlated = _lazy_length(instruc.outer_refs) != correlated_before
     # #1893: in an UPDATE or DELETE, an engine that reads a correlated derived table again as the statement writes
     # would select rows a read of the same filter does not (`_mutation_rereads_correlated_derived_table`): refused.
-    nin_wrap !== nothing && correlated && instruc.mutation &&
-      _mutation_rereads_correlated_derived_table(instruc.connection) && _refuse_correlated_nin_mutation(instruc)
+    nin_wrap !== nothing && correlated && _mutation_rereads_correlated_derived_table(instruc.connection) &&
+      _within_mutation(instruc) && _refuse_correlated_nin_mutation(instruc)
     if nin_wrap !== nothing && (!correlated || _derived_table_reads_outer_row(instruc.connection))
       label = quote_identifier(nin_wrap, instruc.connection)
       placeholders = string("SELECT ", label, " FROM (", placeholders, ") AS ",

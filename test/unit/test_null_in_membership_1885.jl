@@ -316,12 +316,20 @@ end
     writes = (("delete", () -> R.objects.filter("grid__@nin" => corr_sub()).delete(show_query = :sql)),
               ("update", () -> R.objects.filter("grid__@nin" => corr_sub()).update("grid" => 0; show_query = :sql)),
               ("slice", () -> R.objects.filter("grid__@nin" => R.objects.filter("driverid" => OuterRef("driverid")).
-                                  values("position").order_by("resultid").limit(3)).delete(show_query = :sql)))
+                                  values("position").order_by("resultid").limit(3)).delete(show_query = :sql)),
+              ("Qor", () -> R.objects.filter(Qor("grid__@nin" => corr_sub(), "grid" => 1)).delete(show_query = :sql)),
+              # Nested: the `@nin` is correlated to an `Exists` subquery that the DELETE reads; the subquery is built
+              # as a query of its own (`mutation = false`), so the refusal walks the outer queries.
+              ("nested", () -> R.objects.filter(PormG.QueryBuilder.Exists(_NIM_D.objects.filter("driverid" => OuterRef("driverid"),
+                                  "number__@nin" => R.objects.filter("driverid" => OuterRef("driverid")).values("m" => Max("position"))))).
+                                  delete(show_query = :sql)),
+              ("bulk_update filters", () -> PormG.QueryBuilder.bulk_update(R.objects, [(resultid = 1, grid = 2)];
+                                  columns = ["grid"], filters = ["grid__@nin" => corr_sub()], show_query = :sql)))
     for (name, write) in writes
       msg = refusal(_NIM_MY, write)
       @test (name, msg !== nothing && startswith(msg, "An update or delete filtered by a correlated `@nin` subquery") &&
-             occursin("on MySQL: MySQL reads such a subquery again", msg) && occursin("\"resultid__@in\" => ids", msg)) ==
-            (name, true)
+             occursin("is refused on MySQL: leaving the subquery's NULLs out takes a derived table, which MySQL reads again", msg) &&
+             occursin("\"pk__@in\" => ids", msg)) == (name, true)
       for conn in (_NIM_PG, _NIM_SL)
         @test (name, typeof(conn), refusal(conn, write)) == (name, typeof(conn), nothing)
       end

@@ -2641,11 +2641,17 @@ else
     @test only(methods(QB.validate_field_data)).nospecialize != 0
     @test isempty(_dynamic_calls_kw(QB.validate_field_data, (M.ModelType, String, Any, String)))
     if has(:_validate_field_value_at)
+      # #1859: the walk takes the column's check (`_ValueCheck`); the 5-argument form, a single-row write's, decides it
+      # and calls the walk. Both are pinned: the wrapper makes no dynamic call, and the walk's arms are pinned at the
+      # walk's own signature.
+      VC = QB._ValueCheck
+      @test isempty(_dynamic_calls(QB._value_check, (M.AnyField,)))   # #1859: the decision itself is static
       @test isempty(_dynamic_calls(QB._validate_field_value_at, (M.ModelType, String, M.AnyField, Any, String)))
-      @test length(_dynamic_calls(QB._validate_field_value_other, (M.ModelType, String, M.AnyField, Any, String))) == 1
+      @test isempty(_dynamic_calls(QB._validate_field_value_at, (M.ModelType, String, M.AnyField, VC, Any, String)))
+      @test length(_dynamic_calls(QB._validate_field_value_other, (M.ModelType, String, M.AnyField, VC, Any, String))) == 1
       for T in literal_types
-        @test isempty(_dynamic_calls(QB._validate_field_value_at, (M.ModelType, String, M.sIntegerField, T, String)))
-        @test not_open(QB._validate_field_value_at, (M.ModelType, String, M.sIntegerField, T, String), "_validate_field_value_other")
+        @test isempty(_dynamic_calls(QB._validate_field_value_at, (M.ModelType, String, M.sIntegerField, VC, T, String)))
+        @test not_open(QB._validate_field_value_at, (M.ModelType, String, M.sIntegerField, VC, T, String), "_validate_field_value_other")
       end
     end
 
@@ -3498,7 +3504,8 @@ else
 
     # Validate, format and bind: one compiled method each, through `create`'s walks.
     vm = only(methods(QB._validate_bulk_cell))
-    @test nospec(vm, 4) && occursin("_validate_field_value_at(model, String(field), f_meta, value, String(op))", eb_src)
+    # (#1859: the value is the fifth argument, after the column's check, decided once per column.)
+    @test nospec(vm, 5) && occursin("_validate_field_value_at(model, String(field), f_meta, check, value, String(op))", eb_src)
     @test nospec(only(methods(QB._format_bulk_cell)), 4)
     @test occursin("push!(placeholders, _bind_written_value!(parameters, cell)::String)", bi_src)
     @test !occursin("add_parameter!(parameters, cell)", bi_src)

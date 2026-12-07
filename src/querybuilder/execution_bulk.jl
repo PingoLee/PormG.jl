@@ -2167,6 +2167,7 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
     # element type as it goes, through code a trimmed image does not have (`MissingCodeError` in
     # `collect_to_with_first!`).
     metas = Models.AnyField[_validate_field_name(model, field, "bulk_insert"; allow_primary_key = true) for field in fields_df]
+    checks = _ValueCheck[_value_check(m) for m in metas]   # #1859: each column's value check, decided once
     sources = AbstractVector[_bulk_column(df, mapping[field]) for field in fields_df]
 
     results = []
@@ -2200,7 +2201,7 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
           # Validation checks consistent with single insert(), row by row, so the first row that
           # fails is the one reported, by its row and field (#875).
           for (j, field) in enumerate(fields_df)
-            _validate_bulk_cell(model, field, metas[j], _bulk_cell(sources[j], index), "bulk_insert", index)
+            _validate_bulk_cell(model, field, metas[j], checks[j], _bulk_cell(sources[j], index), "bulk_insert", index)
           end
 
           # Format the whole row before keeping any of it, so the PostgreSQL columns never go ragged.
@@ -2495,11 +2496,12 @@ _copy_duration(f_meta, @nospecialize(value)) =
   f_meta isa Models.sDurationField && value isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(value) : value
 function _format_copy_column(model::PormGModel, field::AbstractString, f_meta, source::AbstractVector,
                              first_row::Int, nrows::Int)
+  check = _value_check(f_meta)   # #1859: the column's value check, decided once for the chunk
   return map(1:nrows) do offset
     row_index = first_row + offset - 1
     value = source[row_index]
     try
-      _validate_field_value(model, field, f_meta, value, "bulk_copy")
+      _validate_field_value_at(model, String(field), f_meta, check, value, "bulk_copy")   # the typed walk, as the other writers
       # `_bulk_copy_cell` translates a binary payload into PostgreSQL's hex input syntax; every
       # other value passes through unchanged (#296). A collection is refused first, as in every
       # other writer (#712): the stream would otherwise carry its text as the column's.
@@ -2770,10 +2772,10 @@ _bulk_cell_error(e::InvalidValueError, op::AbstractString, model::PormGModel, fi
 # `AbstractVector` column untyped, so a call specialized on it had no compiled target in a trimmed image, and the row
 # loop's `catch` then reported whatever its own depuration pass raised. `_validate_field_value_at` runs the same
 # `_validate_field_value` at the value's concrete type.
-function _validate_bulk_cell(model::PormGModel, field::AbstractString, f_meta, @nospecialize(value), op::AbstractString,
-                             row_index::Integer)
+function _validate_bulk_cell(model::PormGModel, field::AbstractString, f_meta, check::_ValueCheck, @nospecialize(value),
+                             op::AbstractString, row_index::Integer)
   try
-    _validate_field_value_at(model, String(field), f_meta, value, String(op))
+    _validate_field_value_at(model, String(field), f_meta, check, value, String(op))
   catch e
     e isa InvalidValueError && throw(_bulk_cell_error(e, op, model, field, row_index))
     rethrow()
@@ -3459,6 +3461,7 @@ function _bulk_update_frame(work::SQLObjectHandler, model::PormGModel, settings,
   # vector took its element type from its values at run time, and the chunk loop's closure, which captures them, was a
   # type a trimmed image could not name (`_array_for_inner(::DataType, …)`). Same elements, in the same order.
   set_metas = Models.AnyField[_validate_field_name(model, field, "bulk_update"; allow_primary_key = false) for field in set_fields]
+  set_checks = _ValueCheck[_value_check(m) for m in set_metas]   # #1859: each column's value check, decided once
   set_sources = AbstractVector[_bulk_column(df, mapping[field]) for field in set_fields]
   joined_metas = Models.AnyField[model.fields[field] for field in joined_columns]
   joined_sources = AbstractVector[_bulk_column(df, mapping[field]) for field in joined_columns]
@@ -3481,7 +3484,7 @@ function _bulk_update_frame(work::SQLObjectHandler, model::PormGModel, settings,
       try
         # Validation checks consistent with single update(), on the SET columns only
         for (j, field) in enumerate(set_fields)
-          _validate_bulk_cell(model, field, set_metas[j], _bulk_cell(set_sources[j], index), "bulk_update", index)
+          _validate_bulk_cell(model, field, set_metas[j], set_checks[j], _bulk_cell(set_sources[j], index), "bulk_update", index)
         end
 
         # Format the whole row before keeping any of it, so the PostgreSQL columns never go ragged.

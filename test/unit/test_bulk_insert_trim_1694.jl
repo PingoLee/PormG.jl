@@ -173,7 +173,7 @@ end
                _BIT_M.Decimals.Decimal(0, 150, -1), _BIT_M.Decimals.Decimal(0, 123456, -1), [1, 2], :sym]
   for field in ("year", "name", "date", "round", "created_at", "token", "points"), v in values
     f_meta = model.fields[field]
-    @test (field, repr(v), _bit_validate_outcome(() -> _BIT_QB._validate_bulk_cell(model, field, f_meta, v, "bulk_insert", 3))) ==
+    @test (field, repr(v), _bit_validate_outcome(() -> _BIT_QB._validate_bulk_cell(model, field, f_meta, _BIT_QB._value_check(f_meta), v, "bulk_insert", 3))) ==
           (field, repr(v), _bit_validate_outcome(() -> old(field, v)))
   end
 end

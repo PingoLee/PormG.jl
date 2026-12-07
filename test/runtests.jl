@@ -281,6 +281,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "The Insert's Read-Back Decodes as It Reads (#1599)" include("unit/test_insert_read_back_decoder.jl")
     @testset "A Timestamp in PormG's Text Is Parsed at Concrete Types (#1599)" include("unit/test_timestamp_parser.jl")
     @testset "bulk_insert's Typed Walks Return What They Replace (#1599)" include("unit/test_bulk_insert_trim_1694.jl")
+    @testset "Bulk-Write Validation Decides Each Column's Value Check Once (#1859)" include("unit/test_bulk_validator_per_column_1859.jl")
     @testset "A Server Result Decodes as create Read It (#1599)" include("unit/test_server_write_trim_1614.jl")
     @testset "A Comparison Filter and an order_by Render as Before (#1599)" include("unit/test_read_filters_trim_1599.jl")
     @testset "The Bulk Error Pass Names the Same Cell (#1599)" include("unit/test_bulk_refusal_trim_1694.jl")

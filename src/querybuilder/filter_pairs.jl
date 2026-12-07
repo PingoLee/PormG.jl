@@ -708,8 +708,8 @@ _normalize_filter_pair(value) = value
 # row under `@nin`; #1885 then dropped the element (Django's `In` rule), which silently ignored what the caller wrote.
 # Now the list is split at the one point every pair spelling passes through (`filter`, `Q`/`Qor`, `When`, a join
 # condition, an alias, a CTE or joined-copy key), before the `_get_pair_to_oper` ladder:
-#   `@in [1, missing]`  → `(<col> IN (1) OR <col> IS NULL)`        (a `QorObject` of the two predicates)
-#   `@nin [1, missing]` → `(<col> NOT IN (1) AND <col> IS NOT NULL)` (a `QObject`)
+#   `@in [1, missing]`  → `(<col> IN (…) OR <col> IS NULL)`        (a `QorObject` of the two predicates)
+#   `@nin [1, missing]` → `(<col> NOT IN (…) AND <col> IS NOT NULL)` (a `QObject`)
 #   `@in [missing]`     → `<col> IS NULL`, `@nin [missing]` → `<col> IS NOT NULL`
 # The NULL test is the pair `"<col>__@isnull" => true/false`, built as the `"col" => nothing` arm builds it, so every
 # path gets exactly what that pair gets. Decided by the element type first: a list that cannot hold NULL is passed on

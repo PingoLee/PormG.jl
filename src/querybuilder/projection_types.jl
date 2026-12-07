@@ -54,7 +54,7 @@ function _resolve_having_filter_value(alias::MemoKey, @nospecialize(raw_value), 
   # the WHERE path for any column-less expression.
   formatter === nothing && return raw_value
   formatted_value = _guarded_format(formatter, raw_value, operator, alias[2],
-                                    _formatter_type_label(formatter);
+                                    _formatter_type_label(formatter), instruc.connection;
                                     subject = "projection alias")
   # #654: a range is two scalars formatted as one iterable lookup, so the SQLite native-value rule
   # applies per operand — exactly what each would get as the right-hand side of a `@gte`/`@lte`.

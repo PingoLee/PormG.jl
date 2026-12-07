@@ -1444,6 +1444,62 @@ end
     @test isequal(outcome(() -> kept(Dates.Quarter(2), Dates.Month(6))), outcome(() -> kept(Dates.Month(6), Dates.Month(6))))
   end
 
+  # #1886 — PostgreSQL keeps intervals to the microsecond and rounded a sub-microsecond part silently: in a filter on a
+  # `DurationField` (the value bound as its text), in a duration string, and in date arithmetic (`make_interval(secs =>
+  # 4.0e-7)`). It now refuses the inexact count with #1877's message, on every position; SQLite and MySQL keep their
+  # documented rounding (#881, #900) and build. The oracles do not depend on the engine: an exact count returns the rows
+  # its microseconds return; `lap > lap - 3 µs` holds for every non-NULL lap where the engine keeps microseconds.
+  @testset "a sub-microsecond duration is refused on PostgreSQL, an exact one is its microseconds (#1886)" begin
+    lap(f) = (q = M.Result.objects; f(q); q.count())
+    outcome(f) = try
+      f(); :built
+    catch e
+      e isa PormG.InvalidValueError || rethrow()
+      occursin("not a whole number of microseconds", PormG._emsg(sprint(showerror, e); color = false)) ? :refused : e
+    end
+    departs = by_engine(postgres = :refused, sqlite = :built, mysql = :built)
+    ns, us = Dates.Nanosecond, Dates.Microsecond
+    positions = (
+      () -> lap(q -> q.filter("fastestlaptime" => ns(1500))),
+      () -> lap(q -> q.filter("fastestlaptime__@gt" => ns(1500))),
+      () -> lap(q -> q.filter("fastestlaptime__@in" => [ns(2500)])),
+      () -> lap(q -> q.filter("fastestlaptime__@range" => [ns(2001), ns(2400)])),
+      () -> lap(q -> q.filter(Q("fastestlaptime__@lt" => ns(2500)))),
+      () -> lap(q -> q.filter("fastestlaptime" => "00:00:00.0000015")),
+      () -> lap(q -> (q.values("raceid", "m" => Max("fastestlaptime")); q.filter("m__@gt" => ns(1500)))),
+      () -> lap(q -> q.filter("fastestlaptime__@gt" => F("fastestlaptime") - ns(400))),
+      () -> (q = M.Race.objects; q.filter("result__fastestlaptime__@gt" => ns(1500)); q.distinct(); q.count()),
+    )
+    for (i, f) in enumerate(positions)
+      @test (i, outcome(f)) == (i, departs)
+    end
+    # An exact count filters and computes as its microseconds, on every engine.
+    @test lap(q -> q.filter("fastestlaptime__@gt" => ns(3000))) == lap(q -> q.filter("fastestlaptime__@gt" => us(3)))
+    @test lap(q -> q.filter("fastestlaptime__@in" => [ns(83_000_000_000)])) ==
+          lap(q -> q.filter("fastestlaptime__@in" => [us(83_000_000)]))
+    nonnull = lap(q -> q.filter("fastestlaptime__@isnull" => false))
+    @test nonnull > 0
+    # Computed and read back: `lap + Nanosecond(3000)` is `lap + Microsecond(3)`, row for row.
+    plus(d) = (q = M.Result.objects; q.filter("fastestlaptime__@isnull" => false, "raceid__year" => 2009);
+               q.values("resultid", "v" => F("fastestlaptime") + d); q.order_by("resultid"); (q |> DataFrame).v)
+    @test isequal(plus(ns(3000)), plus(us(3))) && !isempty(plus(us(3)))
+    shifted = lap(q -> q.filter("fastestlaptime__@gt" => F("fastestlaptime") - ns(3000)))
+    @test shifted == lap(q -> q.filter("fastestlaptime__@gt" => F("fastestlaptime") - us(3)))
+    # Every non-NULL lap exceeds itself minus 3 µs where the engine keeps microseconds; SQLite counts arithmetic in
+    # milliseconds and rounds 3 µs to 0 (#881), so there no lap exceeds itself.
+    @test shifted == by_engine(postgres = nonnull, sqlite = 0, mysql = nonnull)
+    # A write of an inexact string or of `F(…) + Nanosecond(1500)` is refused before any SQL on PostgreSQL. The filter
+    # matches no row, so where it builds (SQLite, MySQL) nothing is written either.
+    write(v) = try
+      q = M.Result.objects; q.filter("resultid" => 0); q.update("fastestlaptime" => v); :built
+    catch e
+      e isa PormG.InvalidValueError || rethrow()
+      occursin("not a whole number of microseconds", PormG._emsg(sprint(showerror, e); color = false)) ? :refused : e
+    end
+    @test write("00:00:00.0000015") == departs
+    @test write(F("fastestlaptime") + ns(1500)) == departs
+  end
+
   # #882 — an IntegerField beside a date is a whole number of days on both engines. SQLite used to
   # subtract it from the YEAR. The oracle is the same shift in Julia over the same rows.
   @testset "an integer column shifts a date by whole days (#882)" begin

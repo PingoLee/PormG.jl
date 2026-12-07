@@ -677,7 +677,10 @@ end
 _render_duration_value(@nospecialize(d::_DurationOperand), instruc::SQLInstruction)::Tuple{String,_RenderKind} =
   _duration_value_sql(instruc.connection, Base.inferencebarrier(d), instruc)
 function _duration_value_sql(@nospecialize(conn::PormGPostgres), @nospecialize(d::_DurationOperand), instruc::SQLInstruction)::Tuple{String,_RenderKind}
-  args = _pg_interval_args(_decompose_period(d isa Interval ? d.period : d), instruc)
+  # #1886: its `Nanosecond` parts take the #1877 table's rule first, so an inexact count is refused where its fraction of
+  # a second reached `make_interval(secs => …)` as a float the server rounded; `_decompose_period` serves every engine
+  # and is unchanged.
+  args = _pg_interval_args(_decompose_period(_pg_exact_nanoseconds(d isa Interval ? d.period : d)), instruc)
   return "make_interval($(something(args, "")))", CInterval(_has_calendar_part(d))   # #1583
 end
 _duration_value_sql(@nospecialize(conn::PormGSQLite), @nospecialize(d::_DurationOperand), instruc::SQLInstruction)::Tuple{String,_RenderKind} =
@@ -1747,7 +1750,10 @@ const _TEMPORAL_PAIR_REFUSED_OPERATIONS = ("+", "*", "/")
 function _render_date_period_arithmetic(v::FExpression, instruc::SQLInstruction)::Tuple{String,_RenderKind}
   lhs, rhs = _fexpr_left(v), _fexpr_right(v)   # #1599 layer 5: untyped, see `_fexpr_left`
   period = rhs isa Interval ? rhs.period : rhs
-  comps  = _decompose_period(period)
+  # #1886: decomposed from the period the engine computes with (`_arith_period`): on PostgreSQL the #1877 table, so
+  # `F("lap") - Nanosecond(400)` is refused where `make_interval(secs => 4.0e-7)` subtracted nothing; SQLite and MySQL
+  # keep the period, which they count in their own unit below (#881, #900).
+  comps  = _decompose_period(_arith_period(instruc.connection, period))
 
   # Resolve the left side FIRST — see `_render_temporal_shift`'s note on why the order is the fix.
   left_side, left_kind = _render_left_typed(lhs, v.operation, instruc)
@@ -1969,7 +1975,8 @@ function _set_update_query_operand(operand::Any, field_name::Any, operation::Str
     # kind overrode the column's (#801): the column's `type` would name a formatter not used.
     return _add_formatted_parameter!(instruc,
       _guarded_format(formatter, operand, operation, field_name,
-                      f !== nothing && formatter === f.formatter ? f.type : _formatter_type_label(formatter)),
+                      f !== nothing && formatter === f.formatter ? f.type : _formatter_type_label(formatter),
+                      instruc.connection),
       sql_type)
   elseif isa(operand, String)
     # Check if it's a field reference

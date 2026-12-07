@@ -747,10 +747,23 @@ _opt_label(@nospecialize(x))::Union{Nothing, String} = x === nothing ? nothing :
 # #1599 layer 5: the formatter is a field's `formatter::Function`, an abstract type, so the one compiled
 # body takes it, the value and the labels unspecialized; specialized on them, the call had no compiled
 # target in a trimmed image. The call through the formatter stays a run-time dispatch (layer 3's).
+#
+# #1886: the one point every filter value on a duration passes through — a column, a relation path, a `Q`/`Qor` or
+# `When` term, an `@in` element, a `@range` bound, an aggregate alias (HAVING), `F("lap") > Nanosecond(…)` — so the
+# PostgreSQL rule for a duration's text is applied here, to what `format_duration_sql` returned
+# (`_check_filter_duration`): a sub-microsecond part is refused, located like any other refusal of the value, where the
+# server rounded it and the filter matched the wrong rows. `conn` is the statement's engine, from the sites that can
+# format a duration (`nothing` elsewhere): positional, not a keyword, since a keyword typed by the engine union made the
+# keyword call dynamic (`Core.kwcall`, a trimmed build's wall); positional, the engine call splits over the union.
 _guarded_format(@nospecialize(formatter), @nospecialize(values), operator::AbstractString, @nospecialize(label),
                 @nospecialize(type_label); subject::AbstractString = "field") =
+  _guarded_format(formatter, values, operator, label, type_label, nothing; subject = subject)
+_guarded_format(@nospecialize(formatter), @nospecialize(values), operator::AbstractString, @nospecialize(label),
+                @nospecialize(type_label), @nospecialize(conn::Union{Nothing,_SQLEngine}); subject::AbstractString = "field") =
   try
-    _format_filter_value(formatter, values, operator)
+    formatted = _format_filter_value(formatter, values, operator)
+    conn !== nothing && formatter === Models.format_duration_sql && _check_filter_duration(conn, formatted)
+    formatted
   catch e
     _locate_filter_refusal(e, label, type_label; subject = subject)
   end
@@ -1005,8 +1018,8 @@ function _bind_transform_value(instruc::SQLInstruction, v::SQLTypeOper, node::SQ
     return _oper_literal(v)
   end
   # #1086: through `_lookup_formatter`, so a pattern lookup over a transform takes a text fragment.
-  formatted = _guarded_format(_lookup_formatter(formatter, v.operator), _oper_literal(v), v.operator, label, type;
-                              subject = subject)
+  formatted = _guarded_format(_lookup_formatter(formatter, v.operator), _oper_literal(v), v.operator, label, type,
+                              instruc.connection; subject = subject)
   return _bind_predicate_value(instruc, v.operator, formatted)
 end
 
@@ -1901,7 +1914,7 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
         # union its two slot reads were dynamic `getproperty` calls, the `__@range` wall of a trimmed read;
         # the formatted pair is bound at its type (`_bind_range_value`).
         rf = range_field::Models.AnyField
-        formatted = _guarded_format(rf.formatter, _oper_literal(v), v.operator, range_label, rf.type)
+        formatted = _guarded_format(rf.formatter, _oper_literal(v), v.operator, range_label, rf.type, instruc.connection)
         placeholders = _bind_range_value(instruc, v.operator, formatted)
       end
     # #1599 layer 5: the key read at its member's type (`_with_field_part_open`); over the slot's union `haskey` was a
@@ -1918,7 +1931,8 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
       # said it wanted ("`add_parameter!` stays outside the new `try`") and what the `BETWEEN` arm
       # above already does — only the operand formatting is being converted, never the binding.
       placeholders = _bind_formatted_value(instruc,
-        _guarded_format(_lookup_formatter(_f_meta, v.operator), _oper_literal(v), v.operator, col.field, _f_meta.type),
+        _guarded_format(_lookup_formatter(_f_meta, v.operator), _oper_literal(v), v.operator, col.field, _f_meta.type,
+                        instruc.connection),
         is_like_op, v.operator)
       # A whole JSON document is compared as JSON, on every engine (`_json_document_marker`); a pattern
       # lookup's value is text (`@contains`, `@iexact`), and stays a bare marker.
@@ -1956,7 +1970,7 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
       # the memo key's second half is the path the user wrote.
       placeholders = _bind_formatted_value(instruc,
         _guarded_format(_lookup_formatter(_vc_field, v.operator), _oper_literal(v), v.operator,
-                        memo_key(col)[2], _vc_field.type),
+                        memo_key(col)[2], _vc_field.type, instruc.connection),
         is_like_op, v.operator)
       !(v.operator in PATTERN_LOOKUP_OPERATORS) && _is_json_field(_vc_field) &&
         (placeholders = _json_document_marker(instruc.connection, placeholders))

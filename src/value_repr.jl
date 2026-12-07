@@ -208,10 +208,70 @@ function _pg_microseconds(p::Dates.Nanosecond)::Dates.Microsecond
   r == 0 || _refuse_submicrosecond(p)
   return Dates.Microsecond(q)
 end
-@noinline _refuse_submicrosecond(::Dates.Nanosecond) = throw(InvalidValueError(
+@noinline _refuse_submicrosecond(::Dates.Nanosecond) = _refuse_submicrosecond()
+# #1886: the same refusal for a duration given as TEXT (`"00:00:00.0000015"`), which reaches the server as text and is
+# rounded exactly as the `Nanosecond` was.
+@noinline _refuse_submicrosecond() = throw(InvalidValueError(
   "A Nanosecond duration that is not a whole number of microseconds cannot be bound on PostgreSQL: its intervals " *
   "keep microseconds, and the server would round it silently. Round it to microseconds first (for a `Nanosecond`, " *
   "`round(d, Microsecond)`).", :type))
+
+# #1886 — a duration's TEXT on PostgreSQL. `format_duration_sql` writes every duration, a period or a string, as
+# `[-]HH:MM:SS[.f]` with its fraction to the nanosecond and no trailing zero, so a fraction of more than six digits is a
+# sub-microsecond part, which the server's interval input would round (half to even) before comparing or storing: a
+# filter `"lap" => Nanosecond(1500)` matched a row holding 2 microseconds. Refused with the table's message; an exact
+# value's text is already its microseconds, so nothing is converted.
+function _pg_check_duration_text(s::AbstractString)::Nothing
+  dot = findlast('.', s)
+  dot === nothing && return nothing
+  ncodeunits(s) - dot > 6 && _refuse_submicrosecond()
+  return nothing
+end
+# The formatted value of a filter on a duration on PostgreSQL: one text, or a list of them (`@in`, `@range`).
+function _pg_check_formatted_duration(@nospecialize(formatted))::Nothing
+  formatted isa String && return _pg_check_duration_text(formatted)
+  formatted isa Vector{String} && return _pg_check_duration_list(formatted)
+  formatted isa AbstractVector && return _pg_check_duration_list_other(formatted)
+  return nothing
+end
+function _pg_check_duration_list(texts::Vector{String})::Nothing
+  for s in texts
+    _pg_check_duration_text(s)
+  end
+  return nothing
+end
+@noinline function _pg_check_duration_list_other(@nospecialize(xs))::Nothing
+  for x in xs
+    x isa AbstractString && _pg_check_duration_text(x)
+  end
+  return nothing
+end
+# The filter side, per backend: only PostgreSQL rounds a duration's text (SQLite compares the text it keeps, MySQL binds
+# its own microsecond count, #900). Called by `_guarded_format` on what `format_duration_sql` returned.
+_check_filter_duration(@nospecialize(conn::PormGPostgres), @nospecialize(formatted)) = _pg_check_formatted_duration(formatted)
+_check_filter_duration(@nospecialize(conn::PormGBackend), @nospecialize(formatted)) = nothing
+
+# #1886 — the period date arithmetic decomposes into `make_interval` arguments, per backend: on PostgreSQL its
+# `Nanosecond` parts first take the table's rule (`_pg_microseconds`), so an inexact count is refused (its fraction of a
+# second reached `make_interval(secs => …)` as a float, which the server rounded: `F("lap") - Nanosecond(400)` subtracted
+# nothing) and an exact one is its microseconds. Every other part is left to `_decompose_period`, as before (a quarter's
+# months, a period type of the caller's, each with its own message there). SQLite and MySQL count the duration in their
+# own unit and round it there, as documented (#881, #900).
+_arith_period(@nospecialize(conn::PormGPostgres), @nospecialize(period)) = _pg_exact_nanoseconds(period)
+_arith_period(@nospecialize(conn::PormGBackend), @nospecialize(period)) = period
+function _pg_exact_nanoseconds(@nospecialize(period))
+  period isa Dates.Nanosecond && return _pg_microseconds(period)
+  period isa Dates.CompoundPeriod && return _pg_exact_nanoseconds(period)
+  return period
+end
+function _pg_exact_nanoseconds(c::Dates.CompoundPeriod)::Dates.CompoundPeriod
+  any(p -> p isa Dates.Nanosecond, c.periods) || return c
+  parts = Dates.Period[]
+  for p in c.periods
+    push!(parts, p isa Dates.Nanosecond ? _pg_microseconds(p) : p)
+  end
+  return Dates.CompoundPeriod(parts)
+end
 @noinline _refuse_uncovered_period(@nospecialize(p)) = throw(InvalidValueError(
   "A $(nameof(typeof(p))) period cannot be bound as a PostgreSQL interval: PormG writes the Dates periods (Year " *   # refusal-value-ok: the type's name, not the value
   "through Nanosecond) in a unit PostgreSQL's interval input takes, and has no rule for this type. Convert it to one " *
@@ -222,9 +282,21 @@ end
 # is and a sub-microsecond count is refused where the server would round it. SQLite keeps the nanoseconds in its text,
 # and MySQL's formatter rounds them to microseconds itself (#1130). The value changes, not the formatter: the slot stays
 # the field's own (`value_formatter`), which the formatter walk calls statically (`Models.apply_formatter`).
-_written_duration(@nospecialize(conn::PormGPostgres), @nospecialize(value)) =
-  value isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(value) : value
+#
+# #1886: a duration written as TEXT is refused on the same rule: `"00:00:00.0000015"` was stored as 2 microseconds, as
+# the `Nanosecond(1500)` this table refuses was. The text is checked as the formatter normalizes it, so an invalid one
+# raises the formatter's own error, as it did.
+_written_duration(@nospecialize(conn::PormGPostgres), @nospecialize(value)) = _pg_written_duration(value)
 _written_duration(@nospecialize(conn::PormGBackend), @nospecialize(value)) = value
+function _pg_written_duration(@nospecialize(value))
+  value isa Union{Dates.Period,Dates.CompoundPeriod} && return _pg_interval_period(value)
+  value isa String && _pg_check_duration_text(Models._normalize_duration_string(value))
+  value isa AbstractString && !(value isa String) && _pg_check_written_text_other(value)
+  return value
+end
+# Any other string type (a `SubString`, …), behind `@noinline`: the normalizer is one call on a concrete `String`.
+@noinline _pg_check_written_text_other(@nospecialize(value)) =
+  _pg_check_duration_text(Models._normalize_duration_string(String(value)))
 
 # #648: the field's own formatter, named here for the same reason as the four above. Nothing ASKS for
 # it yet — every consumer of slot 1 narrows to a date kind first — but a kind a field declares must

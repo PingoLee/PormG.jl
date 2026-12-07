@@ -28,6 +28,20 @@ SELECT ... FROM "result" as "Tb" ...
 WHERE "Tb"."statusid" IN (SELECT "Tb"."statusid" FROM "status" as "Tb" WHERE "Tb"."status" = $1)
 ```
 
+Under `@nin` a subquery leaves its `NULL`s out: `NULL` never takes part in `@in`/`@nin`, and one `NULL` among the
+values would make `NOT IN` false for every row. PormG adds `IS NOT NULL` on the subquery's column in its body when it
+projects a column (or an alias of one). Any other projection (an aggregate, an expression, a literal) and a sliced
+subquery are filtered in a derived table around it, by the projection's label, so a slice keeps the rows it picked. On MySQL a
+correlated subquery (one with an `OuterRef`) that needs the derived table is left as written:
+
+```julia
+M.Result.objects.filter("grid__@nin" => M.Result.objects.values("position"))
+```
+
+```sql
+WHERE "Tb"."grid" NOT IN (SELECT "R1"."position" as "position" FROM "result" as "R1" WHERE "R1"."position" IS NOT NULL )
+```
+
 !!! tip
     Subqueries run entirely on the server — PormG does not materialize the subquery in Julia. This is much more efficient for large datasets.
 

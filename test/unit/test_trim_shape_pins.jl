@@ -4480,8 +4480,9 @@ else
         end
       end
     end
-    # The exact count records the set: a method added, removed or renamed in it changes it.
-    @test checked == 195
+    # The exact count records the set: a method added, removed or renamed in it changes it. (198 since #1885's
+    # `_derived_table_reads_outer_row`, one method per engine.)
+    @test checked == 198
     # Their engine argument, the first, stays specialized. `_inserted_row_query`'s `result` (its fourth, bit 3) is
     # unspecialized since #1614; nothing else is, on any of the three.
     for name in write_facts, m in methods(getglobal(QB, name))

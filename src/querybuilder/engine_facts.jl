@@ -178,6 +178,16 @@ _materializes_target_key_set(@nospecialize(conn::PormGPostgres)) = false
 _materializes_target_key_set(@nospecialize(conn::PormGSQLite)) = false
 _materializes_target_key_set(@nospecialize(conn::PormGMySQL)) = true
 
+# #1885 — a derived table inside a membership subquery may read the outer query's row: the `@nin` NULL guard wraps a
+# correlated, sliced queryset (`SELECT "p" FROM (… WHERE "R1"."raceid" = "Tb"."raceid" … LIMIT 3) AS … WHERE "p" IS
+# NOT NULL`). Measured on PostgreSQL 19 and SQLite: both accept it and return the row set a per-race computation gives.
+# MySQL documents outer references in derived tables from 8.0.14, but PormG has not measured it there, and its mutation
+# path leaves a correlated derived table to MySQL's own error (`_materializes_target_key_set`), so a correlated
+# queryset is left unwrapped on MySQL.
+_derived_table_reads_outer_row(@nospecialize(conn::PormGPostgres)) = true
+_derived_table_reads_outer_row(@nospecialize(conn::PormGSQLite)) = true
+_derived_table_reads_outer_row(@nospecialize(conn::PormGMySQL)) = false
+
 # A joined UPDATE whose SET reads a joined table (`update("x" => F("fk__col"))`): PostgreSQL and SQLite
 # (3.33+) name the joined tables in `UPDATE … FROM`; MySQL lists them after `UPDATE` and qualifies each
 # SET column with the target's alias, since an unqualified one is ambiguous there once a joined table

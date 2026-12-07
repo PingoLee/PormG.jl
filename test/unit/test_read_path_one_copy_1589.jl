@@ -62,7 +62,8 @@ end
 # Assert `terminal` costs what `one_copy` costs plus less than one copy of `q`. Before #1589 the extra
 # was at least one whole copy (86 allocations for these handlers, two for `get(T)`); since, it is the
 # terminal's own fixed work (its limit, ordering, projection, message text, result shaping): 1–53
-# allocations when measured (#1599 round 10, Julia 1.13.3: `aggregate()` 53, `count(col)` 41). The margin
+# allocations when measured (#1599 round 10, Julia 1.13.3: `aggregate()` 53, `count(col)` 41; #1753 found those two
+# are their own preparation, and measures them like for like below). The margin
 # is one copy of the handler the terminal runs on. Filters grow that copy and leave the terminal's own work
 # as it is (`_get` renders its message only when it throws, since #1624; `last` inverts order terms, and
 # the filters add none), so a terminal whose own work is close to a light handler's copy runs on the
@@ -123,9 +124,10 @@ _oc_heavy_query() = (h = _oc_query(); for i in 1:12; h.filter("driverid__@gte" =
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
-# One copy per terminal, execute arm: get / get(T) / first / count("col") / aggregate against list
+# One copy per terminal, execute arm: get / get(T) / first against list; count("col") / aggregate like for like
 # Each terminal executed against `list` (which copies once) of a handler already carrying what the
-# terminal adds, on the same rows. Before #1589 `get()`/`first()`/`count("col")`/`aggregate()`
+# terminal adds, on the same rows; `count("col")` and `aggregate()` against a reference that makes their own
+# preparation inside its timed call (#1753, below). Before #1589 `get()`/`first()`/`count("col")`/`aggregate()`
 # copied once in the terminal and again in `_execute_select`, and `get(T)` once more in
 # `_typed_query`.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -139,15 +141,38 @@ end
         ("get()",       () -> pk1.get(),            listing(pk1, h -> h.limit(2), :row), pk1),
         ("get(T)",      () -> pk1.get(OcDriverRow), listing(pk1, h -> h.limit(2), OcDriverRow), pk1),
         ("first()",     () -> q.first(),            listing(q, h -> h.limit(1), :row), q),
-        ("count(col)",  () -> qh.count("driverid"),
-                        listing(qh, h -> h.values("pormg_count" => Count("driverid")), :dict), qh),
-        ("aggregate()", () -> qh.aggregate("n" => Count("driverid")),
-                        listing(qh, h -> h.values("n" => Count("driverid")), :dict), qh),
     )
     for (name, terminal, one_copy, handler) in cases
         r = _oc_one_copy(terminal, one_copy, handler)
         r.ok || @info "#1589 copy margin" terminal = name extra = r.extra copy = r.copy_allocs
         @test r.ok
+    end
+    # `count("col")` and `aggregate()` against a LIKE-FOR-LIKE reference (#1753). Against `listing` they spent 36 and 49
+    # allocations more (Julia 1.13.4, main 020c94eb4), and Profile.Allocs, diffed by frame, shows none of it is a copy:
+    # it is their own preparation, which `listing` does before its timed call — building the `Count` node and its pair
+    # (the node's keyword `Dict`, 5), resolving it into the projection (`_values!`: the node, the duplicate-name check,
+    # the function parse and keyword walk, about 22), their one shallow copy (`_terminal_copy`, 5) and their own vectors.
+    # So the reference here builds the same pair, makes the same shallow copy and the same projection INSIDE its timed
+    # call, then reads the copy it owns, as the terminals do; both render the same SQL. What remains is each terminal's
+    # own result: `count("col")` 2 (its cleared ordering, the method call's closure), `aggregate()` 15 (its argument
+    # checks, `aliases` and `collect(Any, pairs)`, and a `NamedTuple` whose type is built from the aliases at run time,
+    # about 10). One more at -O0 for each. The margins (7, 20) clear both with room, and a second copy of any kind breaks
+    # them: a second shallow copy kept (5) makes 7 and 20, a deep copy (#1589's defect, 62) far more.
+    sql_of(mk) = (h = PormG.QueryBuilder._terminal_copy(qh); PormG.QueryBuilder._values!(h.object, Any[mk()]);
+                  PormG.QueryBuilder.show_query(h, :sql))
+    owned(mk) = () -> (h = PormG.QueryBuilder._terminal_copy(qh);
+                       PormG.QueryBuilder._values!(h.object, Any[mk()]);
+                       PormG.QueryBuilder._list_owned(h, Val(:dict)))
+    for (name, terminal, terminal_sql, mk, margin) in (
+            ("count(col)",  () -> qh.count("driverid"), () -> qh.count("driverid"; show_query = :sql),
+                            () -> "pormg_count" => Count("driverid"), 7),
+            ("aggregate()", () -> qh.aggregate("n" => Count("driverid")),
+                            () -> qh.aggregate("n" => Count("driverid"); show_query = :sql),
+                            () -> "n" => Count("driverid"), 20))
+        @test (name, terminal_sql() == sql_of(mk)) == (name, true)   # the same statement, so the same build and read
+        extra = _oc_allocs(terminal) - _oc_allocs(owned(mk))
+        extra < margin || @info "#1753 like-for-like margin" terminal = name extra margin
+        @test (name, extra < margin) == (name, true)
     end
     # The results are the ones the one-copy reads give: the hand-off changed the copying, not the rows.
     @test pk1.get().driverid == 1

@@ -118,6 +118,18 @@ end
 # The outside filter is applied by the caller (`_render_filter_oper`), which knows whether the queryset read the outer
 # row. `IS NOT NULL` binds nothing, so the parameters keep their order. An `@in` queryset needs nothing: a NULL there
 # never matches.
+# #1893: the refusal above, on the engine that departs. Names the engine at hand and the spelling that works: select the
+# keys with the read (which leaves the NULLs out correctly), then write by them.
+@noinline function _refuse_correlated_nin_mutation(instruc::SQLInstruction)
+  engine = _backend_name(instruc.connection)
+  throw(QueryBuildError(
+    "An update or delete filtered by a correlated `@nin` subquery (one with an OuterRef) over a slice, an aggregate or " *
+    "an expression cannot leave the subquery's NULLs out on $(engine): $(engine) reads such a subquery again as the " *
+    "statement writes, so it would select rows the same filter does not select when read. Read the keys first, " *
+    "e.g. \e[4m\e[32mids = [r[:resultid] for r in query.values(\"resultid\").list()]\e[0m, then filter the write " *
+    "with \e[4m\e[32m\"resultid__@in\" => ids\e[0m (#1893)."))
+end
+
 function _nin_members(rhs::SQLObjectHandler)::Tuple{SQLObjectHandler,Union{Nothing,String}}
   label = Base.first(_subquery_projection_labels(rhs))
   values = rhs.object.values
@@ -1840,9 +1852,13 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
     # #1885: what `_nin_members` could not filter in its body (a slice, an expression, an alias, an aggregate) has its
     # NULLs dropped from what it returns, outside it, by its column's label (every projection renders `AS "<label>"`).
     # A correlated queryset then reads the outer row from inside a derived table, which an engine must allow
-    # (`_derived_table_reads_outer_row`); where it is not known to, the queryset is left as it was.
-    if nin_wrap !== nothing && (_lazy_length(instruc.outer_refs) == correlated_before ||
-                                _derived_table_reads_outer_row(instruc.connection))
+    # (`_derived_table_reads_outer_row`; all three do, #1893); where it is not known to, the queryset is left as it was.
+    correlated = _lazy_length(instruc.outer_refs) != correlated_before
+    # #1893: in an UPDATE or DELETE, an engine that reads a correlated derived table again as the statement writes
+    # would select rows a read of the same filter does not (`_mutation_rereads_correlated_derived_table`): refused.
+    nin_wrap !== nothing && correlated && instruc.mutation &&
+      _mutation_rereads_correlated_derived_table(instruc.connection) && _refuse_correlated_nin_mutation(instruc)
+    if nin_wrap !== nothing && (!correlated || _derived_table_reads_outer_row(instruc.connection))
       label = quote_identifier(nin_wrap, instruc.connection)
       placeholders = string("SELECT ", label, " FROM (", placeholders, ") AS ",
                             quote_identifier("__pormg_nin_members", instruc.connection), " WHERE ", label, " IS NOT NULL")
@@ -1858,7 +1874,7 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
     # (`Race.filter("result__grid" => 1).delete()` deletes results `IN (SELECT … race JOIN result …)`).
     # A derived table is materialized first and accepted (measured on 8.4). Only one that does not
     # read the outer row: a correlated one (an `OuterRef` into this statement) cannot be a derived
-    # table, and is left to MySQL's own error.
+    # table, and is left to MySQL's own error (an `@nin` one that needs the NULL guard is refused above, #1893).
     if instruc.mutation && _materializes_target_key_set(instruc.connection) &&
        _lazy_length(instruc.outer_refs) == correlated_before
       placeholders = string("SELECT * FROM (", placeholders, ") AS ",

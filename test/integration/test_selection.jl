@@ -520,8 +520,9 @@ end
 # Expected, identical on every engine: `@in [1, missing]` = 1128 + the NULL rows (`"position__@isnull" => true`);
 #   `@nin [1]`, `@nin [1, missing]` and `@nin [1, nothing]` 14678; `@in [missing]` = the `@isnull => true` count and
 #   `@nin [missing]` = the `@isnull => false` count; `"grid__@nin" => values("position")` 1639, as with
-#   `.filter("position__@isnull" => false)` written by hand, and with an alias of the column; a correlated slice (the
-#   first three positions of the same race) 23368, as computed per race.
+#   `.filter("position__@isnull" => false)` written by hand, and with an alias of the column; correlated querysets — the
+#   first three positions of the same race 23368, the driver's best position in the race 24888, every position of the
+#   race as an expression 10988 — as computed per row in Julia, on MySQL too (#1893).
 # Why: a NULL written in the list is the caller's "or NULL" (#1878's `"col" => nothing` rule): bound into the list it
 #   matched no row under `@in` and emptied `@nin`, and #1885's drop silently ignored it. One NULL among a queryset's
 #   values made `NOT IN` false for every row. Counts derived independently, through `@isnull` and `@nin [1]`.
@@ -569,13 +570,30 @@ end
           R().filter("grid__@nin" => kept).count()
     # An alias of the column (filtered outside the queryset: an alias cannot be filtered by its name, #1004).
     @test R().filter("grid__@nin" => M.Result.objects.values("p" => "position")).count() == 1639
-    # A correlated, sliced queryset: the first three positions of the same race, NULLs dropped after the slice. 23368 is
-    # what a per-race computation in Julia gives on the F1 fixture.
-    if not_yet_on(:mysql, "#1885: a correlated sliced @nin queryset is left as written (unmeasured derived-table outer reference)")
-        first3 = M.Result.objects.filter("raceid" => PormG.QueryBuilder.OuterRef("raceid")).values("position").
-            order_by("resultid").limit(3)
-        @test R().filter("grid__@nin" => first3).count() == 23368
+    # Correlated querysets (an `OuterRef`), wrapped on every engine (#1893: MySQL 8.4 reads the outer row from inside the
+    # derived table, measured; left unwrapped it returned 13998 and 7 rows for the aggregate and the expression and
+    # refused the slice with error 1235). Each oracle is computed per row in Julia: a row qualifies when its grid is not
+    # among the non-NULL values its own subquery yields (an empty set qualifies every row).
+    rows = M.Result.objects.values("resultid", "raceid", "driverid", "grid", "position").list(:dict)
+    isnul(v) = v === nothing || v === missing
+    by_race = Dict{Int,Vector{Any}}(); by_race_driver = Dict{Tuple{Int,Int},Vector{Any}}()
+    for r in sort(rows, by = r -> r[:resultid])
+        push!(get!(by_race, r[:raceid], Any[]), r[:position])
+        push!(get!(by_race_driver, (r[:raceid], r[:driverid]), Any[]), r[:position])
     end
+    qualifies(grid, members) = isempty(members) || (!isnul(grid) && !(grid in members))
+    oracle(f) = count(r -> qualifies(r[:grid], f(r)), rows)
+    first3 = oracle(r -> [p for p in by_race[r[:raceid]][1:min(3, end)] if !isnul(p)])
+    agg = oracle(r -> (m = [p for p in by_race_driver[(r[:raceid], r[:driverid])] if !isnul(p)]; isempty(m) ? Any[] : [maximum(m)]))
+    expr = oracle(r -> [p for p in by_race[r[:raceid]] if !isnul(p)])
+    @test (first3, agg, expr) == (23368, 24888, 10988)
+    OR = PormG.QueryBuilder.OuterRef
+    @test R().filter("grid__@nin" => M.Result.objects.filter("raceid" => OR("raceid")).values("position").
+        order_by("resultid").limit(3)).count() == first3
+    @test R().filter("grid__@nin" => M.Result.objects.filter("raceid" => OR("raceid"), "driverid" => OR("driverid")).
+        values("m" => Max("position"))).count() == agg
+    @test R().filter("grid__@nin" => M.Result.objects.filter("raceid" => OR("raceid")).
+        values("p" => F("position") + 0)).count() == expr
     # Under @in nothing changes.
     @test R().filter("grid__@in" => M.Result.objects.values("position")).count() ==
           R().filter("grid__@in" => M.Result.objects.filter("position__@isnull" => false).values("position")).count()

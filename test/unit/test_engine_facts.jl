@@ -73,7 +73,8 @@ const _EF_MYSQL_DECIDED = Set([:_engine_key, :_begin_write_sql, :_after_begin_sq
                                # Phase 2a (plain-column reads): what every filter, ordering, list
                                # membership and `inspect_query` asks.
                                :_interval_as_ms, :_casts_bind_parameters, :_emulates_nulls_order,
-                               :_derived_table_reads_outer_row,   # #1885: left as written on MySQL (unmeasured)
+                               :_derived_table_reads_outer_row,   # #1885, #1893: measured on MySQL 8.4
+                               :_mutation_rereads_correlated_derived_table,   # #1893: measured on MySQL 8.4
                                :_binds_list_as_array, :_inspection_dialect,
                                # ... row locks, aggregates, and what a function render asks first.
                                :_locks_rows, :_sums_integers_as_decimal, :_greatest_skips_nulls,
@@ -222,9 +223,13 @@ end
   # Phase 3a: MySQL has no RETURNING, and reads a mutation's own table through a derived table.
   @test !_EF_QB._insert_returns_rows(_EfMy()) && _EF_QB._materializes_target_key_set(_EfMy())
   @test !_EF_QB._materializes_target_key_set(_EfPg()) && !_EF_QB._materializes_target_key_set(_EfSl())
-  # #1885: a correlated `@nin` queryset reads the outer row from inside a derived table on PostgreSQL and SQLite (measured).
+  # #1885, #1893: a correlated `@nin` queryset reads the outer row from inside a derived table on PostgreSQL, SQLite and
+  # MySQL 8.4 (measured on each).
   @test _EF_QB._derived_table_reads_outer_row(_EfPg()) && _EF_QB._derived_table_reads_outer_row(_EfSl()) &&
-        !_EF_QB._derived_table_reads_outer_row(_EfMy())
+        _EF_QB._derived_table_reads_outer_row(_EfMy())
+  # #1893: … but inside an UPDATE or DELETE, MySQL reads that derived table again as the statement writes (measured).
+  @test !_EF_QB._mutation_rereads_correlated_derived_table(_EfPg()) &&
+        !_EF_QB._mutation_rereads_correlated_derived_table(_EfSl()) && _EF_QB._mutation_rereads_correlated_derived_table(_EfMy())
   # Phase 3b: no lock between the get and the insert.
   @test !_EF_QB._serializes_get_or_create(_EfMy())
   # Phase 3c-1: a bulk INSERT binds one parameter per cell, and counts its skips from MySQL's report.

@@ -277,16 +277,64 @@ end
       @test in_.sql == q(conn, "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"grid\" IN (SELECT \"R1\".\"position\" " *
                                "as \"position\" FROM \"result\" as \"R1\" )")
     end
-    # A correlated queryset (an `OuterRef`) that is wrapped reads the outer row from inside the derived table:
-    # PostgreSQL and SQLite accept it (measured); MySQL is left as it was (`_derived_table_reads_outer_row`).
+    # A correlated queryset (an `OuterRef`) that is wrapped reads the outer row from inside the derived table: a slice,
+    # an aggregate and an expression. PostgreSQL, SQLite and MySQL 8.4 accept it (measured; #1893 for MySQL, which had
+    # been left unwrapped: a wrong row set for the aggregate and the expression, error 1235 for the slice).
     corr() = R.objects.filter("grid__@nin" => R.objects.filter("driverid" => OuterRef("driverid")).values("position").
                                                        order_by("resultid").limit(3))
-    for conn in (_NIM_PG, _NIM_SL)
-      r = _nim_build(corr, conn)
-      @test r.error === nothing && endswith(r.sql, ") AS \"__pormg_nin_members\" WHERE \"position\" IS NOT NULL)")
+    corr_agg() = R.objects.filter("grid__@nin" => R.objects.filter("driverid" => OuterRef("driverid")).values("m" => Max("position")))
+    corr_expr() = R.objects.filter("grid__@nin" => R.objects.filter("driverid" => OuterRef("driverid")).values("p" => F("position") + 0))
+    for conn in _NIM_ENGINES, (label, mk) in (("position", corr), ("m", corr_agg), ("p", corr_expr))
+      r = _nim_build(mk, conn)
+      @test (label, typeof(conn), r.error === nothing && endswith(r.sql, q(conn, ") AS \"__pormg_nin_members\" WHERE \"$label\" IS NOT NULL)"))) ==
+            (label, typeof(conn), true)
     end
-    my = _nim_build(corr, _NIM_MY)
-    @test my.error === nothing && !occursin("IS NOT NULL", my.sql)
+    # PostgreSQL's and SQLite's renders are exactly #1885's: #1893 changes MySQL only.
+    @test _nim_build(corr, _NIM_PG).sql == "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"grid\" NOT IN (SELECT \"position\" FROM " *
+          "(SELECT \"R1\".\"position\" as \"position\" FROM \"result\" as \"R1\" WHERE \"R1\".\"driverid\" = \"Tb\".\"driverid\" " *
+          "ORDER BY \"R1\".\"resultid\" ASC NULLS LAST LIMIT \$1 ) AS \"__pormg_nin_members\" WHERE \"position\" IS NOT NULL)"
+    @test _nim_build(corr_agg, _NIM_SL).sql == "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"grid\" NOT IN (SELECT \"m\" FROM " *
+          "(SELECT MAX(\"R1\".\"position\") as \"m\" FROM \"result\" as \"R1\" WHERE \"R1\".\"driverid\" = \"Tb\".\"driverid\" ) " *
+          "AS \"__pormg_nin_members\" WHERE \"m\" IS NOT NULL)"
+    @test _nim_build(corr_expr, _NIM_MY).sql == "SELECT * FROM `result` as `Tb` WHERE `Tb`.`grid` NOT IN (SELECT `p` FROM " *
+          "(SELECT (`R1`.`position` + ?) as `p` FROM `result` as `R1` WHERE `R1`.`driverid` = `Tb`.`driverid` ) " *
+          "AS `__pormg_nin_members` WHERE `p` IS NOT NULL)"
+    # In an UPDATE or DELETE, MySQL reads a correlated derived table again as the statement writes (#1893, measured: a
+    # DELETE removed a row whose group's MAX it had changed), so it refuses the wrapped shapes there; PostgreSQL and
+    # SQLite read the table as it was and build the wrap; a correlated column needs no derived table and builds on MySQL.
+    RQ = R.objects
+    corr_sub() = R.objects.filter("driverid" => OuterRef("driverid")).values("m" => Max("position"))
+    refusal(conn, write) = try
+      PormG.config["nim1885"] = PormG.Configuration.Settings(connections = conn, change_data = true, db_def_folder = "nim1885")
+      write(); nothing
+    catch e
+      e isa QueryBuildError || rethrow()
+      _nim_strip(e.msg)
+    finally
+      PormG.config["nim1885"] = PormG.Configuration.Settings(connections = _NIM_PG, change_data = true, db_def_folder = "nim1885")
+    end
+    writes = (("delete", () -> R.objects.filter("grid__@nin" => corr_sub()).delete(show_query = :sql)),
+              ("update", () -> R.objects.filter("grid__@nin" => corr_sub()).update("grid" => 0; show_query = :sql)),
+              ("slice", () -> R.objects.filter("grid__@nin" => R.objects.filter("driverid" => OuterRef("driverid")).
+                                  values("position").order_by("resultid").limit(3)).delete(show_query = :sql)))
+    for (name, write) in writes
+      msg = refusal(_NIM_MY, write)
+      @test (name, msg !== nothing && startswith(msg, "An update or delete filtered by a correlated `@nin` subquery") &&
+             occursin("on MySQL: MySQL reads such a subquery again", msg) && occursin("\"resultid__@in\" => ids", msg)) ==
+            (name, true)
+      for conn in (_NIM_PG, _NIM_SL)
+        @test (name, typeof(conn), refusal(conn, write)) == (name, typeof(conn), nothing)
+      end
+    end
+    PormG.config["nim1885"] = PormG.Configuration.Settings(connections = _NIM_SL, change_data = true, db_def_folder = "nim1885")
+    @test occursin("AS \"__pormg_nin_members\" WHERE \"m\" IS NOT NULL", R.objects.filter("grid__@nin" => corr_sub()).delete(show_query = :sql))
+    PormG.config["nim1885"] = PormG.Configuration.Settings(connections = _NIM_MY, change_data = true, db_def_folder = "nim1885")
+    # Not refused on MySQL: a correlated column (its guard is in the body), and an uncorrelated aggregate (materialized).
+    @test endswith(_nim_flat(R.objects.filter("grid__@nin" => R.objects.filter("driverid" => OuterRef("driverid")).values("position")).
+                     delete(show_query = :sql)), "AND `R1`.`position` IS NOT NULL )")
+    @test occursin("AS `__pormg_nin_members` WHERE `m` IS NOT NULL",
+                   R.objects.filter("grid__@nin" => R.objects.values("m" => Max("position"))).delete(show_query = :sql))
+    PormG.config["nim1885"] = PormG.Configuration.Settings(connections = _NIM_PG, change_data = true, db_def_folder = "nim1885")
     # A correlated alias of a column needs no derived table, so MySQL gets its guard too.
     ca = _nim_build(() -> R.objects.filter("grid__@nin" => R.objects.filter("driverid" => OuterRef("driverid")).values("p" => "position")), _NIM_MY)
     @test endswith(ca.sql, "WHERE `R1`.`driverid` = `Tb`.`driverid` AND `R1`.`position` IS NOT NULL )")

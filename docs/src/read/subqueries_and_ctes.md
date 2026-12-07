@@ -28,11 +28,11 @@ SELECT ... FROM "result" as "Tb" ...
 WHERE "Tb"."statusid" IN (SELECT "Tb"."statusid" FROM "status" as "Tb" WHERE "Tb"."status" = $1)
 ```
 
-Under `@nin` a subquery leaves its `NULL`s out: `NULL` never takes part in `@in`/`@nin`, and one `NULL` among the
-values would make `NOT IN` false for every row. PormG adds `IS NOT NULL` on the subquery's column in its body when it
-projects a column (or an alias of one). Any other projection (an aggregate, an expression, a literal) and a sliced
-subquery are filtered in a derived table around it, by the projection's label, so a slice keeps the rows it picked. On MySQL a
-correlated subquery (one with an `OuterRef`) that needs the derived table is left as written:
+Under `@nin` a subquery leaves its `NULL`s out: one `NULL` among the values would make `NOT IN` false for every row.
+PormG adds `IS NOT NULL` on the subquery's column in its body when it projects a column (or an alias of one). Any other
+projection (an aggregate, an expression, a literal) and a sliced subquery are filtered in a derived table around it, by
+the projection's label, so a slice keeps the rows it picked. A correlated subquery (one with an `OuterRef`) reads the
+outer row from inside the derived table, on every engine (MySQL from 8.0.14; PormG's floor is 8.4):
 
 ```julia
 M.Result.objects.filter("grid__@nin" => M.Result.objects.values("position"))

@@ -1,15 +1,17 @@
-## A `nothing`/`missing` filter value is the NULL test, in a list too; an unsupported value type raises `FilterError`; a range tuple of two numbers promotes; an `@nin` subquery leaves its NULLs out (#1878, #1885, #1892)
+## A `nothing`/`missing` filter value is the NULL test, in a list too; an unsupported value type raises `FilterError`; a range tuple of two numbers promotes; an `@nin` subquery leaves its NULLs out (#1878, #1885, #1892, #1893)
 
 - **Version**: Unreleased
-- **PormG ref**: #1878, #1885, #1892 ; `src/querybuilder/filter_pairs.jl` (`_get_pair_to_oper`, `_range_pair_of_two_types`, `_membership_has_null`, `_membership_with_null`), `src/querybuilder/filter_nodes.jl` (`_nin_members`), `src/querybuilder/object_manager.jl` (`_refuse_null_lookup`)
+- **PormG ref**: #1878, #1885, #1892, #1893 ; `src/querybuilder/filter_pairs.jl` (`_get_pair_to_oper`, `_range_pair_of_two_types`, `_membership_has_null`, `_membership_with_null`), `src/querybuilder/filter_nodes.jl` (`_nin_members`), `src/querybuilder/engine_facts.jl` (`_derived_table_reads_outer_row`, `_mutation_rereads_correlated_derived_table`), `src/querybuilder/object_manager.jl` (`_refuse_null_lookup`)
 - **Recorded**: 2026-12-05
 - **Severity**: behavior change. A filter that raised Base's `MethodError` now returns rows (an exact match with
   `nothing`/`missing`) or raises `FilterError` (any other lookup with them, or a value of an unsupported type); a range
   Tuple of two number types that was refused now filters. A NULL element of an `@in`/`@nin` list is the NULL test
   (#1892): `@in [1, missing]` also returns the NULL rows, and `@nin` over a list with a NULL element returns the
-  non-NULL rows where it returned none, and against a `COUNT` alias a NULL element raises `FilterError`; `@nin` over a subquery that returns a NULL returns rows where it returned none
-  (#1885); `update_or_create` with a NULL lookup value raises `QueryBuildError` where it inserted a row on every call
-  (#1885).
+  non-NULL rows where it returned none, and against a `COUNT` alias a NULL element raises `FilterError`; `@nin` over a
+  subquery that returns a NULL returns rows where it returned none (#1885), on MySQL a correlated one too (#1893; a
+  sliced one raised MySQL's error 1235), and on MySQL an update or delete filtered by such a correlated subquery raises
+  `QueryBuildError` (#1893); `update_or_create` with a NULL lookup value raises `QueryBuildError` where it
+  inserted a row on every call (#1885).
 
 ### What changed
 
@@ -49,7 +51,9 @@ SQLite):
 | `filter("position__@nin" => [missing])`, `[nothing]` | no row (or the `FilterError`) | 15806 rows: `"Tb"."position" IS NOT NULL`, what `"position__@isnull" => false` builds |
 | `filter("position__@in" => [])`, `filter("position__@nin" => [])` | no row; every row | unchanged |
 | `values("driverid", "n" => Count("position")).filter("n__@in" => [1, missing])` (or `@nin`) | the groups whose count is (or is not) 1: the NULL was bound into the list | `FilterError`, the one `"n" => nothing` raises: a `COUNT` never returns NULL |
-| `filter("grid__@nin" => M.Result.objects.values("position"))` | **0 rows**: one NULL the subquery returns makes `NOT IN` false | 1639 rows: the subquery gets `WHERE "R1"."position" IS NOT NULL` (on the column's path for an alias of it too). Any other projection (an aggregate, an expression, a literal) and a sliced subquery are wrapped, `SELECT "<label>" FROM (…) AS "__pormg_nin_members" WHERE "<label>" IS NOT NULL`, so a slice keeps the rows it picked. On MySQL a correlated subquery that needs the wrap is left as written |
+| `filter("grid__@nin" => M.Result.objects.values("position"))` | **0 rows**: one NULL the subquery returns makes `NOT IN` false | 1639 rows: the subquery gets `WHERE "R1"."position" IS NOT NULL` (on the column's path for an alias of it too). Any other projection (an aggregate, an expression, a literal) and a sliced subquery are wrapped, `SELECT "<label>" FROM (…) AS "__pormg_nin_members" WHERE "<label>" IS NOT NULL`, so a slice keeps the rows it picked, a correlated one (an `OuterRef`) included, on every engine |
+| MySQL: a correlated `@nin` subquery over an aggregate, an expression or a slice, e.g. `filter("grid__@nin" => M.Result.objects.filter("raceid" => OuterRef("raceid"), "driverid" => OuterRef("driverid")).values("m" => Max("position")))` (#1893) | 13998 rows for this aggregate, 7 rows for `values("p" => F("position") + 0)` over the race (one NULL emptied `NOT IN`); a slice raised `StatementError` (MySQL error 1235, `LIMIT` in an `IN` subquery) | 24888 and 10988 rows, and the slice's rows (23368 for the first three positions of the race): what PostgreSQL and SQLite return |
+| MySQL: the same correlated subquery filtering an `update(…)` or `delete()` (#1893) | MySQL's error 1093 when the subquery reads the table being written; over another table, the rows one NULL left (as in the reads above) | `QueryBuildError`, before any SQL: MySQL reads the derived table that leaves the NULLs out again as the statement writes (measured: a `delete()` removed a row whose group's `MAX` it had just changed), so read the keys first and write by them, `"resultid__@in" => ids`. PostgreSQL and SQLite build the write, and read the table as it was before the statement |
 | `filter("grid__@in" => M.Result.objects.values("position"))` | unchanged | unchanged |
 
 Every path that builds a membership test applies the list rule: a column, a relation path, a projection alias

@@ -1,14 +1,14 @@
 ## PostgreSQL: a duration with a sub-microsecond part is refused in a `DurationField` write, a filter on one and date arithmetic, where it was rounded silently (#1877, #1886, #1894)
 
 - **Version**: Unreleased
-- **PormG ref**: #1877, #1886, #1894 ; `src/value_repr.jl` (`_written_duration`, `_pg_interval_period`, `_check_filter_duration`, `_arith_period`), `src/querybuilder/value_validation.jl` (`_written_value`), `src/querybuilder/filter_nodes.jl` (`_guarded_format`), `src/querybuilder/projection_types.jl` (`_check_alias_duration_located`), `src/value_repr.jl` (`_check_alias_duration`), `src/querybuilder/expression_render.jl` (`_duration_value_sql`, `_render_date_period_arithmetic`), `src/querybuilder/execution_bulk.jl` (`_copy_duration`)
+- **PormG ref**: #1877, #1886, #1894 ; `src/value_repr.jl` (`_written_duration`, `_pg_interval_period`, `_check_filter_duration`, `_check_alias_duration`, `_arith_period`), `src/querybuilder/value_validation.jl` (`_written_value`), `src/querybuilder/filter_nodes.jl` (`_guarded_format`), `src/querybuilder/projection_types.jl` (`_check_alias_duration_located`), `src/querybuilder/expression_render.jl` (`_duration_value_sql`, `_render_date_period_arithmetic`), `src/querybuilder/execution_bulk.jl` (`_copy_duration`)
 - **Recorded**: 2026-12-05
 - **Severity**: behavior change. On PostgreSQL a `DurationField` write (`create`, `update`, `bulk_insert`,
   `bulk_update`, `bulk_copy`) of a period whose nanosecond count is no whole number of microseconds raises
   `InvalidValueError` where it ran. So does, since #1886, a duration string with a sub-microsecond fraction (in a write
   or a filter), a filter value on a `DurationField` with one (a column, `@in`, `@range`, `Q`/`Qor`, a `When` condition,
-  a relation path, an aggregate alias, `F(…) > x`, and since #1894 a `Value(…)` duration alias compared with a
-  sub-microsecond string), and an operand of date arithmetic with one
+  a relation path, an aggregate alias, `F(…) > x`), a sub-microsecond string compared with a `Value(…)` duration alias
+  (#1894), and an operand of date arithmetic with one
   (`F("fastestlaptime") + Nanosecond(1500)`, a timestamp `+ Nanosecond(1500)`, `F("grid") * Nanosecond(1500)`), where
   each ran and returned rows or stored a value the server had rounded. An exact count is unchanged everywhere. SQLite
   and MySQL are unchanged.

@@ -244,6 +244,11 @@ const PSM_ARITH = (
       end
       @test psm_build(:pg, () -> mk(Nanosecond(3000))).params == psm_build(:pg, () -> mk(Microsecond(3))).params
     end
+    # A `@range` pair and a negative string are checked too; PostgreSQL's own interval text is the server's (documented).
+    @test refused(psm_build(:pg, () -> PSM_R.objects.values("grid", "d" => Value(Hour(1))).
+                    filter("d__@range" => ("00:00:00", "00:00:00.0000015"))))
+    @test refused(psm_build(:pg, () -> alias("-00:00:00.0000015")))
+    @test psm_build(:pg, () -> alias("1 day 00:00:00.0000015")).error === nothing
     # A calendar literal's alias compares with a month as before, and is checked like any other duration alias.
     month(x) = PSM_R.objects.values("grid", "v" => Value(Month(4))).filter("v__@range" => x)
     @test psm_build(:pg, () -> month((Month(3), Month(6)))).error === nothing

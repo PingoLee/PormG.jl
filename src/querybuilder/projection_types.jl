@@ -20,7 +20,7 @@ function _sqlite_preserve_native_parameter(raw_value, formatted_value, formatter
   return formatted_value
 end
 
-# #1894: the check above, located on the alias as `_guarded_format` locates a formatted value's refusal.
+# #1894: `_check_alias_duration` (src/value_repr.jl), located on the alias as `_guarded_format` locates a formatted value's refusal.
 @noinline function _check_alias_duration_located(alias::MemoKey, @nospecialize(raw_value), instruc::SQLInstruction)
   try
     _check_alias_duration(instruc.connection, raw_value)

@@ -261,9 +261,15 @@ _check_filter_duration(@nospecialize(conn::PormGBackend), @nospecialize(formatte
 _check_alias_duration(@nospecialize(conn::PormGPostgres), @nospecialize(value)) = _pg_check_alias_duration(value)
 _check_alias_duration(@nospecialize(conn::PormGBackend), @nospecialize(value)) = nothing
 function _pg_check_alias_duration(@nospecialize(value))::Nothing
+  value isa String && return _pg_check_alias_duration_text(value)
+  return _pg_check_alias_duration_other(value)
+end
+# Any other value (another string type, an `@in` list, a `@range` pair), behind `@noinline` as
+# `_pg_check_duration_list_other` is: the `String` arm above stays one static call.
+@noinline function _pg_check_alias_duration_other(@nospecialize(value))::Nothing
   if value isa AbstractString
     _pg_check_alias_duration_text(String(value))
-  elseif value isa Union{AbstractVector,Tuple}   # an `@in` list, a `@range` pair
+  elseif value isa Union{AbstractVector,Tuple}
     for x in value
       x isa AbstractString && _pg_check_alias_duration_text(String(x))
     end

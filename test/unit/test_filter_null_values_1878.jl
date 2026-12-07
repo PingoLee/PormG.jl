@@ -304,20 +304,22 @@ struct Fnv1878Struct; secret::String; end
   end
 
   # What: a NULL element in an `@in` list. #1878 left it as it was (a `nothing` element refused, a `missing` one bound
-  #   as a NULL in the list); #1885 decided it: NULL takes no part in `@in`/`@nin`, and the element is dropped.
-  # Expected: `[1, nothing]` and `[1, missing]` build what `[1]` builds (`= ANY($1)` with `[1]` on PostgreSQL). The
-  #   full #1885 contract (`@nin`, every path, the all-NULL list, a subquery) is test_null_in_membership_1885.jl's.
-  # Why: the scalar NULL rule's neighbour; this pin used to hold the list's old behavior, which #1885 replaced.
-  @testset "a NULL element in an @in list is dropped (#1885)" begin
+  #   as a NULL in the list); #1885 dropped it; #1892 gives it this file's scalar rule: the NULL test.
+  # Expected: `[1, nothing]` and `[1, missing]` build what `Qor("grid__@in" => [1], "grid__@isnull" => true)` builds
+  #   (`("Tb"."grid" = ANY($1) OR "Tb"."grid" IS NULL)` with `[1]` on PostgreSQL). The full contract (`@nin`, every
+  #   path, the all-NULL list, a subquery) is test_null_in_membership_1885.jl's.
+  # Why: the scalar NULL rule's neighbour, and now the same rule: `"grid" => nothing` and a `nothing` in the list both
+  #   mean "is NULL".
+  @testset "a NULL element in an @in list is the NULL test (#1892)" begin
     R = _FNV_R
     for conn in _FNV_ENGINES
-      plain = _fnv_build(() -> R.objects.filter("grid__@in" => [1]), conn)
+      written = _fnv_build(() -> R.objects.filter(PormG.QueryBuilder.Qor("grid__@in" => [1], "grid__@isnull" => true)), conn)
       for v in (nothing, missing)
         r = _fnv_build(() -> R.objects.filter("grid__@in" => [1, v]), conn)
-        @test (r.sql, r.params) == (plain.sql, plain.params)
+        @test (r.sql, r.params) == (written.sql, written.params)
       end
     end
     pg = _fnv_build(() -> R.objects.filter("grid__@in" => [1, missing]), Fnv1878MockPg())
-    @test occursin("= ANY(\$1)", pg.sql) && isequal(pg.params, Any[[1]])
+    @test occursin("(\"Tb\".\"grid\" = ANY(\$1) OR \"Tb\".\"grid\" IS NULL)", pg.sql) && isequal(pg.params, Any[[1]])
   end
 end

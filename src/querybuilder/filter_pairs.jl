@@ -703,23 +703,34 @@ _normalize_filter_pair(values::Tuple) = map(v -> v isa AbstractString ? String(v
 _interval_period(@nospecialize(v)) = v isa Interval ? v.period : v
 _normalize_filter_pair(value) = value
 
-# #1885 — NULL takes no part in a membership list (Django's rule: its `In` lookup drops `None`). A NULL is never
-# equal to anything, so in `@in` it matched no row, and in `@nin` it made `x NOT IN (…, NULL)` false for every row:
-# `"position__@nin" => [1, missing]` returned no row at all. A `missing` or `nothing` element is dropped from an
-# `@in`/`@nin` list, so `[1, missing]` filters as `[1]` does, and a list that holds only NULLs filters as `[]` does
-# (`String[]`, the `Vector{Any}` arm's empty list). The one point every pair spelling passes through (`filter`, `Q`/
-# `Qor`, `When`, a join condition, an alias), before the `_get_pair_to_oper` ladder, so `nothing` never reaches the
-# list refusal there. Decided by the element type first: a list that cannot hold NULL is passed on as it is. Only
-# `@in`/`@nin`: an array lookup keeps #28's refusal of a NULL element, and `@range` its refusal of a NULL bound.
-_membership_without_null(check::Vector{String}, value) = value
-function _membership_without_null(check::Vector{String}, value::AbstractVector{T}) where {T}
-  (Missing <: T || Nothing <: T) || return value
-  _lookup_segment(check) in ("in", "nin") || return value
+# #1892 — a NULL written in an `@in`/`@nin` list means "is NULL", as `"col" => nothing` does (#1878). A NULL is never
+# equal to anything, so bound into the list it matched no row under `@in` and made `x NOT IN (…, NULL)` false for every
+# row under `@nin`; #1885 then dropped the element (Django's `In` rule), which silently ignored what the caller wrote.
+# Now the list is split at the one point every pair spelling passes through (`filter`, `Q`/`Qor`, `When`, a join
+# condition, an alias, a CTE or joined-copy key), before the `_get_pair_to_oper` ladder:
+#   `@in [1, missing]`  → `(<col> IN (1) OR <col> IS NULL)`        (a `QorObject` of the two predicates)
+#   `@nin [1, missing]` → `(<col> NOT IN (1) AND <col> IS NOT NULL)` (a `QObject`)
+#   `@in [missing]`     → `<col> IS NULL`, `@nin [missing]` → `<col> IS NOT NULL`
+# The NULL test is the pair `"<col>__@isnull" => true/false`, built as the `"col" => nothing` arm builds it, so every
+# path gets exactly what that pair gets. Decided by the element type first: a list that cannot hold NULL is passed on
+# as it is. Only `@in`/`@nin`: an array lookup keeps #28's refusal of a NULL element, and `@range` its refusal of a
+# NULL bound.
+_membership_has_null(check::Vector{String}, @nospecialize(value))::Bool = false
+function _membership_has_null(check::Vector{String}, value::AbstractVector{T})::Bool where {T}
+  (Missing <: T || Nothing <: T) || return false
+  _lookup_segment(check) in ("in", "nin") || return false
+  return any(v -> v === nothing || v === missing, value)
+end
+function _membership_with_null(check::Vector{String}, value::AbstractVector{T})::FilterType where {T}
+  member = check[end] == "in"
   kept = Base.nonnothingtype(Base.nonmissingtype(T))[]
   for v in value
     (v === nothing || v === missing) || push!(kept, v)
   end
-  return isempty(kept) ? String[] : kept
+  null_test = _check_filter(string(join(check[1:end-1], "__@"), "__@isnull") => member)
+  isempty(kept) && return null_test
+  listed = _check_filter(join(check, "__@") => kept)
+  return member ? QorObject(or = FilterType[listed, null_test]) : QObject(filters = FilterType[listed, null_test])
 end
 
 function _is_wildcard_projection(value)
@@ -885,6 +896,20 @@ function _non_boolean_function_condition(v::SQLTypeFunction)
     "boolean (\e[4m\e[32mCast(…, \"boolean\")\e[0m, \e[4m\e[32moutput_field = \"boolean\"\e[0m) is accepted", 942)
 end
 
+# The column a CTE-scoped or joined-copy key produced is retagged (`_retag_cte_field!` / `_retag_joined_field!`). A list
+# with a NULL element produces a `Q`/`Qor` of two predicates on that column (#1892), so the walk retags each.
+function _retag_opers!(retag::R, @nospecialize(node), tag::String) where {R<:Function}
+  if node isa OperObject
+    col = _oper_column(node)
+    col isa SQLField && retag(col, tag)
+  elseif node isa QObject || node isa QorObject
+    for t in _q_terms(node)
+      _retag_opers!(retag, t, tag)
+    end
+  end
+  return nothing
+end
+
 function _check_filter(x::Pair)
   # #444: a CTE-scoped LHS. Delegate on `ref.path` so the whole String pipeline runs — the `__@`
   # peel, `_check_function`'s transform construction, and whichever of the fifteen RHS-typed
@@ -894,10 +919,7 @@ function _check_filter(x::Pair)
   if isa(x.first, CTEReference)
     ref = _reject_cte_desc(x.first, "filter(...)")
     oper = _check_filter(ref.path => x.second)
-    if oper isa OperObject
-      col = _oper_column(oper)
-      col isa SQLField && _retag_cte_field!(col, ref.name)
-    end
+    _retag_opers!(_retag_cte_field!, oper, ref.name)
     return oper
   end
   # #481: the joined-copy twin, for exactly the reason above. Delegating on `ref.path` is also what
@@ -907,16 +929,14 @@ function _check_filter(x::Pair)
   if isa(x.first, JoinedReference)
     ref = _reject_joined_desc(x.first, "filter(...)")
     oper = _check_filter(ref.path => x.second)
-    if oper isa OperObject
-      col = _oper_column(oper)
-      col isa SQLField && _retag_joined_field!(col, ref.alias)
-    end
+    _retag_opers!(_retag_joined_field!, oper, ref.alias)
     return oper
   end
   if isa(x.first, AbstractString)
     key = String(x.first)
     check = String.(split(key, "__@"))
-    normalized_value = _membership_without_null(check, _normalize_filter_pair(x.second))   # #1885
+    normalized_value = _normalize_filter_pair(x.second)
+    _membership_has_null(check, normalized_value) && return _membership_with_null(check, normalized_value)   # #1892
     located = try
       # @pormg_debug
       return _get_pair_to_oper(check => normalized_value)

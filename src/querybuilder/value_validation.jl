@@ -99,6 +99,46 @@ function _is_array_field(f_meta)::Bool
     return f_meta isa sArrayField
 end
 
+# #1859 — WHICH value check a column takes, decided once from its field struct. `_validate_field_value` asked the
+# predicates above on every cell — up to a dozen `getproperty(f_meta, :type)` string compares, on a field held as the
+# `AnyField` union, one of them allocating — though the answer depends on the column, not the row. The bulk writers
+# decide it once per column, before the row loop, and hand the typed decision down; a single-row write decides it once
+# per value, as it decided before. The order is the one the check chain below had, so a field takes the arm it took.
+@enum _ValueCheck::UInt8 begin
+  _VC_NONE
+  _VC_INTEGER
+  _VC_DECIMAL
+  _VC_FLOAT
+  _VC_DATE
+  _VC_TIME
+  _VC_DURATION
+  _VC_DATETIME
+  _VC_DECIMAL_LIKE
+  _VC_UUID
+  _VC_BOOLEAN
+  _VC_JSON
+  _VC_NETWORK
+  _VC_BINARY
+  _VC_ARRAY
+end
+function _value_check(f_meta)::_ValueCheck
+  _is_integer_field(f_meta) && return _VC_INTEGER
+  _is_decimal_field(f_meta) && return _VC_DECIMAL
+  _is_float_field(f_meta) && return _VC_FLOAT
+  _is_date_field(f_meta) && return _VC_DATE
+  _is_time_field(f_meta) && return _VC_TIME
+  _is_duration_field(f_meta) && return _VC_DURATION
+  _is_datetime_field(f_meta) && return _VC_DATETIME
+  _is_decimal_like_field(f_meta) && return _VC_DECIMAL_LIKE
+  _is_uuid_field(f_meta) && return _VC_UUID
+  _is_boolean_field(f_meta) && return _VC_BOOLEAN
+  _is_json_field(f_meta) && return _VC_JSON
+  _is_network_field(f_meta) && return _VC_NETWORK
+  _is_binary_field(f_meta) && return _VC_BINARY
+  _is_array_field(f_meta) && return _VC_ARRAY
+  return _VC_NONE
+end
+
 function _string_uses_scientific_notation(value::AbstractString)::Bool
     return occursin(r"^[+-]?(?:\d+\.?\d*|\.\d+)[eE][+-]?\d+$", strip(value))
 end
@@ -396,6 +436,7 @@ function _validate_array_value(model::PormGModel, field::String, f_meta, value::
         _validation_error(operation, model, field, "holds at most $size elements (size = $size), got $(length(elems))")
     end
     base = f_meta.base_field
+    base_check = _value_check(base)   # #1859: once per array, not per element
     for (i, el) in enumerate(elems)
         value isa AbstractString && el !== nothing && continue   # literal text: the formatter types it
         if el isa Union{AbstractArray, Tuple} && !(el isa AbstractString)
@@ -405,7 +446,7 @@ function _validate_array_value(model::PormGModel, field::String, f_meta, value::
             _validation_error(operation, model, field, "element $i is null, and the base field does not allow null elements";
                               suggestion="declare the element field with null = true")
         end
-        _validate_field_value(model, "$field[$i]", base, el, operation)
+        _validate_field_value(model, "$field[$i]", base, base_check, el, operation)
     end
     return true
 end
@@ -678,29 +719,38 @@ end
 # per type a written value commonly is (the set `_format_literal_value` walks for a filter's value),
 # each the same call. Any other value takes one dynamic call behind `@noinline`, so nothing is refused.
 # `f_meta` is #1604's `AnyField`, and `_validate_field_value` has one method, so the call splits on it.
-@noinline function _validate_field_value_at(model::PormGModel, field::String, f_meta, @nospecialize(value),
-                                            operation::String)
-  value isa String && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa Int64 && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa Float64 && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa Bool && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa SubString{String} && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa Dates.Date && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa Dates.DateTime && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa Dates.Time && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa TimeZones.ZonedDateTime && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa Decimals.Decimal && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa UUIDs.UUID && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa Int32 && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa Nothing && return _validate_field_value(model, field, f_meta, value, operation)
-  value isa Missing && return _validate_field_value(model, field, f_meta, value, operation)
-  return _validate_field_value_other(model, field, f_meta, value, operation)
+# #1859: the walk takes the column's check (`_value_check`), decided by the caller: once per column by the bulk writers,
+# once per value here for a single-row write.
+_validate_field_value_at(model::PormGModel, field::String, f_meta, @nospecialize(value), operation::String) =
+  _validate_field_value_at(model, field, f_meta, _value_check(f_meta), value, operation)
+@noinline function _validate_field_value_at(model::PormGModel, field::String, f_meta, check::_ValueCheck,
+                                            @nospecialize(value), operation::String)
+  value isa String && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa Int64 && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa Float64 && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa Bool && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa SubString{String} && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa Dates.Date && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa Dates.DateTime && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa Dates.Time && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa TimeZones.ZonedDateTime && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa Decimals.Decimal && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa UUIDs.UUID && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa Int32 && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa Nothing && return _validate_field_value(model, field, f_meta, check, value, operation)
+  value isa Missing && return _validate_field_value(model, field, f_meta, check, value, operation)
+  return _validate_field_value_other(model, field, f_meta, check, value, operation)
 end
 # `f_meta` unspecialized too: the call dispatches at run time on the value either way, and a field split
 # here compiled one dynamic call per `AnyField` member (58 verifier rows on the full fixture entry).
-@noinline _validate_field_value_other(model::PormGModel, field::String, @nospecialize(f_meta), @nospecialize(value),
-                                      operation::String) =
-  _validate_field_value(model, field, f_meta, value, operation)
+# #1859: an isbits argument of a dynamic call is boxed, so the `_ValueCheck` allocated 16 bytes per cell here (every
+# value of a type the walk names no arm for: a `Millisecond` in a `DurationField` column, measured with Profile.Allocs).
+# It crosses as its `UInt8` code instead, whose boxes Julia preallocates, and is rebuilt on the other side.
+@noinline _validate_field_value_other(model::PormGModel, field::String, @nospecialize(f_meta), check::_ValueCheck,
+                                      @nospecialize(value), operation::String) =
+  _validate_field_value_code(model, field, f_meta, UInt8(Integer(check)), value, operation)
+_validate_field_value_code(model::PormGModel, field::String, f_meta, code::UInt8, value::Any, operation::String) =
+  _validate_field_value(model, field, f_meta, _ValueCheck(code), value, operation)
 
 """
     validate_value(model, field::AbstractString, value) -> the value as PormG formats it for binding
@@ -802,8 +852,12 @@ function _validate_field_name(model::PormGModel, field::String, operation::Strin
     return f_meta
 end
 
-# Steps 3–9: the checks on one value, given the field struct `_validate_field_name` returned.
-function _validate_field_value(model::PormGModel, field::String, f_meta, value::Any, operation::String)
+# Steps 3–9: the checks on one value, given the field struct `_validate_field_name` returned and the check its column
+# takes (`_value_check`, #1859: decided by the caller, once per column in a bulk write).
+_validate_field_value(model::PormGModel, field::String, f_meta, value::Any, operation::String) =
+  _validate_field_value(model, field, f_meta, _value_check(f_meta), value, operation)
+function _validate_field_value(model::PormGModel, field::String, f_meta, check::_ValueCheck, value::Any,
+                               operation::String)
     # 3. Nullability check
     if !f_meta.null && (value === nothing || ismissing(value))
         _validation_error(operation, model, field, "null values are not allowed")
@@ -824,30 +878,34 @@ function _validate_field_value(model::PormGModel, field::String, f_meta, value::
     end
 
     # 5. Type validation for numeric fields.
-    if _is_integer_field(f_meta)
+    #    #1859: the arm is the column's check, decided once (`_value_check`), in the order these predicates had.
+    if check === _VC_INTEGER
         _validate_integer_value(model, field, value, operation)
-    elseif _is_decimal_field(f_meta)
+    elseif check === _VC_DECIMAL
         _validate_decimal_value(model, field, value, operation)
-    elseif _is_float_field(f_meta)
+    elseif check === _VC_FLOAT
         _validate_float_value(model, field, value, operation)
-    elseif _is_date_field(f_meta)
+    elseif check === _VC_DATE
         _validate_date_value(model, field, value, operation)
-    elseif _is_time_field(f_meta)
+    elseif check === _VC_TIME
         _validate_time_value(model, field, value, operation)
-    elseif _is_duration_field(f_meta)
+    elseif check === _VC_DURATION
         _validate_duration_value(model, field, value, operation)
-    elseif _is_datetime_field(f_meta)
+    elseif check === _VC_DATETIME
         _validate_datetime_value(model, field, value, operation)
-    elseif _is_decimal_like_field(f_meta)
+    elseif check === _VC_DECIMAL_LIKE
         _validate_decimal_value(model, field, value, operation)
-    elseif _is_uuid_field(f_meta)
+    elseif check === _VC_UUID
         _validate_uuid_value(model, field, value, operation)
-    elseif _is_boolean_field(f_meta)
+    elseif check === _VC_BOOLEAN
         _validate_boolean_value(model, field, value, operation)
-    elseif _is_json_field(f_meta)
+    elseif check === _VC_JSON
         _validate_json_value(model, field, value, operation)
-    elseif _is_network_field(f_meta)
+    elseif check === _VC_NETWORK
         _validate_network_value(model, field, f_meta, value, operation)
+    # The last two are tested on the STRUCT, as `_value_check` decides them (`BinaryField`'s type is "BLOB" and
+    # `ArrayField`'s "ARRAY", which no arm above takes): `_validate_field_value` is compiled per field type, and a struct
+    # test folds there, so no other field compiles their arms. A test of `check` would compile them for every field.
     elseif _is_binary_field(f_meta)
         _validate_binary_value(model, field, value, operation)
     elseif _is_array_field(f_meta)
@@ -862,7 +920,7 @@ function _validate_field_value(model::PormGModel, field::String, f_meta, value::
     #    For a BinaryField the bound is a BYTE count (#296), and it applies to byte vectors too —
     #    the AbstractString-only branch below would let a Vector{UInt8} past unchecked and would
     #    measure a String in characters, neither of which matches the DDL CHECK the column carries.
-    if _is_binary_field(f_meta) && f_meta.max_length !== nothing
+    if _is_binary_field(f_meta) && f_meta.max_length !== nothing   # the struct test folds per field type (above)
         byte_length = _binary_byte_length(value)
         if byte_length > f_meta.max_length
             _validation_error(operation, model, field, "max_length is $(f_meta.max_length) bytes, but the provided value is $(byte_length) bytes")
@@ -879,7 +937,7 @@ function _validate_field_value(model::PormGModel, field::String, f_meta, value::
     end
     
     # 7–9. DecimalField width — Django's three `DecimalValidator` bounds, in its order (#761).
-    if _is_decimal_field(f_meta) && hasfield(typeof(f_meta), :max_digits) && hasfield(typeof(f_meta), :decimal_places)
+    if check === _VC_DECIMAL && hasfield(typeof(f_meta), :max_digits) && hasfield(typeof(f_meta), :decimal_places)
         whole_digits, decimal_places = _decimal_digit_counts(value)
 
         # 7. Total digits.

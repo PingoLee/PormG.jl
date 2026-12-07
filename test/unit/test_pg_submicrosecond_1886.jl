@@ -17,6 +17,8 @@
 #
 # No database: mock connections and `inspect_query`. The rows are test/integration/test_field_expressions.jl's.
 #
+# #1894 adds a `Value(…)` duration alias, which had no formatter and so skipped the check.
+#
 # Run: julia --project=test/integration test/unit/test_pg_submicrosecond_1886.jl
 # ==============================================================================
 
@@ -24,7 +26,7 @@ using Test
 using Dates
 using PormG
 using PormG.Models: Model, IDField, IntegerField, DurationField, DateTimeField, ForeignKey
-using PormG.QueryBuilder: inspect_query, F, Q, Qor, Max
+using PormG.QueryBuilder: inspect_query, F, Q, Qor, Max, Value
 using PormG: InvalidValueError
 using PormG.Functions: Case, When
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
@@ -213,6 +215,59 @@ const PSM_ARITH = (
   #   (`00:00:00.0000015`) and counts arithmetic in milliseconds, MySQL counts microseconds; both round half away from
   #   zero (`F("lap") + x` binds 0 / 0 ms on SQLite and 0 / 2 µs on MySQL for 400 / 1500 ns).
   # Why: #1886 is PostgreSQL's; SQLite's and MySQL's rounding is documented and kept (#881, #900).
+  # What (#1894): a `Value(…)` duration alias compared with a duration — `values("d" => Value(Hour(1))).filter("d__@gt" => x)`
+  #   — alone and through `Q`, on PostgreSQL; and the same on SQLite and MySQL.
+  # Expected: PostgreSQL refuses an inexact sub-microsecond string with the table's message, located on the alias (an
+  #   inexact `Nanosecond` keeps the refusal it had where it is bound); an exact string builds and binds as given, an
+  #   exact `Nanosecond` binds as its microseconds; PostgreSQL's own interval text (`"30 minutes"`) and a number build as
+  #   before; a calendar literal's alias (`Value(Month(4))`) still takes a month. SQLite and MySQL build exactly what
+  #   they built before (their own duration paths, #881).
+  # Why: the alias has no formatter (a `Value` has no column type, #707), so the string reached PostgreSQL as interval
+  #   text and was rounded: `Value(Microsecond(2))` `@gt "00:00:00.0000015"` returned no row where every row qualifies
+  #   (measured on PostgreSQL 19 with LibPQ and Postgres.jl).
+  @testset "#1894: a Value duration alias refuses a sub-microsecond string on PostgreSQL" begin
+    alias(x) = PSM_R.objects.values("grid", "d" => Value(Hour(1))).filter("d__@gt" => x)
+    alias_q(x) = PSM_R.objects.values("grid", "d" => Value(Hour(1))).filter(Q("d__@gt" => x, "grid" => 1))
+    alias_in(x) = PSM_R.objects.values("grid", "d" => Value(Hour(1))).filter("d__@in" => [x])
+    for mk in (alias, alias_q, alias_in)
+      for x in ("00:00:00.0000015", "1.0000005", "0:00:01.0000005")
+        r = psm_build(:pg, () -> mk(x))
+        @test (string(mk), x, refused(r) && occursin("the `d` projection alias", r.error[2])) == (string(mk), x, true)
+      end
+      @test refused(psm_build(:pg, () -> mk(Nanosecond(1500))))   # #1877's bind-time refusal, unchanged
+      for x in ("00:00:00.000003000", "00:00:00.000003", "30 minutes", Microsecond(3), 5)
+        got = psm_build(:pg, () -> mk(x))
+        @test (string(mk), x, got.error) == (string(mk), x, nothing)
+        if x isa String   # bound as given (alone, or as the one element of the `@in` list)
+          @test (string(mk), x, (x in got.params) || (Any[x] in got.params)) == (string(mk), x, true)
+        end
+      end
+      @test psm_build(:pg, () -> mk(Nanosecond(3000))).params == psm_build(:pg, () -> mk(Microsecond(3))).params
+    end
+    # A calendar literal's alias compares with a month as before, and is checked like any other duration alias.
+    month(x) = PSM_R.objects.values("grid", "v" => Value(Month(4))).filter("v__@range" => x)
+    @test psm_build(:pg, () -> month((Month(3), Month(6)))).error === nothing
+    @test refused(psm_build(:pg, () -> PSM_R.objects.values("grid", "v" => Value(Month(4))).filter("v__@gt" => "00:00:00.0000015")))
+    # SQLite and MySQL: what main built (captured before the change), for a sub-millisecond and an hour literal.
+    small(x) = PSM_R.objects.values("grid", "d" => Value(Microsecond(2))).filter("d__@gt" => x)
+    for x in ("00:00:00.0000015", Microsecond(3), "00:00:00.000003000", Nanosecond(1500), 5)
+      e = psm_build(:sl, () -> small(x)).error
+      @test (x, e !== nothing && e[1] === QueryBuildError && startswith(e[2], "An ordering filter (`>`) on the `d` alias is not supported on SQLite")) ==
+            (x, true)
+    end
+    for (x, params) in (("00:00:00.0000015", Any[2, 2, 2]), (Microsecond(3), Any[2, 2, 3]), ("00:00:00.000003000", Any[2, 2, 3]),
+                        (Nanosecond(1500), Any[2, 2, 2]))
+      r = psm_build(:my, () -> small(x))
+      @test (x, strip(replace(r.sql, r"\s+" => " ")), r.params) == (x, "SELECT `Tb`.`grid` as `grid`, ? as `d` FROM `result` as `Tb` WHERE ? > ?", params)
+    end
+    @test psm_build(:my, () -> small(5)).error[1] === InvalidValueError
+    sl = psm_build(:sl, () -> alias("00:00:00.0000015"))
+    @test sl.error === nothing && sl.params == Any["01:00:00", 3600000, 0]
+    for x in (5, "00:00:00.0000015", "30 minutes")   # SQLite's own text comparison: built, the value as given
+      @test psm_build(:sl, () -> PSM_R.objects.values("grid", "d" => Value(Microsecond(2))).filter("d" => x)).error === nothing
+    end
+  end
+
   @testset "SQLite and MySQL are unchanged" begin
     for engine in (:sl, :my), (name, mk) in pairs(PSM_FILTERS), x in (Nanosecond(1500), "00:00:00.0000015")
       engine === :my && name === :f_compare && continue   # MySQL compares a duration with `F` as its microsecond count

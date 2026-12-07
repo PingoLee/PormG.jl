@@ -20,6 +20,16 @@ function _sqlite_preserve_native_parameter(raw_value, formatted_value, formatter
   return formatted_value
 end
 
+# #1894: the check above, located on the alias as `_guarded_format` locates a formatted value's refusal.
+@noinline function _check_alias_duration_located(alias::MemoKey, @nospecialize(raw_value), instruc::SQLInstruction)
+  try
+    _check_alias_duration(instruc.connection, raw_value)
+  catch e
+    _locate_filter_refusal(e, alias[2], "duration"; subject = "projection alias")
+  end
+  return nothing
+end
+
 # `operator` (#411): this function has the SAME inverted formatter contract the three filter call
 # sites in `filter_nodes.jl` had — it handed `raw_value` straight to a formatter, so a
 # membership list reached one whole. `filter("mx__@in" => [Date(...)])` on a `Max("happened")`
@@ -51,8 +61,12 @@ function _resolve_having_filter_value(alias::MemoKey, @nospecialize(raw_value), 
   # takes, so the generic method is invoked by its signature: over that union the two-method call dispatched at run time.
   formatter = Base.invoke(_lookup_formatter, Tuple{Any,AbstractString}, _having_alias_formatter(alias, instruc), operator)
   # #707: a type the ladder cannot name is not checked — the value binds as given, as it does on
-  # the WHERE path for any column-less expression.
-  formatter === nothing && return raw_value
+  # the WHERE path for any column-less expression. #1894: except the sub-microsecond check a duration literal's alias
+  # owes on PostgreSQL (`_check_alias_duration`, src/value_repr.jl), which leaves what it binds unchanged.
+  if formatter === nothing
+    get(instruc.projection_kinds, Symbol(alias[2]), nothing) isa CInterval && _check_alias_duration_located(alias, raw_value, instruc)
+    return raw_value
+  end
   formatted_value = _guarded_format(formatter, raw_value, operator, alias[2],
                                     _formatter_type_label(formatter), instruc.connection;
                                     subject = "projection alias")

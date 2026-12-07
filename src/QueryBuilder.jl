@@ -65,7 +65,7 @@ import PormG: julia_type, _JULIA_TYPE_ENGINES
 # #721 — the SQLite collector binds through the same table, so a literal never reaches SQLite.jl's
 # serializing `bind!(::Any)` fallback; `literal_canonical_kind` types a projected `Value(x)`.
 import PormG: sqlite_bind_value, literal_canonical_kind, _pg_interval_period, _written_duration, _pg_written_duration,
-  _check_filter_duration, _arith_period, _pg_exact_nanoseconds
+  _check_filter_duration, _check_alias_duration, _arith_period, _pg_exact_nanoseconds
 import PormG: CanonicalType, CDate, CDateTime, CTime, CInterval, CBool
 import PormG: CInt32   # #801 — the kind of a DATE - DATE difference (a whole number of days)
 import PormG: CText, CVarChar   # #28 — an ArrayField's text element kinds, for the pattern refusal's index hint

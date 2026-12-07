@@ -301,6 +301,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "A Filter Value No Number Formatter Takes Is Refused as a Type Mismatch (#1851)" include("unit/test_filter_unformattable_number_1851.jl")
     @testset "A nothing/missing Filter Value Is the NULL Test, an Unsupported Value Is Refused, a Range Tuple Promotes (#1878)" include("unit/test_filter_null_values_1878.jl")
     @testset "A Quarter Binds as Three Months and a Nanosecond as Microseconds on PostgreSQL, One Table Decides (#1877)" include("unit/test_quarter_interval_1877.jl")
+    @testset "PostgreSQL Refuses a Sub-Microsecond Duration in Filters, Strings and Date Arithmetic (#1886)" include("unit/test_pg_submicrosecond_1886.jl")
     @testset "The Write Residue Writes as Before (#1599, #1694)" include("unit/test_write_residue_trim_1694.jl")
     @testset "The Bulk Upsert Paths and the Render's Build Call Answer as Before (#1599, #1694)" include("unit/test_bulk_upsert_trim_1694.jl")
     @testset "The App's Read Shapes Answer as Before (#1599)" include("unit/test_app_reads_trim_1599.jl")

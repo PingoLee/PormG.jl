@@ -1357,10 +1357,13 @@ binds as microseconds when its count is a whole number of them. PostgreSQL keeps
 nanosecond count raises `InvalidValueError` while the query is built, where the server would round it
 silently; round it first (`round(d, Microsecond)`). A `Period` type of your own is refused naming the type
 (#1877). A filter against a `DurationField` column formats the value as the column's text instead: a quarter
-is refused there as a month is, and a sub-microsecond part is still rounded by the server. Date arithmetic
-(`F("fastestlaptime") + Nanosecond(1500)`) is not a bound duration: it spells its operand as `make_interval`
-arguments, a nanosecond part as fractional seconds, and the server rounds that part. SQLite and MySQL
-bind a quarter as they bind a month (it is refused there as a month is), and their nanoseconds are unchanged.
+is refused there as a month is, and a sub-microsecond part, from a `Nanosecond` or a duration string, raises the same
+`InvalidValueError` (#1886), in every filter position (`@in`, `@range`, `Q`/`Qor`, `When`, a relation path, an
+aggregate alias). Date arithmetic (`F("fastestlaptime") + Nanosecond(1500)`, a timestamp `+ Nanosecond(1500)`, a number
+`* Nanosecond(1500)`) spells its operand as `make_interval` arguments; a nanosecond count that is not a whole number of
+microseconds raises the same error there (#1886), where the server would round the fractional seconds. SQLite and
+MySQL bind a quarter as they bind a month (it is refused there as a month is), and their nanoseconds are unchanged:
+SQLite keeps them in its text and counts arithmetic in milliseconds, MySQL counts microseconds (#881, #900).
 Before the #852 fix, `Coalesce`, `Greatest` and `Least` rendered no cast on SQLite, and `Greatest`
 and `Least` rendered none on PostgreSQL either:
 

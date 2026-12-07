@@ -79,7 +79,8 @@ _ile_range(v; key = "fastestlaptime__@range") = () -> _ILE_R.objects.filter(key 
       (Interval(Hour(1)), Minute(90)) => (Minute(60), Minute(90)),
       (Week(1), Day(3)) => (Day(7), Day(3)),
       (Second(1), Microsecond(1500)) => (Microsecond(1_000_000), Microsecond(1500)),
-      (Millisecond(2), Nanosecond(1500)) => (Nanosecond(2_000_000), Nanosecond(1500)),
+      # An exact nanosecond count: an inexact one (1500) is refused on PostgreSQL since #1886, where the server rounded it.
+      (Millisecond(2), Nanosecond(1000)) => (Nanosecond(2_000_000), Nanosecond(1000)),
       # A CompoundPeriod of fixed parts is one fixed duration in its finest unit (`Interval("01:30:00")`).
       (Hour(1) + Minute(30), Hour(2)) => (Minute(90), Minute(120)),
       (Interval("01:30:00"), Interval(Hour(2))) => (Minute(90), Minute(120)),

@@ -2492,7 +2492,7 @@ end
 # `missing`/`nothing` stays missing (every formatter returns missing for it) and is written as the
 # NULL sentinel.
 _copy_duration(f_meta, @nospecialize(value)) =
-  f_meta isa Models.sDurationField && value isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(value) : value
+  f_meta isa Models.sDurationField ? _pg_written_duration(value) : value   # #1886: a duration's text too
 function _format_copy_column(model::PormGModel, field::AbstractString, f_meta, source::AbstractVector,
                              first_row::Int, nrows::Int)
   return map(1:nrows) do offset

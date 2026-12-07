@@ -15,9 +15,10 @@
 ## checkout's compiled code and not the other's, whose stacks otherwise differ only in the package image's symbol
 ## names. So the difference tracks the precompiled image each checkout builds, not the path. (The other three
 ## queries were not profiled.) At 020c94eb4 the path changes no allocation figure below: identical from a
-## 19-character and a 165-character path, on Julia 1.13.4 and 1.13.3, rounds interleaved. The source of
-## `_covers_unique_key` did not change between the two commits; nothing fixed it, it no longer happens. Since it can
-## happen again wherever code compiles differently from one image to the next, compare like this:
+## 19-character and a 165-character path, on Julia 1.13.4 and 1.13.3, rounds interleaved. But two builds of the SAME
+## source in the SAME worktree (main's sources checked out, a recompile between them) still put those four figures
+## 0.1–0.2 KiB apart (two-hop join 32.8 vs 33.0 KiB): the step comes with each precompile, not with the path. So
+## compare like this:
 ##   - Run "before" and "after" from ONE worktree, which removes the path as a variable. Check out the base's sources
 ##     there (`git checkout origin/main -- src/`), run, restore the branch's (`git checkout HEAD -- src/`, or copy the
 ##     edited files back), and run again. Not `git stash`: it restores HEAD, not the base, and the stash list is

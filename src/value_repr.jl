@@ -409,8 +409,9 @@ sqlite_bind_value(x::Union{Missing, Nothing}, ::PormGSQLite = _SQLiteBindEngine(
 sqlite_bind_value(x::AbstractVector{UInt8}, ::PormGSQLite = _SQLiteBindEngine()) = Vector{UInt8}(x)
 function sqlite_bind_value(x::Integer, ::PormGSQLite = _SQLiteBindEngine())
   # #1853: the range check runs through a run-time call, so no compiled body holds an edge into the integer conversions
-  # a driver's dependency adds (DataDecimals' `Int64(::UInt256)`). Only the other integer types reach this method: an
-  # `Int32`, `Int64` or `Bool` takes the method above.
+  # a driver's dependency adds (DataDecimals' `Int64(::UInt256)`). An `Int32`, `Int64` or `Bool` takes the method above;
+  # the `Int64` line stays, as measured: without it `using` loaded ~0.04 s slower (#1853).
+  x isa Int64 && return x
   return Base.inferencebarrier(_sqlite_int64)(x)::Int64
 end
 function _sqlite_int64(x::Integer)

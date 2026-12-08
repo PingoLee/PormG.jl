@@ -584,3 +584,61 @@ end
   end
   @test err isa PormG.InvalidConfigurationError && occursin("only :postgres, :sqlite and :mysql", err.msg)
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# What: in a fresh process, `@snoop_invalidations using Postgres` after `using PormG, SQLite`: the PormG method instances
+#   Postgres.jl's load invalidates.
+# Expected: none of them is one of the six call sites #1853 cut (`_is_blank_other`, `_sql_type_field`,
+#   `Dialect.extract_part`, `_extract_part_other`, `_apply_like_wildcards`, `sqlite_bind_value`), and
+#   their total stays under a reviewed ceiling (10,941 measured on Julia 1.13.4 with Postgres.jl 2.6.0 and SQLite.jl
+#   1.11.0, where main before #1853's cuts gave 11,086; the ceiling leaves room for dependency releases).
+# Why: a second driver's load invalidated code in PormG's image, so a process with SQLite and Postgres.jl recompiled
+#   the typed build and read chains at its first query (#1853: 27 s for the first typed read). Each cut site called a
+#   Base or dependency method on a value whose type inference could not name, which a driver's dependency extends
+#   (DataDecimals' integer conversions, Reseau, WeakRefStrings); typed, or behind `Base.inferencebarrier`, it holds
+#   no edge into those methods. One call written back the old way puts its site, and the chains above it, back on
+#   the invalidation trees. The count is deterministic for one set of package versions.
+# Runs where SnoopCompileCore can be loaded: the integration environment (CI's "First-call trace guard" step and a
+#   local run of this file), not `Pkg.test()`'s environment. Costs one subprocess of about 15 s.
+# ─────────────────────────────────────────────────────────────────────────────
+const _INVALIDATIONS_1853 = raw"""
+using SnoopCompileCore
+using PormG, SQLite
+invs = @snoop_invalidations using Postgres
+_mi(x) = x isa Core.MethodInstance ? x : x isa Core.CodeInstance ? x.def : nothing
+ispormg(m::Module) = startswith(string(nameof(Base.moduleroot(m))), "PormG")
+mis = Set{Core.MethodInstance}()
+for x in Iterators.flatten(getfield(invs, f) for f in fieldnames(typeof(invs)))
+  mi = _mi(x)
+  mi isa Core.MethodInstance || continue
+  mi.def isa Method && ispormg(mi.def.module) && push!(mis, mi)
+end
+println("TOTAL\t", length(mis))
+for s in (:_is_blank_other, :_sql_type_field, :extract_part, :_extract_part_other, :_apply_like_wildcards,
+          :sqlite_bind_value)
+  println("SITE\t", s, "\t", count(mi -> mi.def.name === s, mis))
+end
+"""
+
+@testset "SQLite + Postgres.jl: Postgres.jl's load invalidates none of #1853's cut sites" begin
+  # The subprocess runs in this project, so SnoopCompileCore must be installed in it: listed and in its Manifest (a
+  # Manifest resolved before it was added locates nothing until `Pkg.resolve()`).
+  if Base.locate_package(Base.PkgId(Base.UUID("e2b509da-e806-4183-be48-004708413034"), "SnoopCompileCore")) === nothing
+    @test_skip "SnoopCompileCore is in the integration environment only (run this file with --project=test/integration; Pkg.resolve() after an update)"
+  else
+    script = tempname() * ".jl"
+    write(script, _INVALIDATIONS_1853)
+    out = IOBuffer()
+    ok = success(pipeline(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`;
+                          stdout = out, stderr = devnull))
+    rm(script; force = true)
+    @test ok
+    lines = split(String(take!(out)), '\n')
+    sites = Dict(String(f[2]) => parse(Int, f[3]) for f in (split(l, '\t') for l in lines) if length(f) == 3 && f[1] == "SITE")
+    total = [parse(Int, split(l, '\t')[2]) for l in lines if startswith(l, "TOTAL\t")]
+    # Printed on a failure, so the red run names the site that came back.
+    @test length(sites) == 6
+    @test filter(p -> p.second != 0, sites) == Dict{String,Int}()
+    @test length(total) == 1 && total[1] <= 12_000
+  end
+end

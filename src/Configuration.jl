@@ -1705,7 +1705,9 @@ function _is_unset(@nospecialize(v))::Bool
   v isa AbstractString && return _is_blank_other(v)
   return false
 end
-@noinline _is_blank_other(@nospecialize(v::AbstractString))::Bool = isempty(strip(v))
+# #1853: `strip` through a run-time call: compiled over an `AbstractString` it held an edge into string methods a driver's
+# dependency adds (DataDecimals, WeakRefStrings), which a second driver's load invalidated with everything above it.
+@noinline _is_blank_other(@nospecialize(v::AbstractString))::Bool = isempty(Base.inferencebarrier(strip)(v))::Bool
 
 # `database:` values SQLite reads as keywords rather than filesystem paths, so `load` must pass them
 # through untouched instead of resolving them against the config folder (see the `db_path` branch).

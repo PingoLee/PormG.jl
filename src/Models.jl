@@ -4927,8 +4927,101 @@ function format_json_sql(value::AbstractString)
 end
 
 function format_json_sql(value::Union{AbstractDict, AbstractVector, NamedTuple})
-  return _refuse_json_nul(JSON.json(value))
+  io = IOBuffer()
+  text = _write_json_value(io, value, Any[]) ? String(take!(io)) : _json_text_other(value)
+  return _refuse_json_nul(text)
 end
+
+# The JSON text of a container PormG writes (#1737): the same bytes `JSON.json(value)` gives, built without handing
+# JSON.jl a value whose type inference cannot name. `JSON.json` over a container of `Any` or of an abstract `Number`
+# is compiled with a call to JSON.jl's `tostring(::Number)`; DataDecimalsJSONExt, which loads at run time beside
+# MySQL.jl but not while `PormGMySQLExt` precompiles, adds `tostring(::AbstractDecimal)`, and that invalidated every
+# compiled caller up to the extension's render chain, so each MySQL first read recompiled it (8.9 s for a typed
+# read). Here each scalar is written by `JSON.json` at its concrete type (an integer by `print`, the same digits), and
+# the kinds a JSON document holds are walked by `isa`, inferred once at `Any` (`@nospecializeinfer`), so no compiled
+# code depends on that method.
+#
+# The walk takes a document whole or not at all. It returns `false` on any value it does not take (a struct, a
+# `NamedTuple`, an `OrderedDict` or `JSON.Object`, a `Symbol`-keyed dict, a typed vector it has no arm for), on a
+# container already on its path (a cycle, which JSON.jl writes as `null`), or past `_JSON_WALK_DEPTH`; the caller then
+# writes the whole value with `JSON.json` through a run-time call (`_json_text_other`), so the text is JSON.jl's in
+# every case. That call has to be a real one: `JSON.json(v)` over `v::Any` is still inferred, at `json(::Any)`
+# (JSON.jl's one method), and that compiled body holds the same edge. A trimmed build compiles the walk's arms
+# statically; a document the walk gives up on is a run-time call there too, as JSON.jl's own dispatch on it was.
+const _JSON_WALK_DEPTH = 64
+@noinline Base.@nospecializeinfer function _write_json_value(io::IOBuffer, @nospecialize(v), path::Vector{Any})::Bool
+  if v isa String
+    write(io, JSON.json(v))
+  elseif v isa SubString{String}
+    write(io, JSON.json(String(v)))
+  elseif v isa Bool
+    write(io, v ? "true" : "false")
+  elseif v isa Int64
+    print(io, v)
+  elseif v isa Int32
+    print(io, v)
+  elseif v isa Float64
+    write(io, JSON.json(v))
+  elseif v isa Float32
+    write(io, JSON.json(v))
+  elseif v isa Decimal
+    write(io, JSON.json(v))
+  elseif v === nothing || v === missing
+    write(io, "null")
+  elseif length(path) >= _JSON_WALK_DEPTH || any(p -> p === v, path)
+    return false
+  elseif v isa Dict{String, Any}
+    return _write_json_object(io, v, path)
+  elseif v isa Dict{String, String}
+    return _write_json_object(io, v, path)
+  elseif v isa Dict{String, Int64}
+    return _write_json_object(io, v, path)
+  elseif v isa Dict{String, Bool}
+    return _write_json_object(io, v, path)
+  elseif v isa Dict{String, Float64}
+    return _write_json_object(io, v, path)
+  elseif v isa Vector{Any}
+    return _write_json_array(io, v, path)
+  elseif v isa Vector{String}
+    return _write_json_array(io, v, path)
+  elseif v isa Vector{Int64}
+    return _write_json_array(io, v, path)
+  elseif v isa Vector{Float64}
+    return _write_json_array(io, v, path)
+  else
+    return false
+  end
+  return true
+end
+# A `Dict`'s keys are written sorted, as JSON.jl writes a plain `Dict` (its `sort_keys = nothing` default), so the text
+# is the same for the same contents whatever the hash order: SQLite binds and compares a JSON value as this text.
+function _write_json_object(io::IOBuffer, d::Dict{String}, path::Vector{Any})::Bool
+  push!(path, d)
+  write(io, '{')
+  for (i, (k, x)) in enumerate(sort!(collect(d); by = first))
+    i == 1 || write(io, ',')
+    write(io, JSON.json(k))
+    write(io, ':')
+    _write_json_value(io, x, path) || return false
+  end
+  write(io, '}')
+  pop!(path)
+  return true
+end
+function _write_json_array(io::IOBuffer, a::Vector, path::Vector{Any})::Bool
+  push!(path, a)
+  write(io, '[')
+  for (i, x) in enumerate(a)
+    i == 1 || write(io, ',')
+    _write_json_value(io, x, path) || return false
+  end
+  write(io, ']')
+  pop!(path)
+  return true
+end
+# The whole value, written by JSON.jl through a run-time call (`Base.inferencebarrier`), so no compiled body holds its
+# methods' edges (see `_write_json_value`).
+@noinline Base.@nospecializeinfer _json_text_other(@nospecialize(v))::String = Base.inferencebarrier(JSON.json)(v)::String
 
 function format_json_sql(value::Union{Bool, Integer, AbstractFloat})
   return JSON.json(value)

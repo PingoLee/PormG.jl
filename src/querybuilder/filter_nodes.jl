@@ -132,6 +132,30 @@ function _nin_members(rhs::SQLObjectHandler)::Tuple{SQLObjectHandler,Union{Nothi
   return (members, nothing)
 end
 
+# #1893: an UPDATE or DELETE that reads a correlated `@nin` subquery through the NULL guard's derived table, on an engine
+# that reads such a derived table again as the statement writes (`_mutation_rereads_correlated_derived_table`). The
+# write is the statement being built or any one it is nested in (an `Exists` or another subquery of a write is built as
+# a query of its own, with `mutation = false`), so the chain of outer queries is walked.
+function _within_mutation(instruc::SQLInstruction)::Bool
+  i = instruc
+  while i !== nothing
+    i.mutation && return true
+    i = i.outer
+  end
+  return false
+end
+# The refusal names the engine at hand and the spelling that works: read the keys (the read leaves the NULLs out
+# correctly), then write by them.
+@noinline function _refuse_correlated_nin_mutation(instruc::SQLInstruction)
+  engine = _backend_name(instruc.connection)
+  throw(QueryBuildError(
+    "An update or delete filtered by a correlated `@nin` subquery (one with an OuterRef) over a slice, an aggregate or " *
+    "an expression is refused on $(engine): leaving the subquery's NULLs out takes a derived table, which $(engine) " *
+    "reads again as the statement writes, so over the table being written it would select rows a read of the same " *
+    "filter does not. Read the primary keys with the same filter first, then filter the write with " *
+    "\e[4m\e[32m\"pk__@in\" => ids\e[0m (#1893)."))
+end
+
 function _resolve_outer_ref_field_name(ref::OuterRefObject, outer::SQLInstruction)::String
   if ref.field_name == "pk"
     pk_field = Models.get_model_pk_field(outer.object.model)
@@ -1840,9 +1864,13 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
     # #1885: what `_nin_members` could not filter in its body (a slice, an expression, an alias, an aggregate) has its
     # NULLs dropped from what it returns, outside it, by its column's label (every projection renders `AS "<label>"`).
     # A correlated queryset then reads the outer row from inside a derived table, which an engine must allow
-    # (`_derived_table_reads_outer_row`); where it is not known to, the queryset is left as it was.
-    if nin_wrap !== nothing && (_lazy_length(instruc.outer_refs) == correlated_before ||
-                                _derived_table_reads_outer_row(instruc.connection))
+    # (`_derived_table_reads_outer_row`; all three do, #1893); where it is not known to, the queryset is left as it was.
+    correlated = _lazy_length(instruc.outer_refs) != correlated_before
+    # #1893: in an UPDATE or DELETE, an engine that reads a correlated derived table again as the statement writes
+    # would select rows a read of the same filter does not (`_mutation_rereads_correlated_derived_table`): refused.
+    nin_wrap !== nothing && correlated && _mutation_rereads_correlated_derived_table(instruc.connection) &&
+      _within_mutation(instruc) && _refuse_correlated_nin_mutation(instruc)
+    if nin_wrap !== nothing && (!correlated || _derived_table_reads_outer_row(instruc.connection))
       label = quote_identifier(nin_wrap, instruc.connection)
       placeholders = string("SELECT ", label, " FROM (", placeholders, ") AS ",
                             quote_identifier("__pormg_nin_members", instruc.connection), " WHERE ", label, " IS NOT NULL")
@@ -1858,7 +1886,7 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
     # (`Race.filter("result__grid" => 1).delete()` deletes results `IN (SELECT … race JOIN result …)`).
     # A derived table is materialized first and accepted (measured on 8.4). Only one that does not
     # read the outer row: a correlated one (an `OuterRef` into this statement) cannot be a derived
-    # table, and is left to MySQL's own error.
+    # table, and is left to MySQL's own error (an `@nin` one that needs the NULL guard is refused above, #1893).
     if instruc.mutation && _materializes_target_key_set(instruc.connection) &&
        _lazy_length(instruc.outer_refs) == correlated_before
       placeholders = string("SELECT * FROM (", placeholders, ") AS ",

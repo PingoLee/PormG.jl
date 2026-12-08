@@ -129,8 +129,8 @@ without inverting the logic by hand.
     `@nin` leaves its `NULL`s out: a column (or an alias of one) gets `IS NOT NULL` in the subquery's `WHERE`, and any
     other projection (an aggregate, an expression, a literal, or a sliced subquery) is filtered outside it, by its
     label. A `NULL` there comes from the data, not from the caller, so it is not the list rule above. Under `@in` a
-    subquery is unchanged, since a `NULL` there never matches. On MySQL, a correlated subquery (one with an
-    `OuterRef`) that needs the outside filter is left as written.
+    subquery is unchanged, since a `NULL` there never matches. A correlated subquery (one with an `OuterRef`) is
+    filtered the same way on every engine.
 
 ### Transform Functions (Modifiers)
 

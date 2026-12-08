@@ -408,6 +408,13 @@ sqlite_bind_value(x::Union{Missing, Nothing}, ::PormGSQLite = _SQLiteBindEngine(
 # would be serialized instead, so it is copied into the concrete type.
 sqlite_bind_value(x::AbstractVector{UInt8}, ::PormGSQLite = _SQLiteBindEngine()) = Vector{UInt8}(x)
 function sqlite_bind_value(x::Integer, ::PormGSQLite = _SQLiteBindEngine())
+  # #1853: the range check runs through a run-time call, so no compiled body holds an edge into the integer conversions
+  # a driver's dependency adds (DataDecimals' `Int64(::UInt256)`). An `Int32`, `Int64` or `Bool` takes the method above;
+  # the `Int64` line stays, as measured: without it `using` loaded ~0.04 s slower (#1853).
+  x isa Int64 && return x
+  return Base.inferencebarrier(_sqlite_int64)(x)::Int64
+end
+function _sqlite_int64(x::Integer)
   typemin(Int64) <= x <= typemax(Int64) && return Int64(x)
   throw(InvalidValueError("A $(typeof(x)) value does not fit a 64-bit integer, the widest " *
                           "integer SQLite stores. Bind it as text instead, e.g. `string(x)` (#721).", :range))

@@ -1172,7 +1172,8 @@ end
 @noinline _kwarg_is_other(@nospecialize(v), value::String) = v == value
 
 _extract_part_at(@nospecialize(part))::String = part isa String ? Dialect.extract_part(part) : _extract_part_other(part)
-@noinline _extract_part_other(@nospecialize(part))::String = Dialect.extract_part(part)
+# #1853: the open arm calls `extract_part` at run time, so it holds no edge into the `convert` methods a driver adds.
+@noinline _extract_part_other(@nospecialize(part))::String = Base.inferencebarrier(Dialect.extract_part)(part)::String
 
 function _temporal_row_of(v::FObject)
   name = v.function_name

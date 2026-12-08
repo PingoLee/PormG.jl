@@ -1570,7 +1570,10 @@ Case-blind like PostgreSQL (#684), but the fold is ASCII-only: Julia's `uppercas
 call this, so an unknown part is refused identically everywhere — only a real field that SQLite
 cannot spell reaches its `BackendCapabilityError`.
 """
-function extract_part(part::AbstractString)
+function extract_part(part0::AbstractString)
+  # #1853: a `String` from here on; any other string type is converted through a run-time call, so no compiled body holds
+  # an edge into the `AbstractString` methods a driver's dependency adds (`uppercase` over a `WeakRefString`).
+  part = part0 isa String ? part0 : Base.inferencebarrier(String)(part0)::String
   up = isascii(part) ? uppercase(part) : String(part)
   up in PG_EXTRACT_FIELDS && return up
   throw(InvalidValueError("Extract: $(repr(part)) is not a date/time field. Valid fields (any case, no plural or " *  # refusal-value-ok: an Extract part the developer wrote in the query

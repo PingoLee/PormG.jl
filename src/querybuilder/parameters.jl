@@ -112,7 +112,11 @@ the Dialect renderer differs (NOT LIKE vs LIKE), so the wildcard placement is th
 case-insensitive twins (#604): folding happens in SQL, so `istartswith` decorates like `startswith`.
 """
 function _apply_like_wildcards(value::Any, operator::String)::Any
-  escaped = escape_like_pattern(string(value))
+  # #1853: `string(value)` over a value inference cannot name held an edge into every `string` method a driver's
+  # dependency adds, which a second driver's load invalidated (DataDecimals' integer conversions). A `String`, what a
+  # pattern lookup's value almost always is, takes no call; anything else is converted through a run-time call.
+  text = value isa String ? value : Base.inferencebarrier(string)(value)::String
+  escaped = escape_like_pattern(text)
   if operator in LIKE_CONTAINS_OPERATORS
     return string("%", escaped, "%")
   elseif operator in LIKE_PREFIX_OPERATORS

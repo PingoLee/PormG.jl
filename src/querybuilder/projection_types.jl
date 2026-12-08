@@ -1994,7 +1994,10 @@ end
 # `Cast(x, "int8")` is now checked as a number, where it used to bind unchecked.
 #
 # #1599 slice A: typed #1604's `AnyField`, which every arm builds, not the abstract `PormGField` (#1735).
-function _sql_type_field(type_name::AbstractString)::Union{Models.AnyField,Nothing}
+function _sql_type_field(type_name0::AbstractString)::Union{Models.AnyField,Nothing}
+  # #1853: a `String` from here on (see `Dialect.extract_part`): `split`/`strip` over an `AbstractString` held edges a
+  # second driver's load invalidated.
+  type_name = type_name0 isa String ? type_name0 : Base.inferencebarrier(String)(type_name0)::String
   Base.endswith(strip(type_name), "]") && return nothing
   base = lowercase(strip(first(split(type_name, '('))))
   base == "text" && return Models.TextField()

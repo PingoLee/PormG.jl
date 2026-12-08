@@ -1,14 +1,14 @@
 # ==============================================================================
-# NULL takes no part in `@in`/`@nin`; `update_or_create` refuses a NULL lookup (#1885)
+# A NULL in an `@in`/`@nin` list means IS NULL (#1892); a queryset under `@nin` leaves its NULLs out and
+# `update_or_create` refuses a NULL lookup (#1885)
 #
 # A NULL is never equal to anything. Bound into a membership list it matched no row under `@in`, and under `@nin` it
 # made `x NOT IN (…, NULL)` false for EVERY row: `"position__@nin" => [1, missing]` returned no row on the F1 data,
-# where `[1]` returns 14678. A queryset under `@nin` that returns one NULL did the same:
-# `"grid__@nin" => M.Result.objects.values("position")` returned no row, where 1639 rows qualify.
+# where `[1]` returns 14678. #1885 dropped the element; #1892 gives it the meaning `"col" => nothing` has (#1878):
 #
-#   - A `missing`/`nothing` element is dropped from an `@in`/`@nin` list (Django's rule: its `In` drops `None`), on
-#     every path that builds one (a column, a relation path, an aggregate alias, `Q`/`Qor`, a `When` condition). A
-#     list that holds only NULLs builds what `[]` builds.
+#   - A `missing`/`nothing` element of an `@in` list adds `OR <col> IS NULL`, of an `@nin` list `AND <col> IS NOT
+#     NULL`; a list of NULLs only is the NULL test alone. On every path that builds one (a column, a relation path, an
+#     aggregate alias, `Q`/`Qor`, a `When` condition, a join condition, a CTE or joined-copy key).
 #   - A queryset under `@nin` leaves its NULLs out: `IS NOT NULL` in its body's WHERE for a column (keyed on its path),
 #     or, for a slice, an aggregate, an expression, a window or a literal, around it by its label. Under `@in` it is
 #     unchanged.
@@ -23,7 +23,7 @@
 using Test
 using PormG
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
-using PormG.QueryBuilder: Q, Qor, Count, Max, F, Coalesce, When, Case, OuterRef, inspect_query
+using PormG.QueryBuilder: Q, Qor, Count, Max, F, Coalesce, When, Case, OuterRef, CTE, Joined, inspect_query
 
 struct Nim1885MockPg <: PormG.PormGPostgres end
 struct Nim1885MockSl <: PormG.PormGSQLite end
@@ -39,6 +39,7 @@ Driver::Models.ModelType = Models.Model("driver",
   driverid = Models.IDField(),
   surname = Models.CharField(),
   number = Models.IntegerField(null = true, unique = true),
+  dob = Models.DateField(null = true),
   tags = Models.ArrayField(Models.CharField(max_length = 12), null = true))
 Result::Models.ModelType = Models.Model("result",
   resultid = Models.IDField(),
@@ -69,81 +70,142 @@ function _nim_build(mk, conn)
   end
 end
 
-@testset "NULL takes no part in @in/@nin; update_or_create refuses a NULL lookup (#1885)" begin
+@testset "A NULL in an @in/@nin list means IS NULL (#1892); @nin querysets and update_or_create (#1885)" begin
   R = _NIM_R
 
   # What: a list with a NULL element under `@in`/`@nin`, in both spellings (`missing`, `nothing`, and an `Any[…]`).
-  # Expected: the SQL and parameters of the same list without the NULL — PostgreSQL `"Tb"."position" = ANY($1)` /
-  #   `<> ALL($1)` binding `[1]`, SQLite and MySQL `IN (?)` / `NOT IN (?)` binding `1`.
-  # Why: the NULL element matched nothing under `@in` and emptied the result under `@nin` (`NOT IN (…, NULL)` is
-  #   never true); a `nothing` element was refused, pointing at `missing`, which led to the `@nin` trap.
-  @testset "a NULL element is dropped from the list" begin
-    for op in ("in", "nin"), conn in _NIM_ENGINES
-      plain = _nim_build(() -> R.objects.filter("position__@$op" => [1]), conn)
-      @test plain.error === nothing
+  # Expected: `@in` → `(<col> IN (…) OR <col> IS NULL)`, `@nin` → `(<col> NOT IN (…) AND <col> IS NOT NULL)`, with the
+  #   parameters of the list without the NULL: PostgreSQL `= ANY($1)` / `<> ALL($1)` binding `[1]`, SQLite and MySQL
+  #   `IN (?)` / `NOT IN (?)` binding `1`. Exactly what the explicit spelling, `Qor("position__@in" => [1],
+  #   "position__@isnull" => true)` / `Q("position__@nin" => [1], "position__@isnull" => false)`, builds.
+  # Why: the NULL is what the caller wrote ("1 or NULL"); bound into the list it matched nothing under `@in` and emptied
+  #   the result under `@nin` (`NOT IN (…, NULL)` is never true), and dropping it (#1885) ignored it silently.
+  @testset "a NULL element adds the NULL test (#1892)" begin
+    for conn in _NIM_ENGINES
+      explicit_in = _nim_build(() -> R.objects.filter(Qor("position__@in" => [1], "position__@isnull" => true)), conn)
+      explicit_nin = _nim_build(() -> R.objects.filter(Q("position__@nin" => [1], "position__@isnull" => false)), conn)
+      @test explicit_in.error === nothing && explicit_nin.error === nothing
       for list in ([1, missing], [1, nothing], [missing, 1, nothing], Any[1, nothing], Any[missing, 1])
-        r = _nim_build(() -> R.objects.filter("position__@$op" => list), conn)
-        @test (op, repr(list), r.sql, r.params) == (op, repr(list), plain.sql, plain.params)
+        r_in = _nim_build(() -> R.objects.filter("position__@in" => list), conn)
+        r_nin = _nim_build(() -> R.objects.filter("position__@nin" => list), conn)
+        @test (repr(list), r_in.sql, r_in.params) == (repr(list), explicit_in.sql, explicit_in.params)
+        @test (repr(list), r_nin.sql, r_nin.params) == (repr(list), explicit_nin.sql, explicit_nin.params)
       end
     end
     pg_in = _nim_build(() -> R.objects.filter("position__@in" => [1, missing]), _NIM_PG)
-    @test pg_in.sql == "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"position\" = ANY(\$1)" && pg_in.params == Any[[1]]
+    @test pg_in.sql == "SELECT * FROM \"result\" as \"Tb\" WHERE (\"Tb\".\"position\" = ANY(\$1) OR \"Tb\".\"position\" IS NULL)" &&
+          pg_in.params == Any[[1]]
     pg_nin = _nim_build(() -> R.objects.filter("position__@nin" => [1, nothing]), _NIM_PG)
-    @test pg_nin.sql == "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"position\" <> ALL(\$1)" && pg_nin.params == Any[[1]]
+    @test pg_nin.sql == "SELECT * FROM \"result\" as \"Tb\" WHERE (\"Tb\".\"position\" <> ALL(\$1) AND \"Tb\".\"position\" IS NOT NULL)" &&
+          pg_nin.params == Any[[1]]
     sl_nin = _nim_build(() -> R.objects.filter("position__@nin" => [1, missing]), _NIM_SL)
-    @test sl_nin.sql == "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"position\" NOT IN (?)" && sl_nin.params == Any[1]
+    @test sl_nin.sql == "SELECT * FROM \"result\" as \"Tb\" WHERE (\"Tb\".\"position\" NOT IN (?) AND \"Tb\".\"position\" IS NOT NULL)" &&
+          sl_nin.params == Any[1]
     my_in = _nim_build(() -> R.objects.filter("position__@in" => [missing, 1]), _NIM_MY)
-    @test my_in.sql == "SELECT * FROM `result` as `Tb` WHERE `Tb`.`position` IN (?)" && my_in.params == Any[1]
+    @test my_in.sql == "SELECT * FROM `result` as `Tb` WHERE (`Tb`.`position` IN (?) OR `Tb`.`position` IS NULL)" &&
+          my_in.params == Any[1]
     # A string list too: the element type is narrowed to `String`.
     s = _nim_build(() -> _NIM_D.objects.filter("surname__@nin" => ["Senna", nothing]), _NIM_PG)
     @test s.params == Any[["Senna"]] && s.params[1] isa Vector{String}
+    # A list that cannot hold NULL is unchanged.
+    @test _nim_build(() -> R.objects.filter("position__@in" => [1, 2]), _NIM_SL).sql ==
+          "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"position\" IN (?, ?)"
   end
 
-  # What: a list that holds only NULLs.
-  # Expected: what `[]` builds today — `@in` matches no row and `@nin` every row: `(1 = 0)` / `(1 = 1)` on SQLite and
-  #   MySQL, and on PostgreSQL `= ANY($1)` / `<> ALL($1)` with an empty array (`x <> ALL('{}')` is true for every row,
-  #   a NULL `x` included).
-  # Why: "NULL takes no part" leaves an empty list, and an empty list already has an answer; a second one would be a
-  #   second meaning for the same set.
-  @testset "an all-NULL list builds what the empty list builds" begin
-    for op in ("in", "nin"), conn in _NIM_ENGINES
-      empty = _nim_build(() -> R.objects.filter("position__@$op" => []), conn)
+  # What: a list that holds only NULLs, and the empty list beside it.
+  # Expected: the NULL test alone — `@in` → `<col> IS NULL`, `@nin` → `<col> IS NOT NULL`, no parameter — exactly what
+  #   `"position__@isnull" => true/false` builds. The empty list keeps its own answer: `@in` no row, `@nin` every row.
+  # Why: `@in [missing]` says "position is NULL"; #1885 answered it as `[]` (no row), and `@nin [missing]` returned
+  #   every row, NULLs included.
+  @testset "an all-NULL list is the NULL test (#1892)" begin
+    for conn in _NIM_ENGINES
+      is_null = _nim_build(() -> R.objects.filter("position__@isnull" => true), conn)
+      not_null = _nim_build(() -> R.objects.filter("position__@isnull" => false), conn)
       for list in ([missing], [nothing], [missing, missing], Any[nothing, missing])
-        r = _nim_build(() -> R.objects.filter("position__@$op" => list), conn)
-        @test (op, repr(list), r.sql, r.params) == (op, repr(list), empty.sql, empty.params)
+        r_in = _nim_build(() -> R.objects.filter("position__@in" => list), conn)
+        r_nin = _nim_build(() -> R.objects.filter("position__@nin" => list), conn)
+        @test (repr(list), r_in.sql, r_in.params) == (repr(list), is_null.sql, is_null.params)
+        @test (repr(list), r_nin.sql, r_nin.params) == (repr(list), not_null.sql, not_null.params)
       end
     end
     @test _nim_build(() -> R.objects.filter("position__@in" => [missing]), _NIM_SL).sql ==
-          "SELECT * FROM \"result\" as \"Tb\" WHERE (1 = 0)"
+          "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"position\" IS NULL"
     @test _nim_build(() -> R.objects.filter("position__@nin" => [nothing]), _NIM_MY).sql ==
+          "SELECT * FROM `result` as `Tb` WHERE `Tb`.`position` IS NOT NULL"
+    @test _nim_build(() -> R.objects.filter("position__@in" => []), _NIM_SL).sql ==
+          "SELECT * FROM \"result\" as \"Tb\" WHERE (1 = 0)"
+    @test _nim_build(() -> R.objects.filter("position__@nin" => []), _NIM_MY).sql ==
           "SELECT * FROM `result` as `Tb` WHERE (1 = 1)"
   end
 
   # What: the NULL element on every path that builds a membership list — a relation path, an aggregate alias
-  #   (HAVING), `Q`, `Qor` and a `When` condition.
-  # Expected: each builds what the list without the NULL builds, on all three engines.
-  # Why: every path reaches `_check_filter`, where the element is dropped; one that did not would keep the trap.
-  @testset "every path drops the NULL element" begin
+  #   (HAVING), `Q`, `Qor`, a `When` condition, a join condition (`on`), a joined-copy key and a CTE key.
+  # Expected: each builds what the same path builds with the NULL test written out (`Qor(... "@in" => [1],
+  #   ... "@isnull" => true)` / `Q(... "@nin" => [1], ... "@isnull" => false)`), on all three engines; an all-NULL list
+  #   builds the `@isnull` pair alone.
+  # Why: every path reaches `_check_filter`, where the list is split; one that did not would bind the NULL into the list.
+  @testset "every path adds the NULL test (#1892)" begin
+    D = _NIM_D
+    cte(q) = (q.with("dc" => D.objects.values("driverid", "number"), join_field = "driverid" => "driverid"); q)
+    joined(q) = (q.cjoin_on("Driver", alias = "d", on = [Joined("d", "driverid") == F("driverid")]); q)
+    # (name, the path with a list, the same path with a filter node in its place, the key the NULL test is on)
     paths = (
-      ("relation path", v -> () -> R.objects.filter("driverid__number__@nin" => v)),
-      ("alias",         v -> () -> R.objects.values("driverid", "m" => Max("position")).filter("m__@nin" => v)),
-      ("Q",             v -> () -> R.objects.filter(Q("position__@nin" => v, "grid" => 1))),
-      ("Qor",           v -> () -> R.objects.filter(Qor("position__@in" => v, "grid" => 1))),
-      ("When",          v -> () -> R.objects.values("x" => Case(When("position__@nin" => v, then = 1), default = 0))),
+      ("relation path", v -> () -> R.objects.filter("driverid__number__@$(v[1])" => v[2]),
+                        n -> () -> R.objects.filter(n("driverid__number"))),
+      ("alias",         v -> () -> R.objects.values("driverid", "m" => Max("position")).filter("m__@$(v[1])" => v[2]),
+                        n -> () -> R.objects.values("driverid", "m" => Max("position")).filter(n("m"))),
+      ("Q",             v -> () -> R.objects.filter(Q("position__@$(v[1])" => v[2], "grid" => 1)),
+                        n -> () -> R.objects.filter(Q(n("position"), "grid" => 1))),
+      ("Qor",           v -> () -> R.objects.filter(Qor("position__@$(v[1])" => v[2], "grid" => 1)),
+                        n -> () -> R.objects.filter(Qor(n("position"), "grid" => 1))),
+      ("When",          v -> () -> R.objects.values("x" => Case(When("position__@$(v[1])" => v[2], then = 1), default = 0)),
+                        n -> () -> R.objects.values("x" => Case(When(n("position"), then = 1), default = 0))),
+      ("on()",          v -> () -> (q = R.objects; q.on("driverid", "number__@$(v[1])" => v[2]); q.values("resultid", "driverid__surname")),
+                        n -> () -> (q = R.objects; q.on("driverid", n("number")); q.values("resultid", "driverid__surname"))),
+      ("Joined key",    v -> () -> joined(R.objects).values("resultid").filter(Joined("d", "number__@$(v[1])") => v[2]),
+                        n -> () -> joined(R.objects).values("resultid").filter(n(Joined, "d", "number"))),
+      ("CTE key",       v -> () -> cte(R.objects).values("resultid").filter(CTE("dc", "number__@$(v[1])") => v[2]),
+                        n -> () -> cte(R.objects).values("resultid").filter(n(CTE, "dc", "number"))),
     )
-    for (name, mk) in paths, conn in _NIM_ENGINES
-      plain = _nim_build(mk([1]), conn)
-      @test (name, plain.error) == (name, nothing)
-      for v in ([1, missing], [1, nothing])
-        r = _nim_build(mk(v), conn)
-        @test (name, r.sql, r.params) == (name, plain.sql, plain.params)
+    key(col, op) = "$(col)__@$(op)"
+    pair(col, op, v) = key(col, op) => v
+    pair(T, name, col, op, v) = T(name, key(col, op)) => v
+    for (name, with_list, with_node) in paths, conn in _NIM_ENGINES
+      in_node(args...) = Qor(pair(args..., "in", [1]), pair(args..., "isnull", true))
+      nin_node(args...) = Q(pair(args..., "nin", [1]), pair(args..., "isnull", false))
+      null_node(args...) = pair(args..., "isnull", true)
+      notnull_node(args...) = pair(args..., "isnull", false)
+      for (op, list, node) in (("in", [1, missing], in_node), ("in", Any[nothing, 1], in_node),
+                               ("nin", [1, nothing], nin_node), ("nin", Any[1, missing], nin_node),
+                               ("in", [missing], null_node), ("nin", [nothing], notnull_node))
+        written = _nim_build(with_node(node), conn)
+        r = _nim_build(with_list((op, list)), conn)
+        @test (name, op, repr(list), written.error) == (name, op, repr(list), nothing)
+        @test (name, op, repr(list), r.sql, r.params) == (name, op, repr(list), written.sql, written.params)
       end
     end
+    # A key with a transform segment: the NULL test is on the transform, as `"dob__@year" => nothing` builds it.
+    for conn in _NIM_ENGINES
+      written = _nim_build(() -> D.objects.filter(Qor("dob__@year__@in" => [1990], "dob__@year__@isnull" => true)), conn)
+      r = _nim_build(() -> D.objects.filter("dob__@year__@in" => [1990, missing]), conn)
+      @test written.error === nothing && (r.sql, r.params) == (written.sql, written.params)
+    end
+    # A COUNT alias is never NULL: a NULL element raises what `"n" => nothing` raises (#1878), not a silent `IN`.
+    for conn in _NIM_ENGINES, op in ("in", "nin")
+      scalar = _nim_build(() -> R.objects.values("driverid", "n" => Count("position")).filter("n" => nothing), conn).error
+      r = _nim_build(() -> R.objects.values("driverid", "n" => Count("position")).filter("n__@$op" => [1, missing]), conn).error
+      @test scalar !== nothing && r !== nothing && r[1] === scalar[1] === FilterError &&
+            occursin("COUNT never returns NULL", r[2])
+    end
+    # The joined-copy and CTE columns are retagged on both predicates (#1892's walk over the Q/Qor).
+    j = _nim_build(() -> joined(R.objects).values("resultid").filter(Joined("d", "number__@in") => [44, missing]), _NIM_SL)
+    @test occursin("(\"d\".\"number\" IN (?) OR \"d\".\"number\" IS NULL)", j.sql)
   end
 
-  # What: the refusals the drop does not reach — a NULL `@range` bound (#1878) and a NULL element of an array lookup (#28).
+  # What: the refusals the membership rule does not reach — a NULL `@range` bound (#1878) and a NULL element of an
+  #   array lookup (#28).
   # Expected: both still raise `FilterError`, as before.
-  # Why: "NULL takes no part" is a membership rule; a range bound or an array element has its own answer.
+  # Why: the NULL test is a membership rule; a range bound or an array element has its own answer.
   @testset "a range bound and an array element keep their refusals" begin
     for conn in _NIM_ENGINES
       e = _nim_build(() -> R.objects.filter("position__@range" => [1, nothing]), conn).error

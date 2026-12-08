@@ -513,31 +513,48 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
-# NULL takes no part in @in/@nin (#1885)
-# What: `position` (10953 NULL rows in the F1 fixture) under `@in`/`@nin` with a NULL element, an all-NULL list, a
-#   queryset that returns NULLs under `@nin` (a column, an alias, an expression alias, a slice, a correlated slice), and
-#   the same under `@in`.
-# Expected, identical on every engine: `@in [1]` and `@in [1, missing]` 1128; `@nin [1]`, `@nin [1, missing]` and
-#   `@nin [1, nothing]` 14678; `@in [missing]` 0 and `@nin [missing]` every row (what `[]` gives);
-#   `"grid__@nin" => values("position")` 1639, as with `.filter("position__@isnull" => false)` written by hand, and with
-#   an alias of the column; a correlated slice (the first three positions of the same race) 23368, as computed per race.
-# Why: a NULL element made `NOT IN (…, NULL)` false for every row (0 rows, measured on all three engines), and one
-#   NULL among a queryset's values did the same. Counts derived independently: `@nin [1]` against the non-NULL rows.
+# A NULL in an @in/@nin list means IS NULL (#1892); a queryset under @nin leaves its NULLs out (#1885)
+# What: `position` (10953 NULL rows in the F1 fixture) under `@in`/`@nin` with a NULL element (`missing`, `nothing`),
+#   an all-NULL list, a queryset that returns NULLs under `@nin` (a column, an alias, an expression alias, a slice, a
+#   correlated slice), and the same under `@in`.
+# Expected, identical on every engine: `@in [1, missing]` = 1128 + the NULL rows (`"position__@isnull" => true`);
+#   `@nin [1]`, `@nin [1, missing]` and `@nin [1, nothing]` 14678; `@in [missing]` = the `@isnull => true` count and
+#   `@nin [missing]` = the `@isnull => false` count; `"grid__@nin" => values("position")` 1639, as with
+#   `.filter("position__@isnull" => false)` written by hand, and with an alias of the column; a correlated slice (the
+#   first three positions of the same race) 23368, as computed per race.
+# Why: a NULL written in the list is the caller's "or NULL" (#1878's `"col" => nothing` rule): bound into the list it
+#   matched no row under `@in` and emptied `@nin`, and #1885's drop silently ignored it. One NULL among a queryset's
+#   values made `NOT IN` false for every row. Counts derived independently, through `@isnull` and `@nin [1]`.
 # ─────────────────────────────────────────────────────────────────────────────
-@testset "NULL takes no part in @in/@nin (#1885)" begin
+@testset "A NULL in an @in/@nin list means IS NULL (#1892); NULLs leave an @nin queryset (#1885)" begin
     R() = M.Result.objects   # a fresh handler each time: `filter` adds to the one it is called on
     total = R().count()
+    nulls = R().filter("position__@isnull" => true).count()
+    not_null = R().filter("position__@isnull" => false).count()
+    @test nulls == 10953 && nulls + not_null == total
     @test R().filter("position__@in" => [1]).count() == 1128
-    @test R().filter("position__@in" => [1, missing]).count() == 1128
-    @test R().filter("position__@in" => [nothing, 1]).count() == 1128
+    @test R().filter("position__@in" => [1, missing]).count() == 1128 + nulls
+    @test R().filter("position__@in" => [nothing, 1]).count() == 1128 + nulls
     @test R().filter("position__@nin" => [1]).count() == 14678
     @test R().filter("position__@nin" => [1, missing]).count() == 14678
     @test R().filter("position__@nin" => [1, nothing]).count() == 14678
     # `@nin [1]` keeps the non-NULL positions other than 1: an oracle that does not use @nin.
-    @test R().filter("position__@isnull" => false).count() - 1128 == 14678
-    # An all-NULL list is the empty list: no row under @in, every row under @nin (NULL positions included).
-    @test R().filter("position__@in" => [missing]).count() == R().filter("position__@in" => []).count() == 0
-    @test R().filter("position__@nin" => [nothing]).count() == R().filter("position__@nin" => []).count() == total
+    @test not_null - 1128 == 14678
+    # An all-NULL list is the NULL test alone; the empty list keeps its own answer.
+    @test R().filter("position__@in" => [missing]).count() == R().filter("position__@in" => [nothing]).count() == nulls
+    @test R().filter("position__@nin" => [missing]).count() == R().filter("position__@nin" => [nothing]).count() == not_null
+    @test R().filter("position__@in" => []).count() == 0
+    @test R().filter("position__@nin" => []).count() == total
+    # Through a relation path, Q and Qor the same rule holds (`Q` ANDs, so `grid => 1` narrows both sides alike).
+    @test R().filter("driverid__number__@in" => [44, missing]).count() ==
+          R().filter("driverid__number" => 44).count() + R().filter("driverid__number__@isnull" => true).count()
+    @test R().filter("driverid__number__@nin" => [44, missing]).count() ==
+          R().filter("driverid__number__@isnull" => false).count() - R().filter("driverid__number" => 44).count()
+    @test R().filter(PormG.QueryBuilder.Q("position__@in" => [1, missing], "grid" => 1)).count() ==
+          R().filter("grid" => 1, "position__@in" => [1]).count() + R().filter("grid" => 1, "position__@isnull" => true).count()
+    @test R().filter(PormG.QueryBuilder.Qor("position__@nin" => [1, missing], "grid" => 1)).count() ==
+          R().filter(PormG.QueryBuilder.Qor("position__@isnull" => false, "grid" => 1)).count() -
+          R().filter("position" => 1, "grid__@ne" => 1).count()
     # A queryset under @nin leaves its NULLs out, written or not.
     @test R().filter("grid__@nin" => M.Result.objects.values("position")).count() == 1639
     @test R().filter("grid__@nin" => M.Result.objects.filter("position__@isnull" => false).values("position")).count() == 1639

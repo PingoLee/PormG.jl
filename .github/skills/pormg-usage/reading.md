@@ -84,7 +84,7 @@ M.Result.objects.
 | *(none)* | `=` | `"nationality" => "British"` |
 | `__@gt` `__@gte` `__@lt` `__@lte` | `>` `>=` `<` `<=` | `"points__@gte" => 10` |
 | `__@ne` | `<>` | `"positiontext__@ne" => "R"` |
-| `__@in` / `__@nin` | `IN` / `NOT IN` — NULL never takes part: a `nothing`/`missing` element is dropped, a subquery under `@nin` leaves its NULLs out; for "or NULL" add `"<col>__@isnull" => true` in a `Qor` | `"nationality__@in" => ["British", "French"]` |
+| `__@in` / `__@nin` | `IN` / `NOT IN` — a `nothing`/`missing` element is the NULL test: `@in [1, missing]` is `IN (1) OR IS NULL`, `@nin [1, missing]` is `NOT IN (1) AND IS NOT NULL`; a subquery under `@nin` leaves its NULLs out | `"nationality__@in" => ["British", "French"]` |
 | `__@range` | `BETWEEN` | `"driverid__@range" => [1, 50]` |
 | `__@isnull` | `IS NULL` / `IS NOT NULL` | `"number__@isnull" => true` |
 | *(none)* or `__@iexact` with `nothing`/`missing` | `IS NULL` (as `__@isnull => true`; any other lookup, and a `@range` bound, refuses it) | `"number" => nothing` |

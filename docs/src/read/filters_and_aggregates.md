@@ -103,25 +103,34 @@ without inverting the logic by hand.
     A `@range`/`@nrange` bound cannot be `NULL` either, in a Tuple or a Vector; for an open-ended range use `@gte` or
     `@lte`.
 
+    A `nothing` or `missing` element of an `@in`/`@nin` list means the same NULL test, on every path above:
+
+    | filter | builds |
+    |---|---|
+    | `"position__@in" => [1, missing]` | `("Tb"."position" IN (?) OR "Tb"."position" IS NULL)` binding `1`; on PostgreSQL `("Tb"."position" = ANY($1) OR "Tb"."position" IS NULL)` binding `[1]` |
+    | `"position__@nin" => [1, missing]` | `("Tb"."position" NOT IN (?) AND "Tb"."position" IS NOT NULL)`; on PostgreSQL `<> ALL($1)` |
+    | `"position__@in" => [missing]` | `"Tb"."position" IS NULL`, what `"position__@isnull" => true` builds |
+    | `"position__@nin" => [missing]` | `"Tb"."position" IS NOT NULL`, what `"position__@isnull" => false` builds |
+
+    Bound into the list as a value, a `NULL` would match nothing (it is never equal to anything) and would make `NOT IN`
+    false for every row; written by the caller, it says "or NULL". Django drops `None` from an `in` list instead. The
+    empty list keeps its own answer: `@in []` matches no row and `@nin []` every row. A bare `nothing` under `@in`/`@nin`
+    (`"position__@in" => nothing`, not a list) is still refused as above. Against a `COUNT` alias, which is never
+    `NULL`, a `NULL` element raises the `FilterError` `"n" => nothing` raises.
+
     `get_or_create` and `update_or_create` refuse a `nothing`/`missing` lookup value: the lookup is the `ON CONFLICT`
     target, and no unique constraint finds a row by a `NULL`.
 
     A value of any other type no filter takes (a `Symbol`, a `Char`, a `Set`, a struct) is refused with a
     `FilterError` naming its type.
 
-!!! note "NULL never takes part in `@in`/`@nin`"
-    A `NULL` is never equal to anything, so it is not a member of any list, as in Django. A `nothing` or `missing`
-    element is dropped from an `@in`/`@nin` list: `"position__@nin" => [1, missing]` filters exactly as
-    `"position__@nin" => [1]` does, and a list that holds only `NULL`s filters as the empty list does (no row under
-    `@in`, every row under `@nin`). A subquery under `@nin` leaves its `NULL`s out the same way, so one `NULL` among
-    its values does not make `NOT IN` false for every row: a column (or an alias of one) gets `IS NOT NULL` in the
-    subquery's `WHERE`, and any other projection (an aggregate, an expression, a literal, or a sliced subquery) is
-    filtered outside it, by its label. Under `@in` a subquery is unchanged, since a `NULL` there never matches. On
-    MySQL, a correlated subquery (one with an `OuterRef`) that needs the outside filter is left as written.
-
-    To include the `NULL` rows, say so with the NULL test: `Qor("position__@in" => [1, 2], "position__@isnull" => true)`.
-    `@nin` already leaves the `NULL` rows of the column out (see *NULL semantics* above); to keep them, add
-    `"position__@isnull" => true` the same way.
+!!! note "A subquery under `@nin` leaves its `NULL`s out"
+    One `NULL` among a subquery's values would make `x NOT IN (SELECT …)` false for every row, so a subquery under
+    `@nin` leaves its `NULL`s out: a column (or an alias of one) gets `IS NOT NULL` in the subquery's `WHERE`, and any
+    other projection (an aggregate, an expression, a literal, or a sliced subquery) is filtered outside it, by its
+    label. A `NULL` there comes from the data, not from the caller, so it is not the list rule above. Under `@in` a
+    subquery is unchanged, since a `NULL` there never matches. On MySQL, a correlated subquery (one with an
+    `OuterRef`) that needs the outside filter is left as written.
 
 ### Transform Functions (Modifiers)
 
@@ -703,8 +712,8 @@ query.filter("statusid__@in" => engine_statuses)
 
 The subquery must project exactly one column — see [Subqueries and CTEs](subqueries_and_ctes.md) for the full column-count rule and SQL-function projection examples.
 
-A `NULL` never takes part in `@in`/`@nin`: a `nothing`/`missing` list element is dropped, and a subquery under `@nin`
-leaves its `NULL`s out (see *NULL never takes part in `@in`/`@nin`* above).
+A `nothing`/`missing` list element is the NULL test (see *`nothing` and `missing` as a filter value* above), and a
+subquery under `@nin` leaves its `NULL`s out (see *A subquery under `@nin` leaves its `NULL`s out*).
 
 ### A column is not a list
 

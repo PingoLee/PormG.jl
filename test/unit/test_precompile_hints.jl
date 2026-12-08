@@ -570,6 +570,57 @@ println("_bulk_update on the pool\t", native_at(QB._bulk_update, 4, Pool))
   end
 end
 
+# ─────────────────────────────────────────────────────────────────────────────
+# What: in a fresh process that has loaded MySQL and PormG and called nothing, the code instances of the render chain
+#   every MySQL read runs: `_render_filter_oper(::OperObject, ::InstructionObject)` and `_render_order_terms`.
+# Expected: each holds a code instance valid in this world, with native code (supplied by `PormGMySQLExt`'s image).
+# Why: the extension's image is built in a precompile process where DataDecimalsJSONExt (an extension of MySQL.jl's
+#   DataDecimals, triggered by PormG's JSON) is not loaded; at run time it loads, and its `tostring(::AbstractDecimal)`
+#   invalidated every compiled caller of JSON.jl's `tostring(::Number)`, which `format_json_sql`'s container arm was
+#   (`JSON.json` over a container of `Any`). The chain above it was dropped at load, and every MySQL first read
+#   recompiled it: 7–9 s for each first `list`/`count`/typed read (#1737). `format_json_sql` now writes a container
+#   through its own walk, which hands JSON.jl only concrete scalars. Against main, both lines print `false`. Skipped
+#   under code coverage, as above.
+# ─────────────────────────────────────────────────────────────────────────────
+const _MYSQL_RENDER_CHAIN_1737 = raw"""
+using MySQL, PormG
+const QB = PormG.QueryBuilder
+function valid_exact(f, sig)
+  for m in methods(f), mi in Base.specializations(m)
+    mi isa Core.MethodInstance && mi.specTypes == sig || continue
+    ci = isdefined(mi, :cache) ? mi.cache : nothing
+    while ci !== nothing
+      ci.max_world == typemax(UInt) && ci.invoke != C_NULL && return true
+      ci = isdefined(ci, :next) ? ci.next : nothing
+    end
+  end
+  return false
+end
+println("PormGMySQLExt loaded\t", Base.get_extension(PormG, :PormGMySQLExt) !== nothing)
+println("_render_filter_oper\t", valid_exact(QB._render_filter_oper,
+        Tuple{typeof(QB._render_filter_oper), QB.OperObject, QB.InstructionObject}))
+println("_render_order_terms\t", valid_exact(QB._render_order_terms,
+        Tuple{typeof(QB._render_order_terms), QB.OrderTermView, QB.SQLObjectQuery, QB.InstructionObject}))
+"""
+
+@testset "MySQL: the render chain from the extension's image is valid at run time (#1737)" begin
+  if Base.JLOptions().code_coverage != 0
+    @test_skip "the check needs the package images' native code, which coverage turns off"
+  else
+    script = tempname() * ".jl"
+    write(script, _MYSQL_RENDER_CHAIN_1737)
+    out, err = IOBuffer(), IOBuffer()
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`
+    ok = success(pipeline(cmd; stdout = out, stderr = err))
+    rm(script; force = true)
+    @test ok || (@info "the image check's process failed" stderr = String(take!(err)); false)
+    lines = filter(!isempty, split(String(take!(out)), '\n'))
+    @test length(lines) == 3
+    # Printed on a failure, so the red run names the instance that was dropped.
+    @test filter(l -> !endswith(l, "\ttrue"), lines) == String[]
+  end
+end
+
 # The offline entry's settings per adapter (#1737). The MySQL workload's key must be a MySQL entry that refuses
 # a connect (`"offline" => true`, read by `ensure_before_connect!`). Before #1737 any adapter other than
 # `:postgres` became a SQLite entry; an adapter with no arm now raises instead, naming the ones that have one.

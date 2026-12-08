@@ -271,6 +271,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "A Refusal Never Prints the Value (#971)" include("unit/test_refusal_no_value.jl")
     @testset "A Database Error Never Prints the Value (#984, #987)" include("unit/test_error_text_no_value.jl")
     @testset "A NUL in a JSONField Value Is Refused (#954)" include("unit/test_json_nul_escape.jl")
+    @testset "A JSON Container Is Written by PormG's Walk, With JSON.jl's Bytes (#1737)" include("unit/test_json_container_writer_1737.jl")
     @testset "bulk_insert returning= (#671)" include("unit/test_bulk_returning.jl")
     @testset "PostgreSQL Bulk Column Arrays (#672)" include("unit/test_bulk_pg_unnest.jl")
     @testset "Single-row Writers Refuse a Collection (#712)" include("unit/test_single_row_collection_value.jl")

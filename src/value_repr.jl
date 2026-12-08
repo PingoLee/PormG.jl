@@ -251,6 +251,42 @@ end
 _check_filter_duration(@nospecialize(conn::PormGPostgres), @nospecialize(formatted)) = _pg_check_formatted_duration(formatted)
 _check_filter_duration(@nospecialize(conn::PormGBackend), @nospecialize(formatted)) = nothing
 
+# #1894 — a value compared with a `Value(…)` duration alias (`values("d" => Value(Hour(1))).filter("d__@gt" => x)`). Such an
+# alias has no formatter (a literal has no column type, #707), so its value is bound as given and never reached the
+# check above: on PostgreSQL the string `"00:00:00.0000015"` was read as interval text and rounded. A `Period` value is
+# already checked where it is bound (`_pg_interval_period`). A string in the form the duration formatter reads is
+# checked as that formatter normalizes it (so `"00:00:00.000003000"` is the exact 3 µs it says); any other text is
+# PostgreSQL's own interval syntax (`"30 minutes"`), left to the server as before. The value is not reformatted:
+# what it binds is unchanged. SQLite and MySQL compare a duration alias in their own unit (#881), so this is PostgreSQL's.
+_check_alias_duration(@nospecialize(conn::PormGPostgres), @nospecialize(value)) = _pg_check_alias_duration(value)
+_check_alias_duration(@nospecialize(conn::PormGBackend), @nospecialize(value)) = nothing
+function _pg_check_alias_duration(@nospecialize(value))::Nothing
+  value isa String && return _pg_check_alias_duration_text(value)
+  return _pg_check_alias_duration_other(value)
+end
+# Any other value (another string type, an `@in` list, a `@range` pair), behind `@noinline` as
+# `_pg_check_duration_list_other` is: the `String` arm above stays one static call.
+@noinline function _pg_check_alias_duration_other(@nospecialize(value))::Nothing
+  if value isa AbstractString
+    _pg_check_alias_duration_text(String(value))
+  elseif value isa Union{AbstractVector,Tuple}
+    for x in value
+      x isa AbstractString && _pg_check_alias_duration_text(String(x))
+    end
+  end
+  return nothing
+end
+function _pg_check_alias_duration_text(s::String)::Nothing
+  normalized = try
+    Models._normalize_duration_string(s)
+  catch e
+    e isa InvalidValueError || rethrow()
+    nothing   # not the formatter's form: PostgreSQL's own interval text, read by the server as before
+  end
+  normalized === nothing || _pg_check_duration_text(normalized)
+  return nothing
+end
+
 # #1886 — the period date arithmetic decomposes into `make_interval` arguments, per backend: on PostgreSQL its
 # `Nanosecond` parts first take the table's rule (`_pg_microseconds`), so an inexact count is refused (its fraction of a
 # second reached `make_interval(secs => …)` as a float, which the server rounded: `F("lap") - Nanosecond(400)` subtracted

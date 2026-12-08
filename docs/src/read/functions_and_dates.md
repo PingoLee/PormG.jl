@@ -1359,7 +1359,10 @@ silently; round it first (`round(d, Microsecond)`). A `Period` type of your own 
 (#1877). A filter against a `DurationField` column formats the value as the column's text instead: a quarter
 is refused there as a month is, and a sub-microsecond part, from a `Nanosecond` or a duration string, raises the same
 `InvalidValueError` (#1886), in every filter position (`@in`, `@range`, `Q`/`Qor`, `When`, a relation path, an
-aggregate alias). Date arithmetic (`F("fastestlaptime") + Nanosecond(1500)`, a timestamp `+ Nanosecond(1500)`, a number
+aggregate alias, and a `Value` duration alias, `values("d" => Value(Hour(1))).filter("d__@gt" => "00:00:00.0000015")`,
+#1894). On a `Value` alias a string is checked in the duration formatter's own forms (`[-]H:MM:SS[.f]`, `M:SS[.f]`,
+`SS[.f]`) and bound as written; other interval text (`"30 minutes"`, `"1 day 00:00:00.0000015"`) still reaches the
+server as PostgreSQL's own syntax, rounding included. Date arithmetic (`F("fastestlaptime") + Nanosecond(1500)`, a timestamp `+ Nanosecond(1500)`, a number
 `* Nanosecond(1500)`) spells its operand as `make_interval` arguments; a nanosecond count that is not a whole number of
 microseconds raises the same error there (#1886), where the server would round the fractional seconds. SQLite and
 MySQL bind a quarter as they bind a month (it is refused there as a month is), and their nanoseconds are unchanged:

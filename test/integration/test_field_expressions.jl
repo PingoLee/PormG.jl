@@ -1500,6 +1500,31 @@ end
     @test write(F("fastestlaptime") + ns(1500)) == departs
   end
 
+  # #1894 — a `Value(…)` duration alias compared with a sub-microsecond string: the alias had no formatter, so the string
+  # reached PostgreSQL as interval text and was rounded — `Value(Microsecond(2))` `@gt "00:00:00.0000015"` returned no
+  # row where every row qualifies (measured with LibPQ and Postgres.jl). PostgreSQL now refuses it with #1877's message,
+  # alone and through `Q`, and an exact string filters as its microseconds. SQLite and MySQL keep their own duration
+  # paths (#881), checked in test/unit/test_pg_submicrosecond_1886.jl. The oracle is the row count: 2 µs exceeds 1 µs on
+  # every row and 3 µs on none.
+  @testset "a Value duration alias refuses a sub-microsecond string on PostgreSQL (#1894)" begin
+    if only_on(:postgres, "the PostgreSQL duration check (#1886); SQLite and MySQL keep their own duration paths (#881)")
+      total = M.Result.objects.count()
+      valias(f) = (q = M.Result.objects; q.values("resultid", "d" => Value(Dates.Microsecond(2))); f(q); length(q.list()))
+      outcome(f) = try
+        f(); :built
+      catch e
+        e isa PormG.InvalidValueError || rethrow()
+        occursin("not a whole number of microseconds", PormG._emsg(sprint(showerror, e); color = false)) ? :refused : e
+      end
+      @test outcome(() -> valias(q -> q.filter("d__@gt" => "00:00:00.0000015"))) == :refused
+      @test outcome(() -> valias(q -> q.filter(Q("d__@lt" => "00:00:00.0000025")))) == :refused
+      @test valias(q -> q.filter("d__@gt" => "00:00:00.000001")) == total
+      @test valias(q -> q.filter("d__@gt" => "00:00:00.000001000")) == total
+      @test valias(q -> q.filter("d__@gt" => "00:00:00.000003000")) == 0
+      @test valias(q -> q.filter(Q("d__@lt" => Dates.Nanosecond(3000)))) == total
+    end
+  end
+
   # #882 — an IntegerField beside a date is a whole number of days on both engines. SQLite used to
   # subtract it from the YEAR. The oracle is the same shift in Julia over the same rows.
   @testset "an integer column shifts a date by whole days (#882)" begin

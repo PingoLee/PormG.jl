@@ -140,7 +140,7 @@ function _value_check(f_meta)::_ValueCheck
 end
 
 function _string_uses_scientific_notation(value::AbstractString)::Bool
-    return occursin(r"^[+-]?(?:\d+\.?\d*|\.\d+)[eE][+-]?\d+$", strip(value))
+    return occursin(r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)[eE][+-]?[0-9]+$", strip(value))
 end
 
 const _MAX_EXPANDED_EXPONENT = 10_000
@@ -150,7 +150,7 @@ function _expand_scientific_notation(value::AbstractString)::String
     # accepts, and `_string_uses_scientific_notation` above already matches both. Requiring a digit on
     # each side left them unexpanded, so `"5.e3"` counted as 1 whole digit and the whole-digit bound
     # let 5000 into a `DecimalField(5, 2)` (#761).
-    match_result = match(r"^([+-]?)(\d*)(?:\.(\d*))?[eE]([+-]?\d+)$", value)
+    match_result = match(r"^([+-]?)([0-9]*)(?:\.([0-9]*))?[eE]([+-]?[0-9]+)$", value)
     match_result === nothing && return value
 
     sign, integer_part, fractional_part, exponent_str = match_result.captures
@@ -288,7 +288,7 @@ function _validate_float_value(model::PormGModel, field::String, value::Any, ope
     elseif value isa AbstractString
         stripped = strip(value)
         isempty(stripped) && _validation_error(operation, model, field, "the value is empty and cannot be used as a number"; suggestion="pass a parseable numeric string like \"123.45\"")
-        if occursin(r"^[+-]?\d+,\d+$", stripped)
+        if occursin(r"^[+-]?[0-9]+,[0-9]+$", stripped)
             _validation_error(operation, model, field, "comma decimal separators are not supported"; suggestion="use '.' as the decimal separator")
         end
         # `tryparse(Float64, …)` takes hex (`"0x10"`, `"0x1p4"`), and the formatter binds the text (#773).
@@ -324,7 +324,7 @@ function _validate_time_value(model::PormGModel, field::String, value::Any, oper
         return true
     elseif value isa AbstractString
         # Standard HH:MM or HH:MM:SS
-        if occursin(r"^\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?$", value)
+        if occursin(r"^[0-9]{1,2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?$", value)
             try
                 # Try to parse as Time to validate ranges
                 Time(value)

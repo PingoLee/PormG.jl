@@ -600,6 +600,48 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# A sliced queryset under @in returns the same rows on every engine (#1899)
+# What: `grid__@in` over a queryset with a slice — correlated (`OuterRef("raceid")`, the race's first three
+#   positions), uncorrelated (the first three positions of the table), an offset only — and the correlated aggregate and
+#   expression with no slice, each counted and checked against the same set computed per row in Julia.
+# Expected: correlated slice 3391, aggregate 1871, expression 15771, uncorrelated slice 3391 rows on every engine.
+# Why: MySQL refused every sliced membership subquery with error 1235 ("LIMIT & IN/ALL/ANY/SOME subquery"), correlated or
+#   not; it now reads the queryset through a derived table. PostgreSQL and SQLite read it as written.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "A sliced queryset under @in returns the same rows on every engine (#1899)" begin
+    R() = M.Result.objects
+    OR = PormG.QueryBuilder.OuterRef
+    rows = M.Result.objects.values("resultid", "raceid", "driverid", "grid", "position").list(:dict)
+    isnul(v) = v === nothing || v === missing
+    by_race = Dict{Int,Vector{Any}}(); by_race_driver = Dict{Tuple{Int,Int},Vector{Any}}()
+    ordered = sort(rows, by = r -> r[:resultid])
+    for r in ordered
+        push!(get!(by_race, r[:raceid], Any[]), r[:position])
+        push!(get!(by_race_driver, (r[:raceid], r[:driverid]), Any[]), r[:position])
+    end
+    # `grid IN (members)` holds when a non-NULL grid equals a non-NULL member.
+    member(grid, members) = !isnul(grid) && any(m -> !isnul(m) && m == grid, members)
+    oracle(f) = count(r -> member(r[:grid], f(r)), rows)
+    first3 = oracle(r -> by_race[r[:raceid]][1:min(3, end)])
+    agg = oracle(r -> (m = [p for p in by_race_driver[(r[:raceid], r[:driverid])] if !isnul(p)]; isempty(m) ? Any[] : [maximum(m)]))
+    expr = oracle(r -> by_race[r[:raceid]])
+    picked = [r[:position] for r in ordered[1:3]]
+    uncorr = count(r -> member(r[:grid], picked), rows)
+    skipped = [r[:position] for r in ordered[3:end]]
+    offset_only = count(r -> member(r[:grid], skipped), rows)
+    @test (first3, agg, expr, uncorr) == (3391, 1871, 15771, 3391)
+    @test R().filter("grid__@in" => M.Result.objects.filter("raceid" => OR("raceid")).values("position").
+        order_by("resultid").limit(3)).count() == first3
+    @test R().filter("grid__@in" => M.Result.objects.filter("raceid" => OR("raceid"), "driverid" => OR("driverid")).
+        values("m" => Max("position"))).count() == agg
+    @test R().filter("grid__@in" => M.Result.objects.filter("raceid" => OR("raceid")).values("p" => F("position") + 0)).count() == expr
+    @test R().filter("grid__@in" => M.Result.objects.filter("raceid" => OR("raceid")).values("p" => F("position") + 0).
+        order_by("resultid").limit(3)).count() == first3
+    @test R().filter("grid__@in" => M.Result.objects.values("position").order_by("resultid").limit(3)).count() == uncorr
+    @test R().filter("grid__@in" => M.Result.objects.values("position").order_by("resultid").offset(2)).count() == offset_only
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Case-insensitive prefix / suffix lookups return the same ROWS on both engines (#604)
 # @istartswith / @iendswith were defined in Dialect but unreachable until #604, so nothing ever
 # executed them. Counts below were derived from the fixture independently (raw surname scan with

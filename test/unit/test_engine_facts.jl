@@ -75,6 +75,7 @@ const _EF_MYSQL_DECIDED = Set([:_engine_key, :_begin_write_sql, :_after_begin_sq
                                :_interval_as_ms, :_casts_bind_parameters, :_emulates_nulls_order,
                                :_derived_table_reads_outer_row,   # #1885, #1893: measured on MySQL 8.4
                                :_mutation_rereads_correlated_derived_table,   # #1893: measured on MySQL 8.4
+                               :_refuses_limit_in_membership,   # #1899: measured on MySQL 8.4 (error 1235)
                                :_binds_list_as_array, :_inspection_dialect,
                                # ... row locks, aggregates, and what a function render asks first.
                                :_locks_rows, :_sums_integers_as_decimal, :_greatest_skips_nulls,
@@ -230,6 +231,9 @@ end
   # #1893: … but inside an UPDATE or DELETE, MySQL reads that derived table again as the statement writes (measured).
   @test !_EF_QB._mutation_rereads_correlated_derived_table(_EfPg()) &&
         !_EF_QB._mutation_rereads_correlated_derived_table(_EfSl()) && _EF_QB._mutation_rereads_correlated_derived_table(_EfMy())
+  # #1899: MySQL refuses a `LIMIT` inside an `IN` subquery (error 1235, measured); PostgreSQL and SQLite read it as written.
+  @test !_EF_QB._refuses_limit_in_membership(_EfPg()) && !_EF_QB._refuses_limit_in_membership(_EfSl()) &&
+        _EF_QB._refuses_limit_in_membership(_EfMy())
   # Phase 3b: no lock between the get and the insert.
   @test !_EF_QB._serializes_get_or_create(_EfMy())
   # Phase 3c-1: a bulk INSERT binds one parameter per cell, and counts its skips from MySQL's report.

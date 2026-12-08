@@ -114,9 +114,10 @@ case-insensitive twins (#604): folding happens in SQL, so `istartswith` decorate
 function _apply_like_wildcards(value::Any, operator::String)::Any
   # #1853: `string(value)` over a value inference cannot name held an edge into every `string` method a driver's
   # dependency adds, which a second driver's load invalidated (DataDecimals' integer conversions). A `String`, what a
-  # pattern lookup's value almost always is, takes no call; anything else is converted through a run-time call.
-  text = value isa String ? value : Base.inferencebarrier(string)(value)::String
-  escaped = escape_like_pattern(text)
+  # pattern lookup's value almost always is, takes no call; anything else is converted and escaped through run-time
+  # calls, so a string type `escape_like_pattern` does not take still raises the `MethodError` it raised before.
+  escaped = value isa String ? escape_like_pattern(value) :
+            escape_like_pattern(Base.inferencebarrier(string)(value))::String
   if operator in LIKE_CONTAINS_OPERATORS
     return string("%", escaped, "%")
   elseif operator in LIKE_PREFIX_OPERATORS

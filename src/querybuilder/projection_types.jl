@@ -1997,7 +1997,7 @@ end
 function _sql_type_field(type_name0::AbstractString)::Union{Models.AnyField,Nothing}
   # #1853: a `String` from here on (see `Dialect.extract_part`): `split`/`strip` over an `AbstractString` held edges a
   # second driver's load invalidated.
-  type_name = Base.inferencebarrier(String)(type_name0)::String
+  type_name = type_name0 isa String ? type_name0 : Base.inferencebarrier(String)(type_name0)::String
   Base.endswith(strip(type_name), "]") && return nothing
   base = lowercase(strip(first(split(type_name, '('))))
   base == "text" && return Models.TextField()

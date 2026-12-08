@@ -25,7 +25,7 @@
 
 # A dimension-bounds decoration: `[0:2]={1,2,3}` is how PostgreSQL prints an array whose lower bound
 # is not 1. PormG reads every array 1-based, as psycopg does, so the bounds are dropped.
-const _PG_ARRAY_BOUNDS = r"^\s*(?:\[\s*[+-]?\d+\s*:\s*[+-]?\d+\s*\])+\s*="
+const _PG_ARRAY_BOUNDS = r"^\s*(?:\[\s*[+-]?[0-9]+\s*:\s*[+-]?[0-9]+\s*\])+\s*="
 
 # The whitespace PostgreSQL's array syntax skips — `scanner_isspace`, the six ASCII characters. Not
 # Julia's `isspace`, which also matches U+00A0, U+3000 and the rest: PostgreSQL prints an element that
@@ -261,7 +261,7 @@ end
 function pg_array_element_value(k::CDate, x)
   x isa Date && return x
   x isa AbstractString || _pg_element_invalid(k, x)
-  occursin(r"^\d{4}-\d{2}-\d{2}$", strip(x)) || _pg_element_invalid(k, x)
+  occursin(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", strip(x)) || _pg_element_invalid(k, x)
   return try
     Date(strip(x))
   catch e
@@ -273,9 +273,10 @@ end
 # Both spellings a timestamp element arrives in: PostgreSQL's `2024-03-02 14:00:00.25+00` (a space, a
 # variable fraction, an offset of hours with optional minutes and seconds) and PormG's own
 # `format_timezone_sql` text (`2024-03-02T14:00:00.250+00:00`). Sub-millisecond digits are dropped,
-# as a `DateTime` holds milliseconds.
+# as a `DateTime` holds milliseconds. `[0-9]`, not `\d` (#1898): a non-ASCII fraction or offset matched, and the
+# `parse(Int, …)` outside the `try` below raised a bare `ArgumentError`.
 const _PG_TIMESTAMP_TEXT =
-  r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:([+-])(\d{2})(?::?(\d{2}))?(?::?(\d{2}))?|(Z))?$"
+  r"^([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?(?:([+-])([0-9]{2})(?::?([0-9]{2}))?(?::?([0-9]{2}))?|(Z))?$"
 
 function _pg_timestamp_parts(k, x)::Tuple{DateTime, Union{Int, Nothing}}
   m = match(_PG_TIMESTAMP_TEXT, strip(x))

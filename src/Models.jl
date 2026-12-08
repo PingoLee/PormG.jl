@@ -4785,7 +4785,10 @@ const _DURATION_FORMATS_MSG = "Accepted formats: HH:MM:SS(.sss), M:SS(.sss), or 
 function _duration_string_nanoseconds(value::AbstractString)::Int64
   stripped = strip(String(value))
   isempty(stripped) && throw(InvalidValueError("The duration cannot be empty", :format))
-  m = match(r"^([+-]?)(?:(?:(\d+):)?(\d+):)?(\d+)(?:\.(\d+))?$", stripped)
+  # `[0-9]`, not `\d` (#1898): PCRE matches every Unicode digit with `\d`, so `"٠٠:٠٠:٠١.٥"` passed the match and
+  # `parse(Int64, …)` below raised a bare `ArgumentError` instead of the `InvalidValueError` this function means.
+  # Every regex that parses a caller's value spells digits this way; test_ascii_digit_regexes_1898.jl holds the list.
+  m = match(r"^([+-]?)(?:(?:([0-9]+):)?([0-9]+):)?([0-9]+)(?:\.([0-9]+))?$", stripped)
   invalid() = InvalidValueError("The duration is invalid. $(_DURATION_FORMATS_MSG)", :format)
   m === nothing && throw(invalid())
   sign, hours, minutes, seconds, fraction = m.captures
@@ -4968,7 +4971,7 @@ function format_number_sql(value::AbstractString)
   value = value |> String |> strip
   isempty(value) && throw(InvalidValueError("The value is empty and cannot be used as a number", :format))
 
-  if occursin(r"^[+-]?\d+,\d+$", value)
+  if occursin(r"^[+-]?[0-9]+,[0-9]+$", value)
     throw(InvalidValueError("Does you want to use ',' as decimal separator? Please use '.' instead.", :format))
   end
   # Base 10 only (#773). The parsers below take `0x`/`0b`/`0o` (and `Float64` hex floats), and this
@@ -5059,7 +5062,7 @@ function format_date_sql(value::AbstractString)
   # `format_number_sql` still returns the `SubString` its `strip` produces, and `format_text_sql`
   # returns its argument verbatim — both deliberate, both on hotter paths, and neither feeds a
   # downstream regex. Widening either is a separate change with a separate justification.
-  if occursin(r"^\d{4}-\d{2}-\d{2}$", value)
+  if occursin(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", value)
     try
         # Validate that it's a real calendar date (e.g. not 2023-02-29)
         Date(value)
@@ -6331,12 +6334,13 @@ function validate_timezone(value::AbstractString, format::AbstractString)
   # Julia's DateTime is millisecond-precision: truncate any sub-millisecond digits (e.g.
   # Python's microsecond `isoformat()`) so naive and offset spellings of the same instant
   # agree — the offset branch's normalize also truncates, so keep the naive branch aligned.
-  s = replace(s, r"(\.\d{3})\d+" => s"\1")
-  if occursin(r"(?:Z|[+-]\d{2}:\d{2})$", s)
+  s = replace(s, r"(\.[0-9]{3})[0-9]+" => s"\1")
+  if occursin(r"(?:Z|[+-][0-9]{2}:[0-9]{2})$", s)
     # Reject impossible offsets (issue #79 review): TimeZones silently normalizes e.g. `+25:00`
     # or `+00:60` into a shifted instant instead of erroring. An offset hour > 23 or minute > 59
     # cannot denote a real instant, so treat it as invalid (Z has no digits and is skipped).
-    local off = match(r"[+-](\d{2}):(\d{2})$", s)
+    # `[0-9]`, not `\d` (#1898): a non-ASCII offset (`+٠١:٠٠`) matched and `parse(Int, …)` raised a bare `ArgumentError`.
+    local off = match(r"[+-]([0-9]{2}):([0-9]{2})$", s)
     if off !== nothing && (parse(Int, off[1]) > 23 || parse(Int, off[2]) > 59)
       throw(InvalidValueError("Invalid UTC offset (out of range) in the datetime value", :range))
     end
@@ -6382,7 +6386,7 @@ function normalize_sqlite_datetime_string(value::AbstractString)
     # Converting here is also what keeps that read path safe: it feeds this function's RESULT to a
     # further regex, so the fail-open arm has to hand back a `String` too.
     s = String(value)
-    m = match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\.(\d+)(Z|[+-]\d{2}:\d{2})$", s)
+    m = match(r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\.([0-9]+)(Z|[+-][0-9]{2}:[0-9]{2})$", s)
     if m !== nothing
         # Every group is required, so a match captures all three: `something` types each one, and the
         # join below is a static call (#1599 layer 3: on a capture typed `Union{Nothing, SubString}` it
@@ -6395,7 +6399,7 @@ function normalize_sqlite_datetime_string(value::AbstractString)
         end
         return "$(base_dt).$(ms)$(tz)"
     end
-    m_no_ms = match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})$", s)
+    m_no_ms = match(r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(Z|[+-][0-9]{2}:[0-9]{2})$", s)
     if m_no_ms !== nothing
         base_dt, tz = something(m_no_ms[1]), something(m_no_ms[2])
         return "$(base_dt).000$(tz)"

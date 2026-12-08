@@ -6,8 +6,9 @@
 # DataDecimalsJSONExt — loaded at run time beside MySQL.jl, not while `PormGMySQLExt` precompiles — adds
 # `tostring(::AbstractDecimal)`. Julia then dropped the MySQL extension's compiled render chain at load, and every
 # MySQL first read recompiled it (7–9 s, #1737). The container arm now walks the kinds a JSON document holds and hands
-# JSON.jl only concrete scalars; any other value (a struct, a `Symbol`-keyed dict, an `OrderedDict`, a deep nesting)
-# goes to `JSON.json` through one run-time call. test_precompile_hints.jl checks the image; this file pins the text.
+# JSON.jl only concrete scalars. A document holding anything else (a struct, a `Symbol`-keyed dict, an `OrderedDict`),
+# a cycle, or a deep nesting goes to `JSON.json` whole, through one run-time call. test_precompile_hints.jl checks the
+# image (it fails on main); this file pins the text, which must not change, so its assertions hold on main too.
 #
 # No database.
 #
@@ -19,6 +20,7 @@ using PormG
 using JSON
 using Decimals
 using OrderedCollections
+using Dates
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
 const _JCW = PormG.Models
@@ -53,19 +55,34 @@ const _JCW = PormG.Models
     @test _JCW.format_json_sql(a) == _JCW.format_json_sql(b)
   end
 
-  # What: values the walk does not take: a `NamedTuple`, an `OrderedDict`, a `Symbol`-keyed `Dict`, and a nesting deeper
-  #   than the walk's depth bound.
+  # What: documents the walk does not take whole: a `NamedTuple`, an `OrderedDict`, a `Symbol`-keyed `Dict`, a
+  #   `Dict{String,Any}` holding a `Vector{Int32}` and a `Date`, and a nesting deeper than the walk's depth bound.
   # Expected: the text `JSON.json` writes for each (an `OrderedDict` keeps its order, a `Symbol`-keyed `Dict` is sorted),
   #   and a parse of it gives the value back.
-  # Why: those take the run-time `JSON.json` call; what it writes must stay JSON.jl's.
+  # Why: those take the run-time `JSON.json` call, whole; what it writes must stay JSON.jl's.
   @testset "the open arm writes what JSON.jl writes" begin
     @test _JCW.format_json_sql((laps = 58, driver = "Senna")) == "{\"laps\":58,\"driver\":\"Senna\"}"
     @test _JCW.format_json_sql(OrderedDict("b" => 1, "a" => 2)) == "{\"b\":1,\"a\":2}"
     @test _JCW.format_json_sql(Dict(:b => 1, :a => 2)) == "{\"a\":2,\"b\":1}"
+    @test _JCW.format_json_sql(Dict{String,Any}("pits" => Int32[12, 31], "lap" => 3)) == "{\"lap\":3,\"pits\":[12,31]}"
     deep = foldl((acc, _) -> Any[acc], 1:80; init = Any[1])
     text = _JCW.format_json_sql(deep)
     @test text == repeat("[", 81) * "1" * repeat("]", 81)
     @test JSON.parse(text) == deep
+  end
+
+  # What: a container that holds itself, once and twice.
+  # Expected: JSON.jl's text, which writes the back-reference as `null` (`[1,null]`, `{"a":null,"b":null}`), in
+  #   bounded time.
+  # Why: the walk has no cycle check of its own; it gives up on a container already on its path and hands the whole
+  #   document to JSON.jl. Unrolled, one self-reference changed the text and two made the walk exponential (review).
+  @testset "a cycle is written as JSON.jl writes it" begin
+    v = Any[1]; push!(v, v)
+    @test _JCW.format_json_sql(v) == "[1,null]"
+    d = Dict{String,Any}(); d["a"] = d; d["b"] = d
+    @test _JCW.format_json_sql(d) == "{\"a\":null,\"b\":null}"
+    inner = Dict{String,Any}("lap" => 1); outer = Dict{String,Any}("x" => inner, "y" => inner)   # shared, no cycle
+    @test _JCW.format_json_sql(outer) == "{\"x\":{\"lap\":1},\"y\":{\"lap\":1}}"
   end
 
   # What: a NUL character in a key or a nested string, through the walk and through the open arm.

@@ -354,6 +354,89 @@ end
     @test isempty(sub.object.filter)
   end
 
+  # What: a sliced queryset under `@in` (uncorrelated, correlated, an offset only) and under `@nin` where the NULL guard
+  #   does not wrap it (a `COUNT`), on each engine; then the same in an UPDATE or DELETE.
+  # Expected: MySQL reads it through `SELECT * FROM (<queryset>) AS `__pormg_in_members``, parameters unchanged;
+  #   PostgreSQL's and SQLite's SQL is exactly main's. In a MySQL UPDATE or DELETE a correlated one raises
+  #   `QueryBuildError` ("An update or delete filtered by a correlated `@in` subquery (one with an OuterRef) over a slice
+  #   is refused on MySQL: …"), and an uncorrelated one keeps the single #1130 wrap (`__pormg_members`). An unsliced
+  #   `@in` is unchanged everywhere.
+  # Why: MySQL 8.4 refused every sliced membership subquery with error 1235 ("doesn't yet support 'LIMIT &
+  #   IN/ALL/ANY/SOME subquery'"), correlated or not, and returns PostgreSQL's and SQLite's rows through the derived table
+  #   (measured on the F1 data, 3391 rows for both slices); inside a DELETE that derived table, when correlated, is read
+  #   again as the statement writes (measured on a scratch table: every row of a group removed where a read selects one).
+  @testset "a sliced queryset under @in is read through a derived table on MySQL (#1899)" begin
+    uncorr() = R.objects.filter("grid__@in" => R.objects.values("position").order_by("resultid").limit(3))
+    corr() = R.objects.filter("grid__@in" => R.objects.filter("driverid" => OuterRef("driverid")).values("position").
+                                               order_by("resultid").limit(3))
+    offset_only() = R.objects.filter("grid__@in" => R.objects.values("position").order_by("resultid").offset(2))
+    nin_count() = R.objects.filter("grid__@nin" => R.objects.values("n" => Count("position")).limit(1))
+    unsliced() = R.objects.filter("grid__@in" => R.objects.values("position"))
+    @test _nim_build(uncorr, _NIM_MY).sql == "SELECT * FROM `result` as `Tb` WHERE `Tb`.`grid` IN (SELECT * FROM " *
+          "(SELECT `R1`.`position` as `position` FROM `result` as `R1` ORDER BY (`R1`.`resultid` IS NULL) ASC, " *
+          "`R1`.`resultid` ASC LIMIT ? ) AS `__pormg_in_members`)"
+    @test _nim_build(uncorr, _NIM_MY).params == Any[3]
+    @test _nim_build(corr, _NIM_MY).sql == "SELECT * FROM `result` as `Tb` WHERE `Tb`.`grid` IN (SELECT * FROM " *
+          "(SELECT `R1`.`position` as `position` FROM `result` as `R1` WHERE `R1`.`driverid` = `Tb`.`driverid` ORDER BY " *
+          "(`R1`.`resultid` IS NULL) ASC, `R1`.`resultid` ASC LIMIT ? ) AS `__pormg_in_members`)"
+    @test endswith(_nim_build(offset_only, _NIM_MY).sql, "LIMIT 18446744073709551615 OFFSET ? ) AS `__pormg_in_members`)")
+    @test _nim_build(nin_count, _NIM_MY).sql == "SELECT * FROM `result` as `Tb` WHERE `Tb`.`grid` NOT IN (SELECT * FROM " *
+          "(SELECT COUNT(`R1`.`position`) as `n` FROM `result` as `R1` LIMIT ? ) AS `__pormg_in_members`)"
+    @test _nim_build(unsliced, _NIM_MY).sql ==
+          "SELECT * FROM `result` as `Tb` WHERE `Tb`.`grid` IN (SELECT `R1`.`position` as `position` FROM `result` as `R1` )"
+    # PostgreSQL and SQLite: main's SQL, unchanged.
+    @test _nim_build(corr, _NIM_PG).sql == "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"grid\" IN (SELECT \"R1\".\"position\" " *
+          "as \"position\" FROM \"result\" as \"R1\" WHERE \"R1\".\"driverid\" = \"Tb\".\"driverid\" ORDER BY \"R1\".\"resultid\" ASC " *
+          "NULLS LAST LIMIT \$1 )"
+    @test _nim_build(corr, _NIM_SL).sql == "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"grid\" IN (SELECT \"R1\".\"position\" " *
+          "as \"position\" FROM \"result\" as \"R1\" WHERE \"R1\".\"driverid\" = \"Tb\".\"driverid\" ORDER BY \"R1\".\"resultid\" ASC " *
+          "NULLS LAST LIMIT ? )"
+    @test _nim_build(uncorr, _NIM_PG).sql == "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"grid\" IN (SELECT \"R1\".\"position\" " *
+          "as \"position\" FROM \"result\" as \"R1\" ORDER BY \"R1\".\"resultid\" ASC NULLS LAST LIMIT \$1 )"
+    @test _nim_build(offset_only, _NIM_SL).sql == "SELECT * FROM \"result\" as \"Tb\" WHERE \"Tb\".\"grid\" IN (SELECT " *
+          "\"R1\".\"position\" as \"position\" FROM \"result\" as \"R1\" ORDER BY \"R1\".\"resultid\" ASC NULLS LAST LIMIT -1 OFFSET ? )"
+    for conn in (_NIM_PG, _NIM_SL)
+      @test !occursin("__pormg_in_members", _nim_build(nin_count, conn).sql)
+    end
+    # Writes.
+    write_sql(conn, mk) = try
+      PormG.config["nim1885"] = PormG.Configuration.Settings(connections = conn, change_data = true, db_def_folder = "nim1885")
+      _nim_flat(mk())
+    catch e
+      e isa QueryBuildError || rethrow()
+      (QueryBuildError, _nim_strip(e.msg))
+    finally
+      PormG.config["nim1885"] = PormG.Configuration.Settings(connections = _NIM_PG, change_data = true, db_def_folder = "nim1885")
+    end
+    corr_sub() = R.objects.filter("driverid" => OuterRef("driverid")).values("position").order_by("resultid").limit(3)
+    for (name, mk) in (("delete", () -> R.objects.filter("grid__@in" => corr_sub()).delete(show_query = :sql)),
+                       ("update", () -> R.objects.filter("grid__@in" => corr_sub()).update("grid" => 0; show_query = :sql)),
+                       ("nested", () -> R.objects.filter(PormG.QueryBuilder.Exists(_NIM_D.objects.filter(
+                           "driverid" => OuterRef("driverid"), "number__@in" => R.objects.filter("driverid" => OuterRef("driverid")).
+                           values("position").order_by("resultid").limit(3)))).delete(show_query = :sql)))
+      r = write_sql(_NIM_MY, mk)
+      @test (name, r isa Tuple && startswith(r[2], "An update or delete filtered by a correlated `@in` subquery (one with an " *
+             "OuterRef) over a slice is refused on MySQL: MySQL takes a `LIMIT` inside `IN` only through a derived table") &&
+             occursin("\"pk__@in\" => ids", r[2]) && occursin("(#1899)", r[2])) == (name, true)
+      for conn in (_NIM_PG, _NIM_SL)
+        @test (name, typeof(conn), write_sql(conn, mk) isa AbstractString) == (name, typeof(conn), true)
+      end
+    end
+    d = write_sql(_NIM_MY, () -> R.objects.filter("grid__@in" => R.objects.values("position").order_by("resultid").limit(3)).
+                                  delete(show_query = :sql))
+    @test d == "DELETE FROM `result` AS `Tb` WHERE `Tb`.`grid` IN (SELECT * FROM (SELECT `R1`.`position` as `position` FROM " *
+               "`result` as `R1` ORDER BY (`R1`.`resultid` IS NULL) ASC, `R1`.`resultid` ASC LIMIT ? ) AS `__pormg_members`)"
+    # Uncorrelated and nested in a subquery of the write (an `Exists`, built with `mutation = false`): not this statement's
+    # own WHERE, so the #1130 wrap does not apply and the queryset is read through `__pormg_in_members`. MySQL raised error
+    # 1235 there; an uncorrelated derived table is materialized once (measured on a scratch table: the DELETE removed the
+    # rows PostgreSQL and SQLite remove).
+    n = write_sql(_NIM_MY, () -> R.objects.filter(PormG.QueryBuilder.Exists(_NIM_D.objects.filter("driverid" => OuterRef("driverid"),
+                                  "number__@in" => R.objects.values("position").order_by("resultid").limit(3)))).delete(show_query = :sql))
+    @test n == "DELETE FROM `result` AS `Tb` WHERE EXISTS (SELECT 1 FROM `driver` as `R1` WHERE `R1`.`driverid` = `Tb`.`driverid` " *
+               "AND `R1`.`number` IN (SELECT * FROM (SELECT `R2`.`position` as `position` FROM `result` as `R2` ORDER BY " *
+               "(`R2`.`resultid` IS NULL) ASC, `R2`.`resultid` ASC LIMIT ? ) AS `__pormg_in_members`) LIMIT 1)"
+  end
+
   # What: `update_or_create` with a `nothing`/`missing` lookup value, and its non-NULL control.
   # Expected: `QueryBuildError` before any SQL (`show_query = :dict` raises): "Error in update_or_create, lookup field
   #   number is nothing (SQL NULL). The lookup is the ON CONFLICT target and NULL never equals NULL, so no unique

@@ -156,6 +156,19 @@ end
     "\e[4m\e[32m\"pk__@in\" => ids\e[0m (#1893)."))
 end
 
+# #1899: the same refusal for a correlated sliced queryset under `@in` (or an `@nin` the NULL guard did not wrap), which
+# the engine takes only through a derived table (`_refuses_limit_in_membership`). `operator` is the filter's `IN` or
+# `NOT IN`, never a value.
+@noinline function _refuse_correlated_slice_mutation(instruc::SQLInstruction, operator::String)
+  engine = _backend_name(instruc.connection)
+  lookup = operator == "NOT IN" ? "@nin" : "@in"
+  throw(QueryBuildError(
+    "An update or delete filtered by a correlated `$(lookup)` subquery (one with an OuterRef) over a slice is refused " *
+    "on $(engine): $(engine) takes a `LIMIT` inside `IN` only through a derived table, which it reads again as the " *
+    "statement writes, so over the table being written it would select rows a read of the same filter does not. Read " *
+    "the primary keys with the same filter first, then filter the write with \e[4m\e[32m\"pk__@in\" => ids\e[0m (#1899)."))
+end
+
 function _resolve_outer_ref_field_name(ref::OuterRefObject, outer::SQLInstruction)::String
   if ref.field_name == "pk"
     pk_field = Models.get_model_pk_field(outer.object.model)
@@ -1874,6 +1887,21 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
       label = quote_identifier(nin_wrap, instruc.connection)
       placeholders = string("SELECT ", label, " FROM (", placeholders, ") AS ",
                             quote_identifier("__pormg_nin_members", instruc.connection), " WHERE ", label, " IS NOT NULL")
+    end
+    # #1899: a sliced queryset the NULL guard did not wrap (any `@in`; an `@nin` over a `COUNT` or an unnamed expression)
+    # is a `LIMIT` inside `IN`, which an engine may refuse (`_refuses_limit_in_membership`, MySQL's error 1235); there
+    # it is read through a derived table, which lifts it. A correlated one needs the engine to read the outer row from
+    # inside that derived table, and inside an UPDATE or DELETE it is refused where the engine reads it again as the
+    # statement writes (measured on MySQL 8.4: a DELETE removed every row of a group where a read selects one). An
+    # uncorrelated one in this statement's own UPDATE or DELETE is already a derived table (the #1130 wrap below).
+    if nin_wrap === nothing && _is_sliced(getfield(members, :object)) && _refuses_limit_in_membership(instruc.connection)
+      correlated && _mutation_rereads_correlated_derived_table(instruc.connection) && _within_mutation(instruc) &&
+        _refuse_correlated_slice_mutation(instruc, v.operator)
+      wrapped_below = !correlated && instruc.mutation && _materializes_target_key_set(instruc.connection)
+      if !wrapped_below && (!correlated || _derived_table_reads_outer_row(instruc.connection))
+        placeholders = string("SELECT * FROM (", placeholders, ") AS ",
+                              quote_identifier("__pormg_in_members", instruc.connection))
+      end
     end
     # Where an interval is its integer (MySQL), membership of an interval column in a queryset of
     # numbers, or of a number in a queryset of intervals, compares a count with microseconds. A column

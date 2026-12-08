@@ -198,6 +198,15 @@ _mutation_rereads_correlated_derived_table(@nospecialize(conn::PormGPostgres)) =
 _mutation_rereads_correlated_derived_table(@nospecialize(conn::PormGSQLite)) = false
 _mutation_rereads_correlated_derived_table(@nospecialize(conn::PormGMySQL)) = true
 
+# #1899 — whether the engine refuses a `LIMIT` inside an `IN` subquery, so a sliced membership queryset
+# (`"grid__@in" => qs.order_by("resultid").limit(3)`, correlated or not) must be read through a derived table. MySQL 8.4
+# raises error 1235 ("This version of MySQL doesn't yet support 'LIMIT & IN/ALL/ANY/SOME subquery'") and accepts it
+# once the queryset is a derived table, returning the rows PostgreSQL 19 and SQLite return (measured on the F1 data:
+# 3391 rows for a correlated and an uncorrelated slice). PostgreSQL and SQLite read the subquery as written.
+_refuses_limit_in_membership(@nospecialize(conn::PormGPostgres)) = false
+_refuses_limit_in_membership(@nospecialize(conn::PormGSQLite)) = false
+_refuses_limit_in_membership(@nospecialize(conn::PormGMySQL)) = true
+
 # A joined UPDATE whose SET reads a joined table (`update("x" => F("fk__col"))`): PostgreSQL and SQLite
 # (3.33+) name the joined tables in `UPDATE … FROM`; MySQL lists them after `UPDATE` and qualifies each
 # SET column with the target's alias, since an unqualified one is ambiguous there once a joined table

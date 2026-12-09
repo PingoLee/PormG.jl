@@ -16,13 +16,40 @@
 # written right now (recent mtime, or a non-empty -wal from a parallel session's suite), it
 # is skipped with a warning so you never copy a torn WAL — copy it by hand once idle.
 
-set -euo pipefail
+set -Eeuo pipefail
 
+# A failing command must not end the script in silence. `set -e` exits without a word, and
+# inside a command substitution it does not even name the command. This trap names the step,
+# the line and the command. (A signal that kills the script itself — SIGKILL, or SIGPIPE on its
+# own stdout under `| head` — is beyond any trap.) `-E` carries it into functions and substitutions; it prints only
+# from the top-level shell, so a failure inside `$(…)` is reported once, by the line that
+# assigns it.
+STEP="start"
+on_error() {  # $1 = exit status, $2 = line; both read in the trap itself, where they are current
+  local rc="$1" line="$2"
+  if (( BASH_SUBSHELL == 0 )); then
+    echo "!! worktree_setup.sh failed in step \"$STEP\" (line $line: $BASH_COMMAND; exit $rc)" >&2
+    if (( rc == 141 )); then
+      echo "   exit 141 is SIGPIPE: a command wrote to a pipe whose reader had exited" >&2
+    fi
+  fi
+  exit "$rc"
+}
+trap 'on_error $? $LINENO' ERR
+
+STEP="resolve the worktree path"
 WT="${1:-$(pwd)}"
 WT="$(cd "$WT" && pwd)"
 
-# The main working tree is the first entry of `git worktree list`.
-MAIN="$(git -C "$WT" worktree list --porcelain | awk '/^worktree /{print $2; exit}')"
+# The main working tree is the first entry of `git worktree list`. The awk reads the whole list
+# and prints at the end. An awk that `exit`s on the first match stops reading; once the list is
+# longer than git's first 4 KiB write (about 33 worktrees), git can write after awk has gone and
+# die of SIGPIPE, and the longer the list the likelier it gets (always, past the 64 KiB pipe
+# buffer). `pipefail` made 141 the pipeline's status and `set -e` ended the script with no output.
+# `substr` keeps a path that contains spaces, which `$2` cut short.
+STEP="resolve the main checkout"
+MAIN="$(git -C "$WT" worktree list --porcelain |
+        awk '/^worktree / && !found { main = substr($0, 10); found = 1 } END { print main }')"
 if [[ -z "${MAIN:-}" || "$MAIN" == "$WT" ]]; then
   echo "!! could not resolve the main checkout for worktree: $WT" >&2
   echo "   (are you inside a worktree created from the main repo?)" >&2
@@ -40,6 +67,7 @@ copy() {  # copy SRC -> DST if SRC exists; create parent dirs
   fi
 }
 
+STEP="copy the gitignored fixtures"
 echo "provisioning gitignored local state (idempotent; .worktreeinclude may have done these):"
 # 1) The root Manifest.toml is DELIBERATELY NOT COPIED (#624).
 #    It used to be, with the rationale "without this, Pkg.instantiate drops the LibPQ/SQLite
@@ -62,6 +90,7 @@ done
 
 # 3) f1.sqlite — guarded. Skip if the source was written in the last 30s (likely an active
 #    parallel run), or if a non-empty -wal is present (an unpumped in-progress transaction).
+STEP="copy f1.sqlite"
 sl="$MAIN/test/integration/db_sl/f1.sqlite"
 if [[ -f "$sl" ]]; then
   now=$(date +%s); busy=0
@@ -85,6 +114,7 @@ fi
 #    repository; a private checkout provides `link.sh`, which links them into a checkout as
 #    gitignored symlinks under .claude/ and writes CLAUDE.local.md. Absent in a contributor's
 #    clone, and nothing here depends on it.
+STEP="link the agent material"
 linker="${PORMG_AGENT_CONFIG:-$HOME/app/agent-config}/pormg/link.sh"
 if [[ -x "$linker" ]]; then
   "$linker" "$WT" || echo "  ! $linker failed — agent skills not linked (see its message above)"
@@ -95,8 +125,10 @@ fi
 #                                 weakdeps — so it can run `Pkg.test()` but not a test script.
 #      --project=test/integration carries LibPQ + SQLite + PormG (via [sources]). This is the
 #                                 project for running ONE test file, unit or integration.
+STEP="instantiate the package environment"
 echo "instantiating (julia --project=.) ..."
 julia --project="$WT" -e 'import Pkg; Pkg.instantiate()'
+STEP="instantiate the integration environment"
 echo "instantiating (julia --project=test/integration) ..."
 # Not fatal: this env is the heavier one (LibPQ needs a working system libpq) and `set -e`
 # would abort provisioning after the copies but before the cleanup and the guidance below,
@@ -110,6 +142,7 @@ julia --project="$WT/test/integration" -e 'import Pkg; Pkg.instantiate()' || {
 # Drop that no-op diff — but ONLY if it really is one. This script is documented as safe to
 # re-run, so an unconditional `checkout --` would silently eat a real edit on a re-run.
 # `--ignore-all-space` exits 0 when the only differences are whitespace/line endings.
+STEP="drop the line-ending-only Project.toml diff"
 if ! git -C "$WT" diff --quiet -- test/integration/Project.toml 2>/dev/null; then
   if git -C "$WT" diff --quiet --ignore-all-space --ignore-cr-at-eol -- test/integration/Project.toml; then
     git -C "$WT" checkout -- test/integration/Project.toml

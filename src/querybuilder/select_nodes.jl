@@ -903,9 +903,9 @@ end
 #
 # Text is an ALLOW list of formatters — `format_text_sql`, and `format_yyyy_mm` for the `@yyyy_mm`
 # label, which renders `to_char`/`strftime` — so a typed value of any other kind is refused rather
-# than reaching PostgreSQL. Three readings beside the formatter: a `TimeField` formats as text (see
-# above) but is a `time`; a JSON key lookup (`"payload__driver"`) carries the JSONField's formatter but
-# renders `#>>`/`json_extract`, which are text, so only a whole document is refused
+# than reaching PostgreSQL. Three readings beside the formatter: a time of day is a `time`, whose kind
+# is read too, since an operand over one (`Max("clock")`) may carry no `format_time_sql` (#1904); a JSON
+# key lookup (`"payload__driver"`) carries the JSONField's formatter but renders `#>>`/`json_extract`, which are text, so only a whole document is refused
 # (`_json_document_operand`, Concat's rule); a relation is its target key's type, not the
 # relation's (`"cc"` over a `CharField` primary key is text).
 const _PAD_TEXT_FORMATTERS = (Models.format_text_sql, Models.format_yyyy_mm)
@@ -923,8 +923,8 @@ function _pad_textless(operand, instruc::SQLInstruction)::Union{String,Nothing}
   end
   temporal = _textless_temporal(operand, instruc)
   temporal !== nothing && temporal[1] in (:timestamp, :interval) && return temporal[2]
-  # A time of day formats as text, so the formatter cannot tell it from text; its kind can, through
-  # the functions that keep their operand's (`Max("clock")`, `Coalesce`, a `Subquery`).
+  # A time of day is told by its kind too, through the functions that keep their operand's
+  # (`Max("clock")`, `Coalesce`, a `Subquery`), where no `TimeField` formatter is at hand.
   time_kind = _expression_kind(operand, instruc) isa CTime
   formatter = _expression_formatter(operand, instruc)
   column = operand isa FExpression && operand.operation === nothing ? operand.field_name : operand

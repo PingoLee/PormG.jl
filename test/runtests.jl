@@ -306,6 +306,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "NULL Takes No Part in @in/@nin; update_or_create Refuses a NULL Lookup (#1885)" include("unit/test_null_in_membership_1885.jl")
     @testset "A Quarter Binds as Three Months and a Nanosecond as Microseconds on PostgreSQL, One Table Decides (#1877)" include("unit/test_quarter_interval_1877.jl")
     @testset "PostgreSQL Refuses a Sub-Microsecond Duration in Filters, Strings and Date Arithmetic (#1886)" include("unit/test_pg_submicrosecond_1886.jl")
+    @testset "A TimeField Filter Value Passes the Write's Time Rule and Binds the Text a Write Stores (#1904)" include("unit/test_time_filter_1904.jl")
     @testset "The Write Residue Writes as Before (#1599, #1694)" include("unit/test_write_residue_trim_1694.jl")
     @testset "The Bulk Upsert Paths and the Render's Build Call Answer as Before (#1599, #1694)" include("unit/test_bulk_upsert_trim_1694.jl")
     @testset "The App's Read Shapes Answer as Before (#1599)" include("unit/test_app_reads_trim_1599.jl")

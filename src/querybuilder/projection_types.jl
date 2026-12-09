@@ -1315,7 +1315,10 @@ function _scale_divergent_operand(p, scale::Int, instruc::SQLInstruction)::Union
   side = _concat_textless_operand(p, instruc)
   side !== nothing && side[1] in _FRACTIONAL_KINDS && return side
   # Text: a text column or function (`_expression_formatter` names every one), or a text CTE column.
-  _expression_formatter(p, instruc) === Models.format_text_sql && return (:text, _text_operand_label(p))
+  # #1904 gave a `TimeField` its own formatter; a time column is still read here as the text it was read
+  # as when it rode `format_text_sql`, so that change moves no cast's answer.
+  f = _expression_formatter(p, instruc)
+  (f === Models.format_text_sql || f === Models.format_time_sql) && return (:text, _text_operand_label(p))
   return nothing
 end
 # The digits a `Decimal` needs after the point: `1.50` needs one, `25` none.

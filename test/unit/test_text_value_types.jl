@@ -279,8 +279,8 @@ end
   @test occursin("Got a Bool", textval868_msg(err))
 end
 
-# `TimeField` has no formatter of its own and rides `format_text_sql`, so a `Bool` compared with a
-# time is refused by the same method. Before #876 it bound `true` against the time column.
+# A `Bool` compared with a time is refused. `TimeField` rode `format_text_sql` until #1904 gave it
+# `format_time_sql`, which refuses a `Bool` too (the message differs). Before #876 it bound `true`.
 textval876_lap(key) = begin
   m = Model("textval876_lap", lapid = IDField(), lap_time = PormG.Models.TimeField(null = true))
   m.connect_key = key

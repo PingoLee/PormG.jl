@@ -3067,6 +3067,11 @@ or a time period such as `Hour(5)`; an invalid value raises `FieldValidationErro
 time rather than on the first insert. A `Bool` or a bare number is refused (#885): `Time(5)` reads it
 as an hour, so `default = 5` was 05:00 and `default = true` was 01:00.
 
+A value written to the column, or compared with it in a filter (`filter`, `Q`, `@in`, `@range`, a relation
+path, an aggregate alias), is a `Time` or a time-of-day string, bound as the text `string(::Time)` gives
+(`"9:30"` and `Time(9, 30)` are both `"09:30:00"`); anything else raises `InvalidValueError` before any
+SQL (#1904, `Models.format_time_sql`). A value beside `F("time")` is not checked this way yet.
+
 # Examples
 ```julia
 Team_store::Models.ModelType = Models.Model("team_store",
@@ -3106,7 +3111,7 @@ function TimeField(; kwargs...)
     default,
     editable,
     "TIME",
-    format_text_sql, db_default
+    format_time_sql, db_default   # #1904: its own formatter, so a filter value is checked and spelled as a write
   )  
 end
 

@@ -2425,7 +2425,8 @@ else
     for (fmt, kind, want) in ((M.format_text_sql, nothing, nothing), (M.format_uuid_sql, nothing, :uuid),
                               (M.format_date_sql, nothing, :date), (M.format_number_sql, K.CInt32(), :integer),
                               (M.format_number_sql, nothing, :inexact_number), (M.format_hour_sql, nothing, :integer),
-                              (M.format_bool_sql, nothing, :boolean), (M.format_text_sql, K.CTime(), :time))
+                              (M.format_bool_sql, nothing, :boolean), (M.format_text_sql, K.CTime(), :time),
+                              (M.format_time_sql, nothing, :time))   # #1904
       @test QB._pattern_text_kind(fmt; kind = kind) === want
     end
   end

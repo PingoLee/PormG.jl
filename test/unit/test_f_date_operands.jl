@@ -915,7 +915,8 @@ end
   # TIMESTAMP literal should be represented, so the operand's own type decides.
   #
   # The operand is a `DateTime` DELIBERATELY, and a `Date` will not do. Unnarrowed, the kind is
-  # `CTime` and `value_formatter(CTime, …)` is `format_text_sql` — which for a `Date` produces
+  # `CTime` and `value_formatter(CTime, …)` was `format_text_sql` (`format_time_sql` since #1904, which
+  # refuses a date) — which for a `Date` produces
   # `"1991-10-06"`, byte-identical to `format_date_sql`'s, so a `Date` operand cannot tell the two
   # apart and a test using one passes either way. The two formatters diverge on a `DateTime`:
   # `format_text_sql` gives `"1991-10-06T14:30:00"` and `format_timezone_sql` the canonical

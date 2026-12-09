@@ -299,8 +299,9 @@ end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # The classifier itself: the formatter decides where it names a type, the kind decides the rest. A
-# time column's formatter is `format_text_sql`, a `CharField`'s, so only its kind says it is a time —
-# and a text operand of unknown kind stays as written (a mutant reading `nothing` as anything else
+# time column's formatter was `format_text_sql`, a `CharField`'s, until #1904 gave it `format_time_sql`
+# (which names `:time` itself); a time read through a text expression still has only its kind to say it
+# is a time — and a text operand of unknown kind stays as written (a mutant reading `nothing` as anything else
 # would cast or refuse every `CharField` pattern lookup).
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "#1183: _pattern_text_kind decides by formatter, then by kind" begin

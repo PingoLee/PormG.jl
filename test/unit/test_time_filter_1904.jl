@@ -99,10 +99,10 @@ const TF_FILTERS = (
 
   # What: `Models.format_time_sql` on each kind of value.
   # Expected: a `Time` and every spelling of 09:30 give `"09:30:00"` (`"9:30"`, `"09:30"`, `"09:30:00.000"`, a
-  #   `SubString`); a fraction is kept (`"09:30:00.5"`); `nothing`/`missing` give `missing`; an array is mapped. A
-  #   malformed or out-of-range string, non-ASCII digits, more than three fraction digits, a number, a `Bool`, a date
-  #   and a timestamp raise `InvalidValueError`, of kind `:format` for a string and `:type` otherwise, never quoting
-  #   the value.
+  #   `SubString`); a fraction of up to nine digits is kept, so `fmt(fmt(t)) == fmt(t)`; `nothing`/`missing` give
+  #   `missing`; an array is mapped. A malformed or out-of-range string (`"24:00"`, which a `Time` cannot hold),
+  #   non-ASCII digits, ten fraction digits, a number, a `Bool`, a date and a timestamp raise `InvalidValueError`, of
+  #   kind `:format` for a string and `:type` otherwise, never quoting the value.
   # Why: this is the one rule a write and every filter position share; a second copy of it is how #1904 happened.
   @testset "format_time_sql: a Time or a time string, as string(::Time)" begin
     fmt = PormG.Models.format_time_sql
@@ -111,9 +111,15 @@ const TF_FILTERS = (
     end
     @test fmt("09:30:00.5") == "09:30:00.5"
     @test fmt(Time(9, 30, 0, 0, 123)) == "09:30:00.000123"
+    # Up to nine fraction digits, a `Time`'s nanoseconds: the formatter's own text reads back as itself, so a time
+    # read from PostgreSQL or MySQL (microseconds) and passed back as a string filters as the `Time` does.
+    @test fmt("09:30:00.1234") == "09:30:00.1234" && fmt("09:30:00.123456789") == "09:30:00.123456789"
+    for t in (Time(9, 30), Time(9, 30, 0, 123, 456), Time(9, 30, 0, 123, 456, 789), Time(23, 59, 59, 999, 999, 999))
+      @test (t, fmt(fmt(t))) == (t, fmt(t))
+    end
     @test fmt(nothing) === missing && fmt(missing) === missing
     @test fmt(["9:30", Time(10)]) == ["09:30:00", "10:00:00"]
-    for x in ("25:99", "24:00", "9:5", "not a time", "", "٠٩:٣٠", "09:30:00.1234", " 09:30")
+    for x in ("25:99", "24:00", "09:60", "09:30:60", "9:5", "not a time", "", "٠٩:٣٠", "09:30:00.1234567891", " 09:30")
       e = try; fmt(x); nothing; catch err; err; end
       @test (x, e isa InvalidValueError && e.kind === :format) == (x, true)
       e isa InvalidValueError && @test !occursin(x, e.reason) || isempty(x)

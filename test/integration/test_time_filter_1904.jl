@@ -25,11 +25,11 @@ using Dates
 _tf_ids(q) = Set(Int(r[:raceid]) for r in q.values("raceid").list(:dict))
 
 @testset "A TimeField filter value binds the text a write stores on $(adapter_name) (#1904)" begin
-  # The oracle: every race's time as read back (a `Time`, or `nothing` where the CSV has none).
+  # The oracle: every race's time as read back (a `Time`, or NULL where the CSV has none).
   rows = M.Race.objects.values("raceid", "time").list(:dict)
   times = Dict(Int(r[:raceid]) => r[:time] for r in rows)
   @test count(t -> t isa Time, values(times)) > 100            # the fixture is seeded: 394 races carry a time
-  @test all(t -> t === nothing || t isa Time, values(times))   # every stored time reads back as a `Time`
+  @test all(t -> t === nothing || ismissing(t) || t isa Time, values(times))   # every stored time reads back as a `Time`
   where(p) = Set(id for (id, t) in times if t isa Time && p(t))
 
   # What: `=`, `@gt` and `@range` on `Race.time` with `"6:00"`, `"06:00"`, `"06:00:00.000"` and `Time(6)`.

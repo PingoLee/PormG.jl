@@ -5178,10 +5178,10 @@ end
 """
     format_time_sql(value) -> Union{String, Missing, Vector{String}}
 
-`TimeField`'s formatter (#1904): a `Dates.Time`, or a time-of-day string `Dates.Time` parses
-(`HH:MM`, `HH:MM:SS`, `HH:MM:SS.fff`, ASCII digits only), written as the text `string(::Time)` gives,
-so `"9:30"`, `"09:30"` and `"09:30:00.000"` are all `"09:30:00"`. `nothing`/`missing` is `missing`, and
-an array is mapped. Anything else is refused with `InvalidValueError`: a number or a `Bool` (no unit,
+`TimeField`'s formatter (#1904): a `Dates.Time`, or a time-of-day string (`HH:MM`, `HH:MM:SS`, or
+`HH:MM:SS` with up to nine fraction digits, ASCII only), written as the text `string(::Time)` gives, so
+`"9:30"`, `"09:30"` and `"09:30:00.000"` are all `"09:30:00"`, and `format_time_sql(string(t)) ==
+string(t)` for every `t`. `nothing`/`missing` is `missing`, and an array is mapped. Anything else is refused with `InvalidValueError`: a number or a `Bool` (no unit,
 #885: `Time(5)` reads 5 as the hour), a date or a timestamp, an unparsable string.
 
 The one rule for a time value: a write's check (`_validate_time_value`) calls it, and every filter
@@ -5204,17 +5204,27 @@ end
 
 # The shape a time string must have before `Dates.Time` parses it: `[0-9]`, not `\d`, which under
 # Julia's PCRE (UCP) matches every Unicode decimal digit (#1898).
-const _TIME_TEXT = r"^[0-9]{1,2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?$"
+const _TIME_TEXT = r"^([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?$"
 
+# The fields are read here rather than by `Dates.Time(::String)`, which takes at most three fraction digits: a
+# `Time` holds nanoseconds, and `string(::Time)` writes up to nine, so `format_time_sql(string(t))` is `string(t)`
+# for every `t`. `Dates.Time(h, m, s, ms, µs, ns)` checks each range, so `"25:99"` and `"24:00"` are refused (a
+# `Time` has no 24:00, though PostgreSQL's TIME has).
 function _format_time_text(s::String)::String
-  occursin(_TIME_TEXT, s) ||
-    throw(InvalidValueError("invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fff", :format))
+  m = match(_TIME_TEXT, s)
+  m === nothing &&
+    throw(InvalidValueError("invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fffffffff", :format))
+  fraction = m.captures[4]
+  ns = fraction === nothing ? 0 : parse(Int, rpad(fraction, 9, '0'))
+  seconds = m.captures[3]
   t = try
-    Dates.Time(s)
+    Dates.Time(parse(Int, m.captures[1]), parse(Int, m.captures[2]), seconds === nothing ? 0 : parse(Int, seconds),
+               ns ÷ 1_000_000, (ns ÷ 1_000) % 1_000, ns % 1_000)
   catch e
     (e isa InterruptException || e isa StackOverflowError) && rethrow()
-    # The parser's own text quotes the value (#971), so it is replaced, not kept.
-    throw(InvalidValueError("invalid time of day; hours run 0-23, minutes and seconds 0-59, and at most three fraction digits", :format))
+    e isa ArgumentError || rethrow()
+    # The constructor's own text names the field's value, so it is replaced, not kept (#971).
+    throw(InvalidValueError("invalid time of day; hours run 0-23 and minutes and seconds 0-59", :format))
   end
   return string(t)
 end
@@ -5225,7 +5235,7 @@ end
   out = String[]
   for v in values
     r = format_time_sql(v)
-    r isa String || throw(InvalidValueError("A time list must hold times or time strings, not nothing or missing", :type))
+    r isa String || throw(InvalidValueError("A time list must hold times or time strings, each one a single value", :type))
     push!(out, r)
   end
   return out

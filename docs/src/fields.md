@@ -1185,14 +1185,15 @@ and `default = true` 01:00, because `Time(5)` reads a number as the hour; spell 
 instead.
 
 A value written to the column or compared with it in a filter is a `Time` or a time-of-day string
-(`HH:MM`, `HH:MM:SS`, `HH:MM:SS.fff`), and it is bound as the text `string(::Time)` gives, so
+(`HH:MM`, or `HH:MM:SS` with up to nine fraction digits), and it is bound as the text `string(::Time)` gives, so
 `"9:30"`, `"09:30"` and `Time(9, 30)` all write and match `09:30:00`. This matters on SQLite, which
 keeps a time as text and compares text. Any other value (a number, a `Bool`, a date or timestamp, a
-string that is not a time of day) raises `InvalidValueError` before any SQL, naming the field:
+string that is not a time of day) raises `InvalidValueError` before any SQL, naming the field. A value
+compared with `F("time")` is not checked this way yet: a string there binds as text.
 
 ```julia
 M.Race.objects.filter("time__@range" => ("5:30", "6:30")).count()   # the races starting 05:30–06:30
-M.Race.objects.filter("time__@gt" => 6)                             # InvalidValueError: a number has no unit
+M.Race.objects.filter("time__@gt" => 6).list()                      # InvalidValueError: a number has no unit
 ```
 
 ```julia

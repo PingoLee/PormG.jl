@@ -167,6 +167,13 @@ const DOCERR_RACE_PG = let m = Model("docerr_race_docerr_pg",
     m.connect_key = "docerr_pg"; m._module = Main; m
 end
 
+# #1904 — the TimeField value claim on `fields.md` and the `TimeField` docstring: a filter value is a `Time` or a time
+# string, refused otherwise before any SQL.
+const DOCERR_RACE1904_PG = let m = Model("docerr_race1904_docerr_pg",
+        raceid = IDField(), time = PormG.Models.TimeField(null = true))
+    m.connect_key = "docerr_pg"; m._module = Main; m
+end
+
 # #801 — a date AND a timestamp column on SQLite. Since #814 a timestamp difference renders there, and
 # since #881 it orders and takes arithmetic; what SQLite refuses is what has no millisecond form.
 const DOCERR_RACE801_SL = let m = Model("docerr_race801_docerr_sl",
@@ -1094,6 +1101,18 @@ const DOCERR_CASES = [
         () -> bulk_insert(DOCERR_STINT_PG.objects,
                           DataFrames.DataFrame(driver = [["Senna", "Prost"]]),
                           show_query = :dict),
+    ),
+    # #1904 — `fields.md` (TimeField) and the `TimeField` docstring: a number, or a string that is not a time of day,
+    # in a filter on a TimeField raises InvalidValueError while the query is built.
+    (
+        "fields.md + src/models/fields.jl — TimeField docstring: a number in a TimeField filter raises InvalidValueError",
+        InvalidValueError,
+        () -> DOCERR_RACE1904_PG.objects.filter("time__@gt" => 6).list(show_query = :dict),
+    ),
+    (
+        "fields.md + src/models/fields.jl — TimeField docstring: a string that is not a time of day raises InvalidValueError",
+        InvalidValueError,
+        () -> DOCERR_RACE1904_PG.objects.filter("time" => "25:99").list(show_query = :dict),
     ),
     # #1393 — `fields.md` (IDField → Key Parameters), `write/bulk.md` and the `allocate_primary_keys`
     # docstring: a key the caller supplies has nothing to allocate from, whatever the frame holds, and

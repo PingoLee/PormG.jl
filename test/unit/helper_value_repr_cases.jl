@@ -293,8 +293,8 @@ const VR_CASES = VRCase[
   vrcase("at_quadrimester_f", :date, c -> F("$(c)__@quadrimester"), v -> cld(month(v), 4),
          result_kind = :integer, pair = c -> "$(c)__@quadrimester"),
   # ── TIME ─────────────────────────────────────────────────────────────────
-  # `TimeField` has no dedicated formatter — it rides `format_text_sql(::Time)` — and no SQL
-  # canonicalizer or read-side parser at all. `F(time) ± duration` raises `InvalidValueError`
+  # `TimeField`'s formatter is `format_time_sql` (#1904; it rode `format_text_sql(::Time)` before, the same
+  # text for a `Time`), and it has no SQL canonicalizer. `F(time) ± duration` raises `InvalidValueError`
   # by design (a duration only applies to a DATE/TIMESTAMP column), so identity and the #636 time
   # parts are the whole surface.
   vrcase("identity", :time, c -> F(c), v -> v),

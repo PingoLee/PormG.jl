@@ -9,25 +9,31 @@
 ### What changed
 
 `TimeField` has its own formatter, `format_time_sql`. A value is a `Time`, or a time-of-day string `Dates.Time` parses
-(`HH:MM`, `HH:MM:SS`, `HH:MM:SS.fff`, ASCII digits), and it is bound as the text `string(::Time)` gives: `"9:30"`,
+(`HH:MM`, or `HH:MM:SS` with up to nine fraction digits, ASCII digits), and it is bound as the text `string(::Time)` gives: `"9:30"`,
 `"09:30"` and `"09:30:00.000"` are all `"09:30:00"`. Anything else is refused with `InvalidValueError`, located on the
 field, never quoting the value.
 
 A write was already checked by this rule, but a **filter** was not: the column's formatter was the text formatter, so a
 filter value reached the server as typed, in every position (`filter`, `Q`/`Qor`, `@in`, `@range`, `@gt` and the
 other comparisons, a `When` condition, a relation path such as `"raceid__time"`, an aggregate alias over the column).
-Measured on a table holding `10:00:00`, `09:30:00` and a row written as `"9:30"`:
+Measured on a scratch table on each engine, where each version wrote `Time(10)`, `"09:30:00"` and `"9:30"`, so SQLite
+held the text `9:30` for the last row before and `09:30:00` now:
 
 | filter on a `TimeField` | before | now |
 |---|---|---|
-| `"time" => "09:30"`, SQLite | no rows (the stored text is `09:30:00`) | the `09:30:00` row |
-| `"time__@gt" => Time(9, 30)`, SQLite | also the row written as `"9:30"` (`'9:30' > '09:30:00'` as text) | the `10:00:00` row |
-| `"time__@gt" => "9:30"`, SQLite | no rows | the `10:00:00` row |
-| `"time" => "25:99"` | PostgreSQL: `StatementError` (SQLSTATE 22008); MySQL and SQLite: no rows | `InvalidValueError`: "Error in filter, field `time` (TIME): invalid time of day; hours run 0-23, minutes and seconds 0-59, and at most three fraction digits" |
-| `"time" => "not a time"` | PostgreSQL: `StatementError` (22007); MySQL and SQLite: no rows | `InvalidValueError`, "… invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fff" |
+| `"time" => "09:30"`, SQLite | no rows | the two 09:30 rows |
+| `"time" => "9:30"`, SQLite | only the row written as `"9:30"` | the two 09:30 rows |
+| `"time__@gt" => Time(9, 30)`, SQLite | the 10:00 row and the row written as `"9:30"` (`'9:30' > '09:30:00'` as text) | the 10:00 row |
+| `"time__@gt" => "9:30"`, SQLite | no rows | the 10:00 row |
+| `"time__@range" => ("09:30:00.000", "23:00")`, SQLite | the 10:00 row | the three rows |
+| `"time" => "25:99"` | PostgreSQL: `StatementError` (SQLSTATE 22008); MySQL and SQLite: no rows | `InvalidValueError`: "Error in filter, field `time` (TIME): invalid time of day; hours run 0-23 and minutes and seconds 0-59" |
+| `"time" => "not a time"` | PostgreSQL: `StatementError` (22007); MySQL and SQLite: no rows | `InvalidValueError`, "… invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fffffffff" |
 | `"time__@gt" => 5` | PostgreSQL: `StatementError`; MySQL: every row (`5` read as `00:00:05`); SQLite: compared as the text `"5"` | `InvalidValueError`, "… A time must be a Time or a time string such as \"09:30:00\"; the value has type Int64. A number has no unit here …" |
 | `"time__@gt" => DateTime(2024, 1, 1, 9, 30)` (or a `Date`) | PostgreSQL: `StatementError`; MySQL: every row; SQLite: compared as text | `InvalidValueError`, "… the value has type DateTime." |
 | `"time" => true` | `InvalidValueError`, "A text value must be a String, an integer, a date, or a time. Got a Bool …" | `InvalidValueError`, "… the value has type Bool. A Bool is no time of day." |
+
+The SQLite rows that change are rows written by this version. A row an app wrote before from a string spelled otherwise
+(`"9:30"`) keeps that text, and a filter still compares it as text until it is rewritten (see below).
 
 On PostgreSQL and MySQL a valid spelling returned the same rows before and after: the server parsed it. A refusal on
 an aggregate alias over a time column names its type `time` where it said `text` ("Error in filter on the `m`
@@ -39,8 +45,9 @@ and are unchanged. A write's refusals are unchanged, except their message: a str
 "invalid time format; expected …" (it was "invalid time format") and an out-of-range one "invalid time of day; …"
 (it was "the value could not be formatted (ArgumentError)").
 
-`Time(::String)` reads at most three fraction digits, so `"09:30:00.123456"` is refused, in a filter as in a write,
-which refused it already; pass `Time(9, 30, 0, 123, 456)`.
+A time string may carry up to nine fraction digits, so `"09:30:00.123456"` (a microsecond time PostgreSQL or MySQL
+returned, passed back as text) filters as `Time(9, 30, 0, 123, 456)` does; a write of it, which raised, now writes it.
+`"24:00"`, which PostgreSQL's TIME accepts, is refused: a Julia `Time` cannot hold it.
 
 Out of scope, and unchanged: a value compared with `F("time")` that is a string (bound as text) or a timestamp (the
 date-operand arm).
@@ -55,7 +62,9 @@ grep -rn "TimeField" --include=*.jl .
 ```
 
 then each filter on those columns. Rows a SQLite app wrote before from a string spelled otherwise (`"9:30"`) keep
-that text, which a filter no longer matches; rewrite them once, reading each as a `Time`.
+that text, which a filter no longer matches; rewrite them once, reading each as a `Time`. A stored text the SQLite
+reader cannot read as a `Time` (more than three fraction digits) comes back as a `String`; the loop below leaves it, to
+be fixed by hand.
 
 ### Migrate your app
 

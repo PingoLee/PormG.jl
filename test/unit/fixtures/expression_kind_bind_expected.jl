@@ -286,27 +286,27 @@ const _EKM_BINDS = Dict{Tuple{String,Symbol,String,String},Any}(
   ("path time | alone", :sqlite, "v__@gt", "time 06:00") =>
     (stage = :build, error = "UnknownFieldError", message = "the column v not found in race, that contains the fields: date, raceid, start_at, time, year; and the reverse accessors:"),
   ("path time | cte", :mysql, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "`R1_1`.`v` > ?", params = [("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("path time | cte", :mysql, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "`R1_1`.`v` > ?", params = [("\"06:00:00\"", "String")]),
   ("path time | cte", :postgres, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > \$1", params = [("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("path time | cte", :postgres, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > \$1", params = [("\"06:00:00\"", "String")]),
   ("path time | cte", :sqlite, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > ?", params = [("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("path time | cte", :sqlite, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > ?", params = [("\"06:00:00\"", "String")]),
   ("path time | subquery", :mysql, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    `R2`.`time` as `t`\nFROM `race` as `R2`\nWHERE `R2`.`raceid` = `Tb`.`raceid`\nLIMIT ? \n) > ?", params = [("1", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("path time | subquery", :mysql, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    `R2`.`time` as `t`\nFROM `race` as `R2`\nWHERE `R2`.`raceid` = `Tb`.`raceid`\nLIMIT ? \n) > ?", params = [("1", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("path time | subquery", :postgres, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    \"R2\".\"time\" as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT \$2 \n) > \$3", params = [("1", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("path time | subquery", :postgres, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    \"R2\".\"time\" as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT \$2 \n) > \$3", params = [("1", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("path time | subquery", :sqlite, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    \"R2\".\"time\" as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT ? \n) > ?", params = [("1", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("path time | subquery", :sqlite, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    \"R2\".\"time\" as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT ? \n) > ?", params = [("1", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("hop date | alone", :mysql, "v__@gt", "10") =>
@@ -394,27 +394,27 @@ const _EKM_BINDS = Dict{Tuple{String,Symbol,String,String},Any}(
   ("hop time | alone", :sqlite, "v__@gt", "time 06:00") =>
     (stage = :build, error = "UnknownFieldError", message = "the column v not found in result, that contains the fields: driverid, fastestlaptime, grid, laps, points, positiontext, "),
   ("hop time | cte", :mysql, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "`R1_1`.`v` > ?", params = [("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("hop time | cte", :mysql, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "`R1_1`.`v` > ?", params = [("\"06:00:00\"", "String")]),
   ("hop time | cte", :postgres, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > \$1", params = [("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("hop time | cte", :postgres, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > \$1", params = [("\"06:00:00\"", "String")]),
   ("hop time | cte", :sqlite, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > ?", params = [("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("hop time | cte", :sqlite, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > ?", params = [("\"06:00:00\"", "String")]),
   ("hop time | subquery", :mysql, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    `R2_1`.`time` as `t`\nFROM `result` as `R2`\n INNER JOIN `race` AS `R2_1` ON `R2`.`raceid` = `R2_1`.`raceid` \nWHERE `R2`.`resultid` = `Tb`.`resultid`\nLIMIT ? \n) > ?", params = [("1", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("hop time | subquery", :mysql, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    `R2_1`.`time` as `t`\nFROM `result` as `R2`\n INNER JOIN `race` AS `R2_1` ON `R2`.`raceid` = `R2_1`.`raceid` \nWHERE `R2`.`resultid` = `Tb`.`resultid`\nLIMIT ? \n) > ?", params = [("1", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("hop time | subquery", :postgres, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    \"R2_1\".\"time\" as \"t\"\nFROM \"result\" as \"R2\"\n INNER JOIN \"race\" AS \"R2_1\" ON \"R2\".\"raceid\" = \"R2_1\".\"raceid\" \nWHERE \"R2\".\"resultid\" = \"Tb\".\"resultid\"\nLIMIT \$2 \n) > \$3", params = [("1", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("hop time | subquery", :postgres, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    \"R2_1\".\"time\" as \"t\"\nFROM \"result\" as \"R2\"\n INNER JOIN \"race\" AS \"R2_1\" ON \"R2\".\"raceid\" = \"R2_1\".\"raceid\" \nWHERE \"R2\".\"resultid\" = \"Tb\".\"resultid\"\nLIMIT \$2 \n) > \$3", params = [("1", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("hop time | subquery", :sqlite, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    \"R2_1\".\"time\" as \"t\"\nFROM \"result\" as \"R2\"\n INNER JOIN \"race\" AS \"R2_1\" ON \"R2\".\"raceid\" = \"R2_1\".\"raceid\" \nWHERE \"R2\".\"resultid\" = \"Tb\".\"resultid\"\nLIMIT ? \n) > ?", params = [("1", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("hop time | subquery", :sqlite, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    \"R2_1\".\"time\" as \"t\"\nFROM \"result\" as \"R2\"\n INNER JOIN \"race\" AS \"R2_1\" ON \"R2\".\"raceid\" = \"R2_1\".\"raceid\" \nWHERE \"R2\".\"resultid\" = \"Tb\".\"resultid\"\nLIMIT ? \n) > ?", params = [("1", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("Joined date | alone", :mysql, "v__@gt", "10") =>
@@ -2694,39 +2694,39 @@ const _EKM_BINDS = Dict{Tuple{String,Symbol,String,String},Any}(
   ("Case untyped zoned col | subquery", :sqlite, "w__@gt", "datetime 2009-03-29T06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    CASE\nWHEN \"R2\".\"year\" = ? THEN \"R2\".\"start_at\"\nELSE NULL\nEND\n as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT ? \n) > ?", params = [("2009", "Int64"), ("1", "Int64"), ("2009", "Int64"), ("1", "Int64"), ("\"2009-03-29T06:00:00.000+00:00\"", "String")]),
   ("Case untyped time col | alone", :mysql, "v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "CASE\nWHEN `Tb`.`year` = ? THEN `Tb`.`time`\nELSE NULL\nEND\n > ?", params = [("2009", "Int64"), ("2009", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `v` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("Case untyped time col | alone", :mysql, "v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "CASE\nWHEN `Tb`.`year` = ? THEN `Tb`.`time`\nELSE NULL\nEND\n > ?", params = [("2009", "Int64"), ("2009", "Int64"), ("\"06:00:00\"", "String")]),
   ("Case untyped time col | alone", :postgres, "v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "CASE\nWHEN \"Tb\".\"year\" = \$2 THEN \"Tb\".\"time\"\nELSE NULL\nEND\n > \$3", params = [("2009", "Int64"), ("2009", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `v` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("Case untyped time col | alone", :postgres, "v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "CASE\nWHEN \"Tb\".\"year\" = \$2 THEN \"Tb\".\"time\"\nELSE NULL\nEND\n > \$3", params = [("2009", "Int64"), ("2009", "Int64"), ("\"06:00:00\"", "String")]),
   ("Case untyped time col | alone", :sqlite, "v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "CASE\nWHEN \"Tb\".\"year\" = ? THEN \"Tb\".\"time\"\nELSE NULL\nEND\n > ?", params = [("2009", "Int64"), ("2009", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `v` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("Case untyped time col | alone", :sqlite, "v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "CASE\nWHEN \"Tb\".\"year\" = ? THEN \"Tb\".\"time\"\nELSE NULL\nEND\n > ?", params = [("2009", "Int64"), ("2009", "Int64"), ("\"06:00:00\"", "String")]),
   ("Case untyped time col | cte", :mysql, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "`R1_1`.`v` > ?", params = [("2009", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("Case untyped time col | cte", :mysql, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "`R1_1`.`v` > ?", params = [("2009", "Int64"), ("\"06:00:00\"", "String")]),
   ("Case untyped time col | cte", :postgres, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > \$2", params = [("2009", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("Case untyped time col | cte", :postgres, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > \$2", params = [("2009", "Int64"), ("\"06:00:00\"", "String")]),
   ("Case untyped time col | cte", :sqlite, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > ?", params = [("2009", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("Case untyped time col | cte", :sqlite, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > ?", params = [("2009", "Int64"), ("\"06:00:00\"", "String")]),
   ("Case untyped time col | subquery", :mysql, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    CASE\nWHEN `R2`.`year` = ? THEN `R2`.`time`\nELSE NULL\nEND\n as `t`\nFROM `race` as `R2`\nWHERE `R2`.`raceid` = `Tb`.`raceid`\nLIMIT ? \n) > ?", params = [("2009", "Int64"), ("1", "Int64"), ("2009", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("Case untyped time col | subquery", :mysql, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    CASE\nWHEN `R2`.`year` = ? THEN `R2`.`time`\nELSE NULL\nEND\n as `t`\nFROM `race` as `R2`\nWHERE `R2`.`raceid` = `Tb`.`raceid`\nLIMIT ? \n) > ?", params = [("2009", "Int64"), ("1", "Int64"), ("2009", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("Case untyped time col | subquery", :postgres, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    CASE\nWHEN \"R2\".\"year\" = \$3 THEN \"R2\".\"time\"\nELSE NULL\nEND\n as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT \$4 \n) > \$5", params = [("2009", "Int64"), ("1", "Int64"), ("2009", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("Case untyped time col | subquery", :postgres, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    CASE\nWHEN \"R2\".\"year\" = \$3 THEN \"R2\".\"time\"\nELSE NULL\nEND\n as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT \$4 \n) > \$5", params = [("2009", "Int64"), ("1", "Int64"), ("2009", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("Case untyped time col | subquery", :sqlite, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    CASE\nWHEN \"R2\".\"year\" = ? THEN \"R2\".\"time\"\nELSE NULL\nEND\n as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT ? \n) > ?", params = [("2009", "Int64"), ("1", "Int64"), ("2009", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("Case untyped time col | subquery", :sqlite, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    CASE\nWHEN \"R2\".\"year\" = ? THEN \"R2\".\"time\"\nELSE NULL\nEND\n as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT ? \n) > ?", params = [("2009", "Int64"), ("1", "Int64"), ("2009", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("Case untyped decimal col | alone", :mysql, "v__@gt", "10") =>
@@ -2814,27 +2814,27 @@ const _EKM_BINDS = Dict{Tuple{String,Symbol,String,String},Any}(
   ("Cast datetime to timestamptz | subquery", :postgres, "w__@gt", "datetime 2009-03-29T06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    (\"R2\".\"start_at\")::timestamptz as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT \$2 \n) > \$3", params = [("1", "Int64"), ("1", "Int64"), ("\"2009-03-29T06:00:00.000+00:00\"", "String")]),
   ("Cast datetime to time | alone", :mysql, "v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "CAST(`Tb`.`start_at` AS TIME(6)) > ?", params = [("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `v` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("Cast datetime to time | alone", :mysql, "v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "CAST(`Tb`.`start_at` AS TIME(6)) > ?", params = [("\"06:00:00\"", "String")]),
   ("Cast datetime to time | alone", :postgres, "v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(\"Tb\".\"start_at\")::time > \$1", params = [("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `v` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("Cast datetime to time | alone", :postgres, "v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(\"Tb\".\"start_at\")::time > \$1", params = [("\"06:00:00\"", "String")]),
   ("Cast datetime to time | cte", :mysql, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "`R1_1`.`v` > ?", params = [("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("Cast datetime to time | cte", :mysql, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "`R1_1`.`v` > ?", params = [("\"06:00:00\"", "String")]),
   ("Cast datetime to time | cte", :postgres, "g__v__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > \$1", params = [("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter, field `g__v` (TIME): A time must be a Time or a time string such as \"09:30:00\"; the value has type Int6"),
   ("Cast datetime to time | cte", :postgres, "g__v__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "\"R1_1\".\"v\" > \$1", params = [("\"06:00:00\"", "String")]),
   ("Cast datetime to time | subquery", :mysql, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    CAST(`R2`.`start_at` AS TIME(6)) as `t`\nFROM `race` as `R2`\nWHERE `R2`.`raceid` = `Tb`.`raceid`\nLIMIT ? \n) > ?", params = [("1", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("Cast datetime to time | subquery", :mysql, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    CAST(`R2`.`start_at` AS TIME(6)) as `t`\nFROM `race` as `R2`\nWHERE `R2`.`raceid` = `Tb`.`raceid`\nLIMIT ? \n) > ?", params = [("1", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("Cast datetime to time | subquery", :postgres, "w__@gt", "10") =>
-    (stage = :ok, clause = :where, sql = "(SELECT\n    (\"R2\".\"start_at\")::time as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT \$2 \n) > \$3", params = [("1", "Int64"), ("1", "Int64"), ("\"10\"", "String")]),
+    (stage = :build, error = "InvalidValueError", message = "Error in filter on the `w` projection alias (time): A time must be a Time or a time string such as \"09:30:00\"; the value"),
   ("Cast datetime to time | subquery", :postgres, "w__@gt", "time 06:00") =>
     (stage = :ok, clause = :where, sql = "(SELECT\n    (\"R2\".\"start_at\")::time as \"t\"\nFROM \"race\" as \"R2\"\nWHERE \"R2\".\"raceid\" = \"Tb\".\"raceid\"\nLIMIT \$2 \n) > \$3", params = [("1", "Int64"), ("1", "Int64"), ("\"06:00:00\"", "String")]),
   ("Cast interval to interval | alone", :mysql, "v__@gt", "10") =>

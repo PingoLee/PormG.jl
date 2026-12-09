@@ -195,29 +195,29 @@ const _EKM_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("path datetime | subquery", :mysql) =>
     (stage = :ok, read = "CDateTime(true)", read_parsed = true, render = nothing, column = nothing, formatter = "format_timezone_sql", textless = "timestamp", kind = "CDateTime(true)", whole_numeric = nothing),
   ("path time | alone", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("path time | alone", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("path time | alone", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("path time | after_when", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("path time | after_when", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("path time | after_when", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("path time | cte", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("path time | cte", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("path time | cte", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("path time | subquery", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("path time | subquery", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("path time | subquery", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("hop date | alone", :postgres) =>
     (stage = :ok, read = "CDate()", read_parsed = true, render = nothing, column = "CDate()", formatter = "format_date_sql", textless = nothing, kind = "CDate()", whole_numeric = nothing),
   ("hop date | alone", :sqlite) =>
@@ -267,29 +267,29 @@ const _EKM_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("hop datetime | subquery", :mysql) =>
     (stage = :ok, read = "CDateTime(true)", read_parsed = true, render = nothing, column = nothing, formatter = "format_timezone_sql", textless = "timestamp", kind = "CDateTime(true)", whole_numeric = nothing),
   ("hop time | alone", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("hop time | alone", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("hop time | alone", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("hop time | after_when", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("hop time | after_when", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("hop time | after_when", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = "CTime()", formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("hop time | cte", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("hop time | cte", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("hop time | cte", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("hop time | subquery", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("hop time | subquery", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("hop time | subquery", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Joined date | alone", :postgres) =>
     (stage = :ok, read = "CDate()", read_parsed = true, render = nothing, column = "CDate()", formatter = "format_date_sql", textless = nothing, kind = "CDate()", whole_numeric = nothing),
   ("Joined date | alone", :sqlite) =>
@@ -1713,23 +1713,23 @@ const _EKM_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("Case untyped zoned col | subquery", :mysql) =>
     (stage = :ok, read = "CDateTime(true)", read_parsed = true, render = nothing, column = nothing, formatter = "format_timezone_sql", textless = "timestamp", kind = "CDateTime(true)", whole_numeric = nothing),
   ("Case untyped time col | alone", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Case untyped time col | alone", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Case untyped time col | alone", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Case untyped time col | cte", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("Case untyped time col | cte", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("Case untyped time col | cte", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("Case untyped time col | subquery", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Case untyped time col | subquery", :sqlite) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Case untyped time col | subquery", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Case untyped decimal col | alone", :postgres) =>
     (stage = :ok, read = "CDecimal(10, 2)", read_parsed = true, render = nothing, column = nothing, formatter = "format_number_sql", textless = "decimal", kind = "CDecimal(10, 2)", whole_numeric = nothing),
   ("Case untyped decimal col | alone", :sqlite) =>
@@ -1785,23 +1785,23 @@ const _EKM_EXPECTED = Dict{Tuple{String,Symbol},Any}(
   ("Cast datetime to timestamptz | subquery", :mysql) =>
     (stage = :ok, read = "CDateTime(true)", read_parsed = true, render = nothing, column = nothing, formatter = "format_timezone_sql", textless = "timestamp", kind = "CDateTime(true)", whole_numeric = nothing),
   ("Cast datetime to time | alone", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Cast datetime to time | alone", :sqlite) =>
     (stage = :build, error = "BackendCapabilityError", message = "Cast: SQLite cannot cast to \"time\". It has no time types, and CAST(… AS TIME) turns '2020-03-29 10:11:12' into the numbe"),
   ("Cast datetime to time | alone", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Cast datetime to time | cte", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("Cast datetime to time | cte", :sqlite) =>
     (stage = :build, error = "BackendCapabilityError", message = "Cast: SQLite cannot cast to \"time\". It has no time types, and CAST(… AS TIME) turns '2020-03-29 10:11:12' into the numbe"),
   ("Cast datetime to time | cte", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, cte_field = "sTimeField", kind = "CTime()", whole_numeric = nothing),
   ("Cast datetime to time | subquery", :postgres) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Cast datetime to time | subquery", :sqlite) =>
     (stage = :build, error = "BackendCapabilityError", message = "Cast: SQLite cannot cast to \"time\". It has no time types, and CAST(… AS TIME) turns '2020-03-29 10:11:12' into the numbe"),
   ("Cast datetime to time | subquery", :mysql) =>
-    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_text_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
+    (stage = :ok, read = "CTime()", read_parsed = true, render = nothing, column = nothing, formatter = "format_time_sql", textless = nothing, kind = "CTime()", whole_numeric = nothing),
   ("Cast interval to interval | alone", :postgres) =>
     (stage = :ok, read = "CInterval()", read_parsed = true, render = nothing, column = nothing, formatter = "format_duration_sql", textless = "interval", kind = "CInterval()", whole_numeric = nothing),
   ("Cast interval to interval | alone", :sqlite) =>

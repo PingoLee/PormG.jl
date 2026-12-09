@@ -1,10 +1,11 @@
 ## A duration or datetime string with non-ASCII digits raises `InvalidValueError`, not a raw `ArgumentError` (#1898)
 
 - **Version**: Unreleased
-- **PormG ref**: #1898 ; `src/Models.jl` (`_duration_string_nanoseconds`, `validate_timezone`, `normalize_sqlite_datetime_string`, `format_number_sql`, `format_date_sql`), `src/querybuilder/value_validation.jl`, `src/models/pg_array.jl` (`_PG_TIMESTAMP_TEXT`, `_pg_timestamp_parts`)
+- **PormG ref**: #1898 ; `src/Models.jl` (`_duration_string_nanoseconds`, `validate_timezone`, `normalize_sqlite_datetime_string`, `format_number_sql`, `format_date_sql`), `src/querybuilder/value_validation.jl`, `src/models/pg_array.jl` (`_PG_TIMESTAMP_TEXT`, `_pg_timestamp_parts`); the readers of stored text in `src/Dialect.jl` (`_SQLITE_NAIVE_TS`, `_SQLITE_INTERVAL`, `_MYSQL_DATETIME_TEXT`, `_MYSQL_TIME_TEXT`, `_parse_sqlite_date`, `_parse_sqlite_time`) and `ext/PormGMySQLExt.jl` (`_DECIMAL_TEXT`)
 - **Recorded**: 2026-12-07
 - **Severity**: behavior change. A different error type, or a different message, for a string with non-ASCII digits;
-  two such strings that were accepted are refused. No ASCII value changes, and no SQL or parameter changes.
+  two such strings that were accepted are refused; a stored value with non-ASCII digits reads back as its text. No
+  ASCII value changes, and no SQL or parameter changes.
 
 ### What changed
 
@@ -33,7 +34,20 @@ one, and `"٢٠٢٤-٠١-٠١"` in a `DateField` gets "The date is invalid" wher
 YYYY-MM-DD".
 
 On SQLite, reading a stored timestamp whose fraction has non-ASCII digits raised a bare `StringIndexError`; it now
-reads back as its text, as an unreadable stored timestamp already did.
+reads back as its text, as an unreadable stored timestamp already did. The other readers of stored text follow the same
+rule: a stored value with non-ASCII digits reads back as its text where it was read wrong or raised a bare
+`ArgumentError` from `list()`, `first()` and the other reads:
+
+| stored text read through a model column or a typed expression | before | now |
+|---|---|---|
+| SQLite `DateTimeField` (naive), `"2024-01-01 00:00:00.123٤٥"` | `DateTime(2024, 1, 1, 0, 0, 0, 123)`: the non-ASCII digits were dropped | the text |
+| SQLite `DurationField`, `"00:00:01.٥"` | `ArgumentError: invalid base 10 digit '٥'` | the text |
+| MySQL `DATETIME` computed as text, `"2024-01-01 09:30:00.٥00000"` | `ArgumentError` | the text |
+| MySQL `TIME` computed as text, `"09:30:00.٠٠٠٥٠٠"` | `ArgumentError` | the text |
+
+MySQL formats its own temporals in ASCII, so its rows matter only for text a query computes. The SQLite and MySQL date
+and time-of-day readers, and MySQL's `DECIMAL` reader, already returned the text or refused it with their own error;
+they now match ASCII digits only too.
 
 ### How to find the calls to migrate
 

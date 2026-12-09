@@ -378,7 +378,9 @@ end
 # the three-argument constructor, the one spelling Decimals 0.4 and 0.5 share (`parse` throws on 0.4.1
 # for some inputs), in canonical form: no trailing fractional zeros, never a positive exponent. The
 # Postgres.jl extension's `numeric` parser, for the same reason.
-const _DECIMAL_TEXT = r"^(-)?(\d+)(?:\.(\d+))?$"
+# `[0-9]`, not `\d` (#1898): under UCP `\d` matches any Unicode digit, which `parse(BigInt, …)` then rejects. The
+# input is the driver's own ASCII text, so this keeps the one rule rather than fixing a reachable case.
+const _DECIMAL_TEXT = r"^(-)?([0-9]+)(?:\.([0-9]+))?$"
 
 function _mysql_decimal(s::AbstractString)::Decimals.Decimal
   m = match(_DECIMAL_TEXT, s)

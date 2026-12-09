@@ -11,7 +11,8 @@
 # This file pins:
 #   1. each value path refuses a non-ASCII-digit string with the formatter's own `InvalidValueError`, on every
 #      engine: a filter, a write, a bulk write, `Interval`, an array literal;
-#   2. a guard: every regex in the reviewed list of value-path parsers spells digits `[0-9]`.
+#   2. a guard: every regex in the reviewed list of value-path parsers spells digits `[0-9]`;
+#   3. (the follow-up, at the end) the SQLite and MySQL readers of stored text, and the same guard over them.
 #
 # No database: mock connections, `inspect_query` and `show_query`.
 #
@@ -181,6 +182,101 @@ const ASC_DATETIME_MSG = "Invalid timezone format. Expected format: yyyy-mm-ddTH
       end
     end
     @test nregex >= 18
+    @test isempty(offenders)
+  end
+end
+
+# ==============================================================================
+# The readers of stored text spell digits `[0-9]` too (follow-up of #1898)
+#
+# PR #1900 changed every regex that parses a CALLER's value and left the readers of text the database returned. Those
+# readers fail open: text in another shape is handed back unchanged. With `\d`, a non-ASCII digit did not take that
+# branch: SQLite's timestamp reader read `.123٤٥` as `.123` (a wrong value), and the MySQL datetime and time readers and
+# SQLite's interval reader passed a captured non-ASCII digit to `parse(Int, …)` outside their `try`, a bare
+# `ArgumentError` from `list()`. Now each one returns the text, as for any unreadable stored value. The SQLite date and
+# time readers already returned it (their `try` caught it) and keep the one rule; MySQL's DECIMAL reader only sees the
+# driver's ASCII text and keeps the one rule too, raising its own message.
+# ==============================================================================
+@testset "The readers of stored text spell digits [0-9] (#1898 follow-up)" begin
+  D = PormG.Dialect
+  MyExt = Base.get_extension(PormG, :PormGMySQLExt)
+
+  # What: each reader of stored text with ASCII input, and with the same text in Arabic-Indic or Devanagari digits.
+  # Expected: the ASCII text parses as before; the non-ASCII text is returned unchanged, never a value and never an
+  #   `ArgumentError`. Directly and through `read_parser(kind, backend)`, the path the row decoders take.
+  # Why: a non-ASCII digit read as a truncated timestamp (SQLite) or raised a bare `ArgumentError` from `list()` (MySQL
+  #   datetime/time, SQLite interval), where every other unreadable stored text reads back as itself.
+  @testset "a non-ASCII digit in stored text reads back as the text" begin
+    sl, my = PormG.PormGSQLite, PormG.PormGMySQL
+    cases = (
+      # (reader, its read_parser (kind, backend), ASCII text, what it parses to, the same text with non-ASCII digits)
+      (D._parse_sqlite_timestamp, (PormG.CDateTime(false), sl), "2024-01-01 00:00:00.123",
+       DateTime(2024, 1, 1, 0, 0, 0, 123), "2024-01-01 00:00:00.123٤٥"),
+      (D._parse_sqlite_timestamp, (PormG.CDateTime(false), sl), "2024-01-01T00:00:00",
+       DateTime(2024, 1, 1), "٢٠٢٤-01-01T00:00:00"),
+      (D._parse_sqlite_date, (PormG.CDate(), sl), "2024-01-01", Date(2024, 1, 1), "٢٠٢٤-٠١-٠١"),
+      (D._parse_sqlite_date, (PormG.CDate(), my), "2024-01-01", Date(2024, 1, 1), "2024-01-0१"),
+      (D._parse_sqlite_time, (PormG.CTime(), sl), "09:30:00", Time(9, 30), "٠٩:٣٠:٠٠"),
+      (D._parse_mysql_datetime, (PormG.CDateTime(false), my), "2024-01-01 09:30:00.500000",
+       DateTime(2024, 1, 1, 9, 30, 0, 500), "2024-01-01 09:30:00.٥00000"),
+      (D._parse_mysql_datetime, (PormG.CDateTime(false), my), "2024-01-01 09:30:00", DateTime(2024, 1, 1, 9, 30),
+       "2024-01-01 ٠٩:30:00"),
+      (D._parse_mysql_time, (PormG.CTime(), my), "09:30:00.000500", Time(9, 30, 0, 0, 500), "09:30:00.٠٠٠٥٠٠"),
+      (D._parse_mysql_time, (PormG.CTime(), my), "09:30:00", Time(9, 30), "٠٩:٣٠:٠٠"),
+      (D._parse_sqlite_interval, (PormG.CInterval(), sl), "00:00:01.5", Second(1) + Millisecond(500), "00:00:01.٥"),
+      (D._parse_sqlite_interval, (PormG.CInterval(), sl), "01:00:00", Dates.CompoundPeriod(Hour(1)), "٠١:00:00"),
+    )
+    # An interval is compared canonicalized: the reader keeps the writer's units (`0 hours, 0 minutes, 1 second, …`).
+    same(a, b) = a isa Dates.CompoundPeriod ? Dates.canonicalize(a) == Dates.canonicalize(b) : a == b
+    for (reader, (kind, B), ascii, want, other) in cases
+      parser = PormG.read_parser(kind, B === sl ? Asc1898MockSl() : Asc1898MockMy())
+      @test (nameof(reader), ascii, same(reader(ascii), want)) == (nameof(reader), ascii, true)
+      @test (nameof(reader), ascii, same(parser(ascii), want)) == (nameof(reader), ascii, true)
+      got = try; reader(other); catch e; e; end
+      @test (nameof(reader), other, got) == (nameof(reader), other, other)
+      got = try; parser(other); catch e; e; end
+      @test (nameof(reader), other, got) == (nameof(reader), other, other)
+    end
+    # MySQL's DECIMAL text is the driver's own (`string(::MySQL.DataDecimals.AbstractDecimal)`): ASCII reads exactly; a
+    # non-ASCII string is refused by the reader's own message, not by `parse(BigInt, …)`'s.
+    @test MyExt._mysql_decimal("-12.50") == PormG.Decimals.Decimal(1, 125, -1)
+    e = try; MyExt._mysql_decimal("١٢.٥"); nothing; catch err; err; end
+    @test e isa ArgumentError && occursin("no Decimals.Decimal representation", e.msg)
+  end
+
+  # What: every regex literal in the reviewed readers of stored text.
+  # Expected: none spells a digit `\d`; each listed definition is found exactly once and holds a regex.
+  # Why: the value-path guard above stops at the readers on purpose (#1900); these fail open, so `\d` there is a wrong
+  #   value or a bare `ArgumentError`, and a reader added with `\d` brings it back. A renamed definition would make the
+  #   scan vacuous, so a missing one fails too. Not listed, with the reason: the PostgreSQL readers (`_pg_numeric`,
+  #   `_pg_timestamp(tz)`, LibPQ's `_parse_iso_interval`), whose input is the server's ASCII and whose non-match raises
+  #   (a follow-up); introspection, migration headers and the Django importer, which read no stored value.
+  @testset "guard: the readers of stored text spell digits [0-9]" begin
+    readers = (
+      "src/Dialect.jl" => ("const _SQLITE_NAIVE_TS", "function _parse_sqlite_date(", "function _parse_sqlite_time(",
+                           "const _MYSQL_DATETIME_TEXT", "const _MYSQL_TIME_TEXT", "const _SQLITE_INTERVAL"),
+      "ext/PormGMySQLExt.jl" => ("const _DECIMAL_TEXT",),
+    )
+    regex_literal = r"\br\"(?:[^\"\\]|\\.)*\""
+    offenders = String[]
+    nregex = 0
+    for (file, anchors) in readers
+      lines = readlines(joinpath(pkgdir(PormG), file))
+      for anchor in anchors
+        hits = findall(l -> startswith(l, anchor), lines)
+        @test (file, anchor, length(hits)) == (file, anchor, 1)
+        length(hits) == 1 || (push!(offenders, "$(file): `$(anchor)` not found once"); continue)
+        next = something(findnext(l -> !isempty(l) && !isspace(first(l)), lines, hits[1] + 1), length(lines) + 1)
+        stop = next <= length(lines) && startswith(lines[next], "end") ? next : next - 1
+        found = collect(eachmatch(regex_literal, join(lines[hits[1]:stop], '\n')))
+        @test (file, anchor, isempty(found)) == (file, anchor, false)
+        nregex += length(found)
+        for m in found
+          occursin("\\d", m.match) && push!(offenders, "$(file): `$(anchor)`: $(m.match)")
+        end
+      end
+    end
+    @test nregex == 7
     @test isempty(offenders)
   end
 end

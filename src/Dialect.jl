@@ -401,8 +401,9 @@ end
     _parse_sqlite_time(v) -> Union{Time, typeof(v)}
 
 The READ half of `TimeField`'s formatter on SQLite. That formatter, `Models.format_time_sql` (#1904),
-writes `string(::Time)`, an exact inverse of `Time(::String)`, for a `Time` and for a time string alike.
-A row written before it, from a string spelled otherwise (`"9:30"`), still parses here.
+writes `string(::Time)` for a `Time` and for a time string alike, which `Time(::String)` reads back up
+to three fraction digits; a longer fraction reads back as its text. A row written before it, from a
+string spelled otherwise (`"9:30"`), still parses here.
 """
 function _parse_sqlite_time(v::Any)
     v isa AbstractString || return v

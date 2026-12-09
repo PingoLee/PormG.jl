@@ -904,8 +904,8 @@ end
 # Text is an ALLOW list of formatters — `format_text_sql`, and `format_yyyy_mm` for the `@yyyy_mm`
 # label, which renders `to_char`/`strftime` — so a typed value of any other kind is refused rather
 # than reaching PostgreSQL. Three readings beside the formatter: a time of day is a `time`, whose kind
-# is read too, since an operand over one (`Max("clock")`) may carry no `format_time_sql` (#1904); a JSON key lookup (`"payload__driver"`) carries the JSONField's formatter but
-# renders `#>>`/`json_extract`, which are text, so only a whole document is refused
+# is read too, since an operand over one (`Max("clock")`) may carry no `format_time_sql` (#1904); a JSON
+# key lookup (`"payload__driver"`) carries the JSONField's formatter but renders `#>>`/`json_extract`, which are text, so only a whole document is refused
 # (`_json_document_operand`, Concat's rule); a relation is its target key's type, not the
 # relation's (`"cc"` over a `CharField` primary key is text).
 const _PAD_TEXT_FORMATTERS = (Models.format_text_sql, Models.format_yyyy_mm)

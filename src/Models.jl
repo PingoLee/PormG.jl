@@ -5181,8 +5181,9 @@ end
 `TimeField`'s formatter (#1904): a `Dates.Time`, or a time-of-day string (`HH:MM`, `HH:MM:SS`, or
 `HH:MM:SS` with up to nine fraction digits, ASCII only), written as the text `string(::Time)` gives, so
 `"9:30"`, `"09:30"` and `"09:30:00.000"` are all `"09:30:00"`, and `format_time_sql(string(t)) ==
-string(t)` for every `t`. `nothing`/`missing` is `missing`, and an array is mapped. Anything else is refused with `InvalidValueError`: a number or a `Bool` (no unit,
-#885: `Time(5)` reads 5 as the hour), a date or a timestamp, an unparsable string.
+string(t)` for every `t`. `nothing`/`missing` is `missing`, and an array is mapped. Anything else is
+refused with `InvalidValueError`: a number or a `Bool` (no unit, #885: `Time(5)` reads 5 as the hour),
+a date or a timestamp, an unparsable string.
 
 The one rule for a time value: a write's check (`_validate_time_value`) calls it, and every filter
 position reaches it through the column's formatter, so a filter compares what a write stores. Before,
@@ -5202,8 +5203,8 @@ a call into one compiled body, not a body per value type the filter walk names (
   return _refuse_time_type(value)
 end
 
-# The shape a time string must have before `Dates.Time` parses it: `[0-9]`, not `\d`, which under
-# Julia's PCRE (UCP) matches every Unicode decimal digit (#1898).
+# A time string's shape, its fields captured: `[0-9]`, not `\d`, which under Julia's PCRE (UCP) matches
+# every Unicode decimal digit (#1898).
 const _TIME_TEXT = r"^([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?$"
 
 # The fields are read here rather than by `Dates.Time(::String)`, which takes at most three fraction digits: a

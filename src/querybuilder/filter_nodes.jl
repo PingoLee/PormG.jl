@@ -1297,7 +1297,8 @@ _field_formatter(@nospecialize(field::Models.AnyField))::Function = getfield(fie
 # has no field to ask. `kind` is the operand's `_expression_kind`, the evidence a formatter does not
 # carry: an integer, a float and a decimal share `format_number_sql` (#1168), and a `Case`, a `Value` or
 # arithmetic over a date part has no formatter at all (#1183). (A `TimeField` shared `format_text_sql` with a
-# `CharField` until #1904 gave it `format_time_sql`.) The formatter decides first where it names a type; the kind decides the rest.
+# `CharField` until #1904 gave it `format_time_sql`.) The formatter decides first where it names a type; the
+# kind decides the rest.
 #
 # #1599 layer 5: the formatter is a field's `formatter::Function` or an alias's, and the kind the walk's
 # abstract `CanonicalType`, so the one compiled body takes both unspecialized. It asks the formatter only

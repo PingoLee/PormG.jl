@@ -328,7 +328,7 @@ end
 # documentation to this regex had the comment alone been hoisted.
 # #1898: digits are `[0-9]`, never `\d`, in the readers of stored text below: Julia's PCRE runs with UCP, where `\d`
 # matches any Unicode decimal digit. Here the trailing `\d*` read `.123٤٥` as `.123`; in the MySQL and interval
-# readers a captured non-ASCII digit reached `parse(Int, …)` outside the `try`, a bare `ArgumentError`. Non-ASCII
+# readers a non-ASCII fraction digit reached `parse(Int, …)` outside the `try`, a bare `ArgumentError`. Non-ASCII
 # text now takes each reader's fail-open branch and reads back as itself.
 const _SQLITE_NAIVE_TS = r"^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,3})[0-9]*)?$"
 

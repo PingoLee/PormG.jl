@@ -192,7 +192,7 @@ end
 # PR #1900 changed every regex that parses a CALLER's value and left the readers of text the database returned. Those
 # readers fail open: text in another shape is handed back unchanged. With `\d`, a non-ASCII digit did not take that
 # branch: SQLite's timestamp reader read `.123٤٥` as `.123` (a wrong value), and the MySQL datetime and time readers and
-# SQLite's interval reader passed a captured non-ASCII digit to `parse(Int, …)` outside their `try`, a bare
+# SQLite's interval reader passed a non-ASCII fraction digit to `parse(Int, …)` outside their `try`, a bare
 # `ArgumentError` from `list()`. Now each one returns the text, as for any unreadable stored value. The SQLite date and
 # time readers already returned it (their `try` caught it) and keep the one rule; MySQL's DECIMAL reader only sees the
 # driver's ASCII text and keeps the one rule too, raising its own message.
@@ -272,7 +272,8 @@ end
         @test (file, anchor, isempty(found)) == (file, anchor, false)
         nregex += length(found)
         for m in found
-          occursin("\\d", m.match) && push!(offenders, "$(file): `$(anchor)`: $(m.match)")
+          # `\d`, and the other spellings UCP reads as every Unicode digit (`[[:digit:]]`, `\p{N…}`).
+          occursin(r"\\d|\[:digit:\]|\\p\{N", m.match) && push!(offenders, "$(file): `$(anchor)`: $(m.match)")
         end
       end
     end

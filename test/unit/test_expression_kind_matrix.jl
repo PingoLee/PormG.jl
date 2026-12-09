@@ -265,10 +265,12 @@ function _ekm_kind_family(s::String)
   startswith(s, "CInterval(") && return :interval
   return :other
 end
-# `format_number_sql` formats every number column (integer, float and decimal alike) and
-# `format_text_sql` both a text and a TIME column, so those two name a coarser family.
+# `format_number_sql` formats every number column (integer, float and decimal alike), so it names a coarser
+# family. `format_text_sql` formatted both a text and a TIME column until #1904 gave a time `format_time_sql`;
+# it keeps the coarse family, since a time read through a text expression still reaches it.
 const _EKM_FORMATTER_FAMILY = Dict(
   "format_number_sql" => :number, "format_bool_sql" => :bool, "format_text_sql" => :text_or_time,
+  "format_time_sql" => :time,   # #1904
   "format_date_sql" => :date, "format_timezone_sql" => :datetime, "format_duration_sql" => :interval,
   "_format_mysql_duration" => :interval,   # #1130: MySQL's DurationField, a BIGINT of microseconds
   "format_json_sql" => :json, "format_uuid_sql" => :uuid, "format_binary_sql" => :binary,   # #1194
@@ -707,6 +709,8 @@ else
     obs(; kw...) = merge((stage = :ok, read = nothing, formatter = nothing, textless = nothing), (; kw...))
     @test isempty(_ekm_disagreements(obs(read = "CDecimal(12, 2)", formatter = "format_number_sql")))
     @test isempty(_ekm_disagreements(obs(read = "CTime()", formatter = "format_text_sql")))
+    @test isempty(_ekm_disagreements(obs(read = "CTime()", formatter = "format_time_sql")))   # #1904
+    @test _ekm_disagreements(obs(read = "CDate()", formatter = "format_time_sql")) != []
     @test isempty(_ekm_disagreements(obs(formatter = "format_number_sql")))          # int/float: no parser
     @test isempty(_ekm_disagreements(obs(read = "CDate()", render = "error: MethodError")))
     @test _ekm_disagreements(obs(cte_field = "sIntegerField", textless = "float")) ==

@@ -5175,6 +5175,71 @@ function format_date_sql(value)
   throw(InvalidValueError("The date must be a Date, DateTime, ZonedDateTime or a string in the format YYYY-MM-DD", :type))
 end
 
+"""
+    format_time_sql(value) -> Union{String, Missing, Vector{String}}
+
+`TimeField`'s formatter (#1904): a `Dates.Time`, or a time-of-day string `Dates.Time` parses
+(`HH:MM`, `HH:MM:SS`, `HH:MM:SS.fff`, ASCII digits only), written as the text `string(::Time)` gives,
+so `"9:30"`, `"09:30"` and `"09:30:00.000"` are all `"09:30:00"`. `nothing`/`missing` is `missing`, and
+an array is mapped. Anything else is refused with `InvalidValueError`: a number or a `Bool` (no unit,
+#885: `Time(5)` reads 5 as the hour), a date or a timestamp, an unparsable string.
+
+The one rule for a time value: a write's check (`_validate_time_value`) calls it, and every filter
+position reaches it through the column's formatter, so a filter compares what a write stores. Before,
+`TimeField` rode `format_text_sql`, which passed a string through as typed: SQLite, which keeps a time as
+text, then stored `"9:30"` and compared `'9:30' > '10:00:00'` character by character.
+
+One method over an unspecialized value (`Base.@nospecializeinfer`), so `apply_formatter`'s arm for it is
+a call into one compiled body, not a body per value type the filter walk names (#1843).
+"""
+@noinline Base.@nospecializeinfer function format_time_sql(@nospecialize(value))
+  value isa Dates.Time && return string(value::Dates.Time)
+  value isa String && return _format_time_text(value::String)
+  value isa SubString{String} && return _format_time_text(String(value::SubString{String}))
+  value isa AbstractString && return _format_time_text(_string_other(value))
+  (value === nothing || value === missing) && return missing
+  value isa AbstractArray && return _format_time_array(value)
+  return _refuse_time_type(value)
+end
+
+# The shape a time string must have before `Dates.Time` parses it: `[0-9]`, not `\d`, which under
+# Julia's PCRE (UCP) matches every Unicode decimal digit (#1898).
+const _TIME_TEXT = r"^[0-9]{1,2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?$"
+
+function _format_time_text(s::String)::String
+  occursin(_TIME_TEXT, s) ||
+    throw(InvalidValueError("invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fff", :format))
+  t = try
+    Dates.Time(s)
+  catch e
+    (e isa InterruptException || e isa StackOverflowError) && rethrow()
+    # The parser's own text quotes the value (#971), so it is replaced, not kept.
+    throw(InvalidValueError("invalid time of day; hours run 0-23, minutes and seconds 0-59, and at most three fraction digits", :format))
+  end
+  return string(t)
+end
+
+@noinline _string_other(@nospecialize(s))::String = String(s)
+
+@noinline function _format_time_array(@nospecialize(values))::Vector{String}
+  out = String[]
+  for v in values
+    r = format_time_sql(v)
+    r isa String || throw(InvalidValueError("A time list must hold times or time strings, not nothing or missing", :type))
+    push!(out, r)
+  end
+  return out
+end
+
+# Names the value's type, never the value (#971).
+@noinline function _refuse_time_type(@nospecialize(value))
+  type_name = string(nameof(typeof(value)))
+  hint = value isa Bool ? " A Bool is no time of day." :
+         value isa Real ? " A number has no unit here (`Time(5)` reads 5 as the hour): spell the time you mean, e.g. `Time(0, 0, 5)` or \"00:00:05\"." :
+         ""
+  throw(InvalidValueError("A time must be a Time or a time string such as \"09:30:00\"; the value has type $(type_name).$(hint)", :type))
+end
+
 
 # Precompiled once (issue #79): the datetime canonicalizer runs per row on bulk string
 # inserts/filters, so avoid rebuilding the DateFormat / UTC zone on every call (the read
@@ -5471,7 +5536,7 @@ unranged_formatter(f) = f in PERIOD_FORMATTERS || f === format_yyyy_mm ? (v -> f
 # `CArray` closure `value_formatter` builds. They take `apply_formatter`'s open arm, so a caller that
 # hands one over walks it first.
 const FIELD_FORMATTERS = (identity, format_number_sql, format_text_sql, format_bool_sql, format_date_sql,
-                          format_timezone_sql, format_binary_sql, format_duration_sql, format_uuid_sql,
+                          format_time_sql, format_timezone_sql, format_binary_sql, format_duration_sql, format_uuid_sql,
                           format_json_sql, format_tsvector_sql, format_inet_sql, format_inet_unpacked_sql,
                           format_cidr_sql, format_inet_network_sql)
 
@@ -5494,6 +5559,7 @@ before, through one dynamic call. Returns and raises exactly what the direct cal
   f isa typeof(format_number_sql) && return format_number_sql(value)
   f isa typeof(format_text_sql) && return format_text_sql(value)
   f isa typeof(format_date_sql) && return format_date_sql(value)
+  f isa typeof(format_time_sql) && return format_time_sql(value)   # #1904: one unspecialized body (#1843)
   f isa typeof(format_timezone_sql) && return format_timezone_sql(value)
   f isa typeof(format_bool_sql) && return format_bool_sql(value)
   f isa typeof(format_uuid_sql) && return format_uuid_sql(value)

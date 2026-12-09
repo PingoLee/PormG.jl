@@ -54,7 +54,7 @@ const VR_DURATION = Minute(1) + Second(49) + Millisecond(88)   # lap 1 of race 1
 const VR_FORMATTER = Dict{Symbol,Function}(
   :timestamp => Models.format_timezone_sql,
   :date      => Models.format_date_sql,
-  :time      => Models.format_text_sql,
+  :time      => Models.format_time_sql,   # #1904: `TimeField`'s own formatter
   :interval  => Models.format_duration_sql,
 )
 

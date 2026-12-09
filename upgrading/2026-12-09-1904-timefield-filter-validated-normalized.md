@@ -1,0 +1,75 @@
+## A `TimeField` filter value is checked like a write and bound as the text a write stores; a string write stores that text too (#1904)
+
+- **Version**: Unreleased
+- **PormG ref**: #1904 ; `src/Models.jl` (`format_time_sql`), `src/models/fields.jl` (`TimeField`), `src/value_repr.jl` (`value_formatter(::CTime)`), `src/querybuilder/value_validation.jl` (`_validate_time_value`)
+- **Recorded**: 2026-12-09
+- **Severity**: behavior change. Filter values that reached the server are refused before any SQL; on SQLite a filter
+  spelled differently from the stored text returns different rows, and a string write stores a different text.
+
+### What changed
+
+`TimeField` has its own formatter, `format_time_sql`. A value is a `Time`, or a time-of-day string `Dates.Time` parses
+(`HH:MM`, `HH:MM:SS`, `HH:MM:SS.fff`, ASCII digits), and it is bound as the text `string(::Time)` gives: `"9:30"`,
+`"09:30"` and `"09:30:00.000"` are all `"09:30:00"`. Anything else is refused with `InvalidValueError`, located on the
+field, never quoting the value.
+
+A write was already checked by this rule, but a **filter** was not: the column's formatter was the text formatter, so a
+filter value reached the server as typed, in every position (`filter`, `Q`/`Qor`, `@in`, `@range`, `@gt` and the
+other comparisons, a `When` condition, a relation path such as `"raceid__time"`, an aggregate alias over the column).
+Measured on a table holding `10:00:00`, `09:30:00` and a row written as `"9:30"`:
+
+| filter on a `TimeField` | before | now |
+|---|---|---|
+| `"time" => "09:30"`, SQLite | no rows (the stored text is `09:30:00`) | the `09:30:00` row |
+| `"time__@gt" => Time(9, 30)`, SQLite | also the row written as `"9:30"` (`'9:30' > '09:30:00'` as text) | the `10:00:00` row |
+| `"time__@gt" => "9:30"`, SQLite | no rows | the `10:00:00` row |
+| `"time" => "25:99"` | PostgreSQL: `StatementError` (SQLSTATE 22008); MySQL and SQLite: no rows | `InvalidValueError`: "Error in filter, field `time` (TIME): invalid time of day; hours run 0-23, minutes and seconds 0-59, and at most three fraction digits" |
+| `"time" => "not a time"` | PostgreSQL: `StatementError` (22007); MySQL and SQLite: no rows | `InvalidValueError`, "… invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fff" |
+| `"time__@gt" => 5` | PostgreSQL: `StatementError`; MySQL: every row (`5` read as `00:00:05`); SQLite: compared as the text `"5"` | `InvalidValueError`, "… A time must be a Time or a time string such as \"09:30:00\"; the value has type Int64. A number has no unit here …" |
+| `"time__@gt" => DateTime(2024, 1, 1, 9, 30)` (or a `Date`) | PostgreSQL: `StatementError`; MySQL: every row; SQLite: compared as text | `InvalidValueError`, "… the value has type DateTime." |
+| `"time" => true` | `InvalidValueError`, "A text value must be a String, an integer, a date, or a time. Got a Bool …" | `InvalidValueError`, "… the value has type Bool. A Bool is no time of day." |
+
+On PostgreSQL and MySQL a valid spelling returned the same rows before and after: the server parsed it. A refusal on
+an aggregate alias over a time column names its type `time` where it said `text` ("Error in filter on the `m`
+projection alias (time): …").
+
+A string **write** (`create`, `update`, `bulk_insert`, `bulk_update`) is bound the same way, so on SQLite, which keeps a
+time as text, `create("time" => "9:30")` stores `09:30:00` where it stored `9:30`. PostgreSQL and MySQL store a TIME
+and are unchanged. A write's refusals are unchanged, except their message: a string that is not a time of day reads
+"invalid time format; expected …" (it was "invalid time format") and an out-of-range one "invalid time of day; …"
+(it was "the value could not be formatted (ArgumentError)").
+
+`Time(::String)` reads at most three fraction digits, so `"09:30:00.123456"` is refused, in a filter as in a write,
+which refused it already; pass `Time(9, 30, 0, 123, 456)`.
+
+Out of scope, and unchanged: a value compared with `F("time")` that is a string (bound as text) or a timestamp (the
+date-operand arm).
+
+### How to find the calls to migrate
+
+Filters on a `TimeField` with a value that is not a `Time` or a time string, and code that reads the stored text of a
+SQLite `TimeField`:
+
+```
+grep -rn "TimeField" --include=*.jl .
+```
+
+then each filter on those columns. Rows a SQLite app wrote before from a string spelled otherwise (`"9:30"`) keep
+that text, which a filter no longer matches; rewrite them once, reading each as a `Time`.
+
+### Migrate your app
+
+```julia
+# ✗ before: a number or a timestamp reached the server, which read it its own way (or failed)
+M.Race.objects.filter("time__@gt" => 6).list()
+M.Race.objects.filter("time__@gt" => DateTime(2009, 3, 29, 6)).list()
+
+# ✓ after: pass a time of day
+M.Race.objects.filter("time__@gt" => Time(6)).list()
+M.Race.objects.filter("time__@gt" => Time(DateTime(2009, 3, 29, 6))).list()
+
+# SQLite only: rewrite rows written as a non-canonical string, once
+for r in M.Race.objects.filter("time__@isnull" => false).values("raceid", "time").list(:dict)
+    r[:time] isa Time && M.Race.objects.filter("raceid" => r[:raceid]).update("time" => r[:time])
+end
+```

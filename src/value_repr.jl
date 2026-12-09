@@ -131,12 +131,12 @@ end
 # truncation, reachable only through `DateTimeField(type = "TIMESTAMP")`. The "no-tz flavour" testset
 # in `test/unit/test_value_repr_property.jl` exists for exactly this failure.
 #
-# `CTime` rides `format_text_sql`: `TimeField` has no dedicated formatter, and `format_text_sql(::Time)`
-# is an exact inverse of `Time(::String)`. Recorded rather than fixed — changing a field's formatter
-# is a write-side behavior change this table has no mandate for.
+# `CTime` is `format_time_sql` (#1904), `TimeField`'s own formatter: a `Time` or a time string, written as
+# `string(::Time)`, the exact inverse of `Time(::String)`. It rode `format_text_sql` until then, which
+# passed a string through as typed, so a write or a filter of `"9:30"` reached SQLite as `'9:30'`.
 value_formatter(::CDateTime, ::PormGBackend) = Models.format_timezone_sql
 value_formatter(::CDate,     ::PormGBackend) = Models.format_date_sql
-value_formatter(::CTime,     ::PormGBackend) = Models.format_text_sql
+value_formatter(::CTime,     ::PormGBackend) = Models.format_time_sql
 value_formatter(::CInterval, ::PormGBackend) = Models.format_duration_sql
 # #1130: MySQL's `DurationField` is a BIGINT of microseconds, so a duration binds as that count.
 value_formatter(::CInterval, ::PormGMySQL) = Dialect._format_mysql_duration

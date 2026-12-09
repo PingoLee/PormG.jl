@@ -1295,9 +1295,9 @@ _field_formatter(@nospecialize(field::Models.AnyField))::Function = getfield(fie
 # is. Keyed on the formatter because that is the one piece of evidence a column and a projection alias
 # share: a field carries it, and an alias over one resolves it (`_having_alias_formatter`) — the alias
 # has no field to ask. `kind` is the operand's `_expression_kind`, the evidence a formatter does not
-# carry: an integer, a float and a decimal share `format_number_sql` (#1168), a `TimeField` shares
-# `format_text_sql` with a `CharField`, and a `Case`, a `Value` or arithmetic over a date part has no
-# formatter at all (#1183). The formatter decides first where it names a type; the kind decides the rest.
+# carry: an integer, a float and a decimal share `format_number_sql` (#1168), and a `Case`, a `Value` or
+# arithmetic over a date part has no formatter at all (#1183). (A `TimeField` shared `format_text_sql` with a
+# `CharField` until #1904 gave it `format_time_sql`.) The formatter decides first where it names a type; the kind decides the rest.
 #
 # #1599 layer 5: the formatter is a field's `formatter::Function` or an alias's, and the kind the walk's
 # abstract `CanonicalType`, so the one compiled body takes both unspecialized. It asks the formatter only
@@ -1318,6 +1318,8 @@ function _pattern_text_kind(@nospecialize(formatter); @nospecialize(kind = nothi
   # `date`, so `"date__@startswith" => "2009"` was a server error there; Django's backend reads the
   # same column `::text` (`lookup_cast`).
   formatter === Models.format_date_sql && return :date
+  # #1904: a time column's own formatter; the same read the `CTime` kind gives below (`_pattern_kind_read`).
+  formatter === Models.format_time_sql && return :time
   # #1086 (review): a date part (`@hour`, `@year`, an `Extract`) is an integer, whose text is the same
   # digits on both engines.
   any(p -> p === formatter, Models.PERIOD_FORMATTERS) && return :integer

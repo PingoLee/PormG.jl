@@ -319,21 +319,15 @@ function _validate_date_value(model::PormGModel, field::String, value::Any, oper
     end
 end
 
+# #1904: the rule is `TimeField`'s formatter's (`Models.format_time_sql`), as the date check's is
+# `format_date_sql`: one definition, which every filter position reaches through the column's formatter.
 function _validate_time_value(model::PormGModel, field::String, value::Any, operation::String)
-    if value isa Time
-        return true
-    elseif value isa AbstractString
-        # Standard HH:MM or HH:MM:SS
-        if occursin(r"^[0-9]{1,2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?$", value)
-            try
-                # Try to parse as Time to validate ranges
-                Time(value)
-                return true
-            catch e
-                _formatter_refusal(e, operation, model, field; suggestion="pass a Time object or a valid HH:MM:SS string")
-            end
-        else
-            _validation_error(operation, model, field, "invalid time format"; suggestion="pass a Time object or an HH:MM:SS string", kind=:format)
+    if value isa Union{Time, AbstractString}
+        try
+            Models.format_time_sql(value)
+            return true
+        catch e
+            _formatter_refusal(e, operation, model, field; suggestion="pass a Time object or an HH:MM:SS string")
         end
     else
         _type_mismatch_error(operation, model, field, value, "a Time object or time string"; suggestion="use Time(...) or normalize to HH:MM:SS")

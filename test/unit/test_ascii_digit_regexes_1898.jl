@@ -150,10 +150,11 @@ const ASC_DATETIME_MSG = "Invalid timezone format. Expected format: yyyy-mm-ddTH
       "src/Models.jl" => ("function _duration_string_nanoseconds(", "function format_number_sql(value::AbstractString)",
                           "const _BASE10_NUMBER", "function format_date_sql(value::AbstractString)",
                           "function format_yyyy_mm(value::AbstractString", "function validate_timezone(",
-                          "function normalize_sqlite_datetime_string("),
+                          "function normalize_sqlite_datetime_string(", "const _TIME_TEXT"),
+      # #1904: the time shape moved from `_validate_time_value` into `TimeField`'s formatter (`_TIME_TEXT`).
       "src/querybuilder/value_validation.jl" => ("function _string_uses_scientific_notation(",
                                                  "function _expand_scientific_notation(",
-                                                 "function _validate_float_value(", "function _validate_time_value("),
+                                                 "function _validate_float_value("),
       "src/models/pg_array.jl" => ("const _PG_ARRAY_BOUNDS", "function pg_array_element_value(k::CDate,",
                                    "const _PG_TIMESTAMP_TEXT"),
       "src/models/network_address.jl" => ("const _IP_DECIMAL",),

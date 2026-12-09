@@ -326,7 +326,11 @@ end
 # #612: this const used to sit BETWEEN the docstring below and the function that docstring
 # describes, which detached it — and, worse, would have attached `_parse_sqlite_timestamp`'s
 # documentation to this regex had the comment alone been hoisted.
-const _SQLITE_NAIVE_TS = r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,3})\d*)?$"
+# #1898: digits are `[0-9]`, never `\d`, in the readers of stored text below: Julia's PCRE runs with UCP, where `\d`
+# matches any Unicode decimal digit. Here the trailing `\d*` read `.123٤٥` as `.123`; in the MySQL and interval
+# readers a non-ASCII fraction digit reached `parse(Int, …)` outside the `try`, a bare `ArgumentError`. Non-ASCII
+# text now takes each reader's fail-open branch and reads back as itself.
+const _SQLITE_NAIVE_TS = r"^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,3})[0-9]*)?$"
 
 """
     _parse_sqlite_timestamp(v) -> Union{ZonedDateTime, DateTime, typeof(v)}
@@ -388,7 +392,7 @@ the class of defect #564 exists to surface.
 """
 function _parse_sqlite_date(v::Any)
     v isa AbstractString || return v
-    occursin(r"^\d{4}-\d{2}-\d{2}$", v) || return v
+    occursin(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", v) || return v
     try
       return Date(v)
     catch e
@@ -407,7 +411,7 @@ this table has no mandate for.
 """
 function _parse_sqlite_time(v::Any)
     v isa AbstractString || return v
-    occursin(r"^\d{1,2}:\d{2}(:\d{2}(\.\d{1,9})?)?$", v) || return v
+    occursin(r"^[0-9]{1,2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?$", v) || return v
     try
       return Time(v)
     catch e
@@ -440,8 +444,8 @@ _parse_mysql_utc_datetime(v::Any) = v
 # carries six fractional digits (`TIME(6)`, a `TimeField`), which a `Time` holds to the microsecond; a
 # DATETIME keeps them only to the millisecond a `DateTime` holds, and text with digits below it passes
 # unchanged, as the column read refuses such a value (`_read_value`, #1270).
-const _MYSQL_DATETIME_TEXT = r"^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$"
-const _MYSQL_TIME_TEXT = r"^(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?$"
+const _MYSQL_DATETIME_TEXT = r"^([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?$"
+const _MYSQL_TIME_TEXT = r"^([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?$"
 _mysql_fraction_us(digits) = digits === nothing ? 0 : parse(Int, rpad(digits, 6, '0'))
 function _parse_mysql_datetime(v::Any)
     v isa AbstractString || return v
@@ -522,7 +526,7 @@ end
 
 # `HH:MM:SS` with an optional fraction and an optional leading sign — the shape
 # `Models._duration_nanoseconds_to_string` writes.
-const _SQLITE_INTERVAL = r"^([+-]?)(\d+):(\d{2}):(\d{2})(?:\.(\d{1,9}))?$"
+const _SQLITE_INTERVAL = r"^([+-]?)([0-9]+):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?$"
 
 """
     _parse_sqlite_interval(v) -> Union{Dates.CompoundPeriod, typeof(v)}

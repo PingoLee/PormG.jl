@@ -66,6 +66,97 @@ function asc_error(engine::Symbol, f)
   end
 end
 
+
+# ── The guards' source reader (follow-up of #1915) ───────────────────────────────────────────────────────────────
+# One reader for the three guards below. Until then the two guards over `src/` saw only one-line `r"…"` literals and
+# the `ext/` guard (#1915) also one-line `r"""…"""` and the first string of a `Regex("…")`; a regex spelled any other
+# way compiled under UCP unseen. This reads every way the source spells a regex:
+#   * `r"…"`;
+#   * `r"""…"""`, over as many lines as it takes;
+#   * `Regex(…)`, over as many lines as its balanced parentheses take, as each string literal inside it — a
+#     concatenation `Regex("…" * x * "…")` is read piece by piece, a `raw"…"` piece as it is written.
+# A line that is only a comment is not source. Each regex comes back with the line (of `text`) it starts on.
+const ASC_DIGIT_SPELLING = r"\\d|\[:digit:\]|\\p\{N"   # `\d`, and the other spellings UCP reads as any Unicode digit
+const ASC_STRING_PIECE = r"\braw\"(?:[^\"\\]|\\.)*\"|\"\"\"[\s\S]*?\"\"\"|\"(?:[^\"\\]|\\.)*\""
+function asc_regex_sources(text::AbstractString)::Vector{Tuple{Int,String}}
+  # Comment-only lines become empty, so line numbers still count the original lines.
+  src = join((startswith(lstrip(l), "#") ? "" : l for l in split(text, '\n')), '\n')
+  line_at(i) = count(==('\n'), SubString(src, 1, prevind(src, i))) + 1
+  out = Tuple{Int,String}[]
+  for m in eachmatch(r"\br\"\"\"[\s\S]*?\"\"\"|\br\"(?:[^\"\\\n]|\\.)*\"|\bRegex\(", src)
+    if m.match == "Regex("
+      # The argument list: up to the parenthesis that closes this one, skipping string literals.
+      i, depth = m.offset + ncodeunits(m.match), 1
+      while i <= ncodeunits(src) && depth > 0
+        piece = match(ASC_STRING_PIECE, src, i)
+        if piece !== nothing && piece.offset == i
+          i += ncodeunits(piece.match)
+          continue
+        end
+        c = src[i]
+        depth += c == '(' ? 1 : c == ')' ? -1 : 0
+        i = nextind(src, i)
+      end
+      args = SubString(src, m.offset, prevind(src, i))
+      for piece in eachmatch(ASC_STRING_PIECE, args)
+        push!(out, (line_at(m.offset + piece.offset - 1), String(piece.match)))
+      end
+    else
+      push!(out, (line_at(m.offset), String(m.match)))
+    end
+  end
+  return out
+end
+# The text of the top-level definition opening with `anchor` in `lines`: from that line to the next line that starts
+# at column 0 (a function's `end`, or the next statement). `nothing` unless exactly one line opens with it.
+function asc_definition(lines::Vector{String}, anchor::AbstractString)
+  hits = findall(l -> startswith(l, anchor), lines)
+  length(hits) == 1 || return nothing
+  next = something(findnext(l -> !isempty(l) && !isspace(first(l)), lines, hits[1] + 1), length(lines) + 1)
+  stop = next <= length(lines) && startswith(lines[next], "end") ? next : next - 1
+  return join(lines[hits[1]:stop], '\n')
+end
+# An anchor-listed guard over `root`: (the definitions not found once, the regexes each definition holds, the
+# offending regexes).
+function asc_anchor_scan(root::AbstractString, table)
+  missing_defs, per_def, offenders = String[], Pair{String,Int}[], String[]
+  for (file, anchors) in table
+    lines = readlines(joinpath(root, file))
+    for anchor in anchors
+      span = asc_definition(lines, anchor)
+      span === nothing && (push!(missing_defs, "$(file): `$(anchor)`"); continue)
+      found = asc_regex_sources(span)
+      push!(per_def, "$(file): `$(anchor)`" => length(found))
+      for (_, rx) in found
+        occursin(ASC_DIGIT_SPELLING, rx) && push!(offenders, "$(file): `$(anchor)`: $(rx)")
+      end
+    end
+  end
+  return (missing_defs = missing_defs, per_def = per_def, offenders = offenders)
+end
+# Every regex in every `.jl` under `root/ext`, each named by the top-level definition it sits in: the nearest line at
+# or above it that starts at column 0 and is not a comment or an `end`. (every regex, the ones spelling a UCP digit)
+function asc_ext_scan(root::AbstractString)
+  ext = joinpath(root, "ext")
+  scanned = Tuple{String,String}[]
+  found = Tuple{String,String,String}[]
+  sources = sort([joinpath(r, f) for (r, _, files) in walkdir(ext) for f in files if endswith(f, ".jl")])
+  for path in sources
+    file = "ext/" * replace(relpath(path, ext), '\\' => '/')
+    lines = readlines(path)
+    for (i, rx) in asc_regex_sources(join(lines, '\n'))
+      j = i
+      while j > 1 && (isempty(lines[j]) || isspace(first(lines[j])) || startswith(lines[j], "#") ||
+                      occursin(r"^end\b", lines[j]))
+        j -= 1
+      end
+      push!(scanned, (file, lines[j]))
+      occursin(ASC_DIGIT_SPELLING, rx) && push!(found, (file, lines[j], rx))
+    end
+  end
+  return (scanned = scanned, found = found)
+end
+
 const ASC_DURATION = "٠٠:٠٠:٠١.٥"                  # 00:00:01.5 in Arabic-Indic digits
 const ASC_OFFSET = "2024-01-01T00:00:00+٠١:٠٠"     # a non-ASCII UTC offset
 const ASC_DURATION_MSG = "The duration is invalid. Accepted formats: HH:MM:SS(.sss), M:SS(.sss), or SS(.sss)."
@@ -141,8 +232,10 @@ const ASC_DATETIME_MSG = "Invalid timezone format. Expected format: yyyy-mm-ddTH
                                                     show_query = :dict)) === nothing
   end
 
-  # What: every regex literal inside the reviewed value-path parsers below.
-  # Expected: none spells a digit `\d`; each listed definition is found exactly once and holds a regex.
+  # What: every regex inside the reviewed value-path parsers below, as `asc_regex_sources` reads it (`r"…"`,
+  #   `r"""…"""`, each string of a `Regex(…)`).
+  # Expected: none spells a digit as UCP reads it (`\d`, `[[:digit:]]`, `\p{N…}`); each listed definition is found
+  #   exactly once and holds a regex.
   # Why: `\d` matches non-ASCII digits, which the parsers' `parse`/`Date` calls then reject outside their typed
   #   refusals (#1898, #1091, #773). A regex added to one of these parsers with `\d` brings the bug back; a renamed
   #   definition would make the scan vacuous, so a missing one fails too. `src/models/fields.jl`'s
@@ -164,29 +257,12 @@ const ASC_DATETIME_MSG = "Invalid timezone format. Expected format: yyyy-mm-ddTH
       "src/models/network_address.jl" => ("const _IP_DECIMAL",),
       "src/Dialect.jl" => ("_is_json_array_index(segment::AbstractString)",),
     )
-    regex_literal = r"\br\"(?:[^\"\\]|\\.)*\""
-    offenders = String[]
-    nregex = 0
-    for (file, anchors) in value_path_parsers
-      lines = readlines(joinpath(pkgdir(PormG), file))
-      for anchor in anchors
-        hits = findall(l -> startswith(l, anchor), lines)
-        @test length(hits) == 1
-        length(hits) == 1 || (push!(offenders, "$(file): `$(anchor)` not found once"); continue)
-        # The definition runs to the next line that starts at column 0 (a function's `end`, or the next statement).
-        next = something(findnext(l -> !isempty(l) && !isspace(first(l)), lines, hits[1] + 1), length(lines) + 1)
-        stop = next <= length(lines) && startswith(lines[next], "end") ? next : next - 1
-        span = join(lines[hits[1]:stop], '\n')
-        found = collect(eachmatch(regex_literal, span))
-        @test !isempty(found)
-        nregex += length(found)
-        for m in found
-          occursin("\\d", m.match) && push!(offenders, "$(file): `$(anchor)`: $(m.match)")
-        end
-      end
-    end
-    @test nregex >= 18
-    @test isempty(offenders)
+    scan = asc_anchor_scan(pkgdir(PormG), value_path_parsers)
+    @test scan.missing_defs == String[]
+    @test filter(p -> p.second == 0, scan.per_def) == Pair{String,Int}[]
+    # The count the reader finds today; a fall means a regex left a listed parser, a rise one joined it: review both.
+    @test sum(last, scan.per_def) == 19
+    @test scan.offenders == String[]
   end
 end
 
@@ -290,8 +366,8 @@ end
     end
   end
 
-  # What: every regex literal in the reviewed readers of stored text.
-  # Expected: none spells a digit `\d`; each listed definition is found exactly once and holds a regex.
+  # What: every regex in the reviewed readers of stored text, as `asc_regex_sources` reads it.
+  # Expected: none spells a digit as UCP reads it; each listed definition is found exactly once and holds a regex.
   # Why: the value-path guard above stops at the readers on purpose (#1900); these fail open, so `\d` there is a wrong
   #   value or a bare `ArgumentError`, and a reader added with `\d` brings it back. A renamed definition would make the
   #   scan vacuous, so a missing one fails too. The readers of the server's own text (Postgres.jl's `NUMERIC` and
@@ -310,28 +386,11 @@ end
       "ext/PormGPostgresExt.jl" => ("const _NUMERIC_TEXT", "const _TIMESTAMP_TEXT", "const _TIMESTAMPTZ_TEXT"),
       "ext/PormGLibPQExt.jl" => ("const _ISO_INTERVAL",),
     )
-    regex_literal = r"\br\"(?:[^\"\\]|\\.)*\""
-    offenders = String[]
-    nregex = 0
-    for (file, anchors) in readers
-      lines = readlines(joinpath(pkgdir(PormG), file))
-      for anchor in anchors
-        hits = findall(l -> startswith(l, anchor), lines)
-        @test (file, anchor, length(hits)) == (file, anchor, 1)
-        length(hits) == 1 || (push!(offenders, "$(file): `$(anchor)` not found once"); continue)
-        next = something(findnext(l -> !isempty(l) && !isspace(first(l)), lines, hits[1] + 1), length(lines) + 1)
-        stop = next <= length(lines) && startswith(lines[next], "end") ? next : next - 1
-        found = collect(eachmatch(regex_literal, join(lines[hits[1]:stop], '\n')))
-        @test (file, anchor, isempty(found)) == (file, anchor, false)
-        nregex += length(found)
-        for m in found
-          # `\d`, and the other spellings UCP reads as every Unicode digit (`[[:digit:]]`, `\p{N…}`).
-          occursin(r"\\d|\[:digit:\]|\\p\{N", m.match) && push!(offenders, "$(file): `$(anchor)`: $(m.match)")
-        end
-      end
-    end
-    @test nregex == 12
-    @test isempty(offenders)
+    scan = asc_anchor_scan(pkgdir(PormG), readers)
+    @test scan.missing_defs == String[]
+    @test filter(p -> p.second == 0, scan.per_def) == Pair{String,Int}[]
+    @test sum(last, scan.per_def) == 12
+    @test scan.offenders == String[]
   end
 
   # What: every regex literal in a driver extension (`ext/*.jl`), each named by the top-level definition it sits in.
@@ -349,32 +408,7 @@ end
       ("ext/PormGLibPQExt.jl", "const _ISO_INTERVAL ="),
       ("ext/PormGMySQLExt.jl", "function PormG.backend_mysql_version("),
     )
-    # A regex as the source spells it: a triple-quoted `r"""…"""` (first, or `r""` would match its opening), an
-    # `r"…"` literal, or a `Regex("…")` constructor, which compiles under the same UCP flags. One line each.
-    regex_literal = r"\br\"\"\".*?\"\"\"|\br\"(?:[^\"\\]|\\.)*\"|\bRegex\(\"(?:[^\"\\]|\\.)*\""
-    digit_spelling = r"\\d|\[:digit:\]|\\p\{N"
-    ext = joinpath(pkgdir(PormG), "ext")
-    scanned = Tuple{String,String}[]   # every regex: (file, its definition)
-    found = Tuple{String,String,String}[]   # the ones spelling a digit as UCP reads it, with the regex
-    sources = sort([joinpath(root, f) for (root, _, files) in walkdir(ext) for f in files if endswith(f, ".jl")])
-    for path in sources
-      file = "ext/" * replace(relpath(path, ext), '\\' => '/')
-      lines = readlines(path)
-      for (i, line) in enumerate(lines)
-        startswith(lstrip(line), "#") && continue
-        for m in eachmatch(regex_literal, line)
-          # The top-level definition the regex sits in: the nearest line at or above it that starts at column 0 and
-          # is not a comment or an `end`.
-          j = i
-          while j > 1 && (isempty(lines[j]) || isspace(first(lines[j])) || startswith(lines[j], "#") ||
-                          occursin(r"^end\b", lines[j]))
-            j -= 1
-          end
-          push!(scanned, (file, lines[j]))
-          occursin(digit_spelling, m.match) && push!(found, (file, lines[j], m.match))
-        end
-      end
-    end
+    scanned, found = asc_ext_scan(pkgdir(PormG))
     # No exception: a failure lists each offending regex with the definition it sits in.
     @test found == Tuple{String,String,String}[]
     # Not vacuous: the scan reads each reader of server text, and its patterns see each spelling of a `\d` regex.
@@ -382,9 +416,34 @@ end
       n = count(f -> f[1] == file && startswith(f[2], anchor), scanned)
       @test (file, anchor, n) == (file, anchor, 1)
     end
-    for spelled in ("r\"^(\\d+)\"", "r\"\"\"^(\\d+)\"\"\"", "Regex(\"^(\\\\d+)\")")
-      m = match(regex_literal, spelled)
-      @test (spelled, m !== nothing && occursin(digit_spelling, m.match)) == (spelled, true)
-    end
+  end
+
+  # What: `asc_regex_sources`, the reader the three guards share, over a source text holding each spelling of a regex.
+  # Expected: it returns each regex with the line it starts on: `r"…"`, a one-line and a three-line `r"""…"""`, a
+  #   `Regex("…")`, each string of a concatenated `Regex("…" * x * "…")` across two lines, a `Regex(raw"…")`, a
+  #   `Regex` with a flag argument; nothing from a comment line or a plain string; and the digit check flags exactly
+  #   the ones spelling `\d`, `[[:digit:]]` or `\p{N…}`.
+  # Why: a guard is only as wide as its reader; each spelling here once compiled under UCP unseen by the `src/` guards
+  #   (they read one-line `r"…"` only), and the negative controls of this follow-up were run against a copy of the
+  #   tree broken in each of these spellings.
+  @testset "the guards' reader reads every spelling of a regex (#1915 follow-up)" begin
+    text = join([
+      "const A = r\"^(\\d+)\"",                           # 1
+      "const B = r\"\"\"^([0-9]+)\"\"\"",                   # 2
+      "const C = r\"\"\"",                                 # 3
+      "  ^([[:digit:]]+)",                                  # 4
+      "  \"\"\"x",                                         # 5
+      "const D = Regex(\"^(\\\\d+)\")",                     # 6
+      "const E = Regex(\"^([0-9]+)-\" * suffix *",          # 7
+      "                \"(\\\\p{Nd})\$\", \"i\")",             # 8
+      "const G = Regex(raw\"^(\\d+)\")",                    # 9
+      "# r\"\\d\" in a comment is not source",                # 10
+      "const H = \"\\\\d is a plain string\"",                # 11
+    ], '\n')
+    got = asc_regex_sources(text)
+    @test first.(got) == [1, 2, 3, 6, 7, 8, 8, 9]
+    @test [occursin(ASC_DIGIT_SPELLING, rx) for (_, rx) in got] == [true, false, true, true, false, true, false, true]
+    # A string inside the arguments that holds a parenthesis does not end the argument list early.
+    @test last.(asc_regex_sources("Regex(\"(\" * \"\\\\d)\")")) == ["\"(\"", "\"\\\\d)\""]
   end
 end

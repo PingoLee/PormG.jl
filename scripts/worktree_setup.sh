@@ -2,9 +2,9 @@
 # Provision a fresh PormG worktree with the untracked local state it needs to run tests: the
 # gitignored integration fixtures (connection.yml, db_sl/migrations/, the integration env's
 # Manifest, and optionally f1.sqlite), then instantiate both test environments. Safe to
-# re-run. The ROOT Manifest.toml is deliberately not copied — see step 1 (#624). The copied
-# integration Manifest is resolved again for this worktree's commit when it does not match
-# (a main checkout on another commit) — see step 5.
+# re-run. The ROOT Manifest.toml is deliberately not copied — see step 1 (#624). The integration
+# Manifest is copied only into a worktree that has none, and it is always resolved for this
+# worktree's own commit — see step 5.
 #
 # If the repo has a `.worktreeinclude`, EnterWorktree already copies the small gitignored
 # files at creation time — then this script is only needed for `Pkg.instantiate()` and the
@@ -85,10 +85,16 @@ echo "provisioning gitignored local state (idempotent; .worktreeinclude may have
 for f in test/integration/db_sl/connection.yml \
          test/integration/db_2/connection.yml \
          test/integration/db_my/connection.yml \
-         test/integration/Manifest.toml \
          test/integration/db_sl/migrations; do
   copy "$MAIN/$f" "$WT/$f"
 done
+# The integration Manifest only when the worktree has none: a re-run keeps the worktree's own (an
+# update made here, or the resolve step 5 did), instead of putting the main checkout's back.
+if [[ -e "$WT/test/integration/Manifest.toml" ]]; then
+  echo "  = test/integration/Manifest.toml (the worktree's own, kept)"
+else
+  copy "$MAIN/test/integration/Manifest.toml" "$WT/test/integration/Manifest.toml"
+fi
 
 # 3) f1.sqlite — guarded. Skip if the source was written in the last 30s (likely an active
 #    parallel run), or if a non-empty -wal is present (an unpumped in-progress transaction).
@@ -132,14 +138,15 @@ echo "instantiating (julia --project=.) ..."
 julia --project="$WT" -e 'import Pkg; Pkg.instantiate()'
 STEP="instantiate the integration environment"
 echo "instantiating (julia --project=test/integration) ..."
-# The Manifest copied in step 2 was resolved for the MAIN checkout's test/integration/Project.toml.
-# When the main checkout is behind (or ahead of) this worktree's commit, the two differ, and
-# `Pkg.instantiate()` refuses ("X is a direct dependency, but does not appear in the manifest") or
-# installs what the other commit asked for. The copy is kept because it pins the versions main
-# runs with, but it is not trusted: when `Pkg.is_manifest_current` says it was not resolved for
-# this Project (false, or nothing for a Manifest with no project hash), or when instantiating it
-# fails, the env is resolved for THIS worktree's Project — `Pkg.resolve()` keeps every version
-# the copy pins that still fits — and instantiated again. Each fallback says so, loudly.
+# The Manifest copied in step 2 was resolved for the MAIN checkout's commit. When that checkout is
+# behind (or ahead of) this worktree, the copy does not fit: `Pkg.instantiate()` refuses ("X is a
+# direct dependency, but does not appear in the manifest"), or — when the drift is in PormG's own
+# Project.toml (a raised [compat] floor, a dependency added or dropped), which the integration
+# Project reaches only through its [sources] path — instantiates the old versions without a word,
+# because `Pkg.is_manifest_current` hashes the integration Project alone. So the env is always
+# resolved for THIS worktree's Project files: `Pkg.resolve()` keeps the copy's versions where they
+# fit, and takes seconds against a populated depot. When a pinned version no longer fits (resolve
+# never relaxes a pin), the copy is removed and the env is resolved afresh, loudly.
 #
 # Not fatal: this env is the heavier one (LibPQ needs a working system libpq) and `set -e`
 # would abort provisioning after the copies but before the cleanup and the guidance below,
@@ -147,23 +154,25 @@ echo "instantiating (julia --project=test/integration) ..."
 julia --project="$WT/test/integration" -e '
   import Pkg
   project = dirname(Base.active_project())
-  current = isfile(joinpath(project, "Manifest.toml")) ? Pkg.is_manifest_current(project) : false
-  if current !== true
-    println(stderr, "  ! the test/integration Manifest was not resolved for this worktree'"'"'s Project.toml")
-    println(stderr, "    (copied from a main checkout on another commit?) — resolving it for this commit")
-    Pkg.resolve()
+  manifest = joinpath(project, "Manifest.toml")
+  if isfile(manifest) && Pkg.is_manifest_current(project) !== true
+    println(stderr, "  ! the test/integration Manifest was resolved for other Project files (copied from a main")
+    println(stderr, "    checkout on another commit?) — resolving it for this worktree")
   end
   try
-    Pkg.instantiate()
-  catch err
-    err isa Pkg.Types.PkgError || rethrow()
-    println(stderr, "  ! instantiating the test/integration Manifest failed: ", sprint(showerror, err))
-    println(stderr, "    resolving it for this worktree'"'"'s Project.toml and instantiating again")
     Pkg.resolve()
-    Pkg.instantiate()
-  end' || {
+  catch err
+    err isa Union{Pkg.Types.PkgError, Pkg.Resolve.ResolverError} || rethrow()
+    println(stderr, "  ! the test/integration Manifest does not resolve for this worktree'"'"'s Project files")
+    println(stderr, "    (copied from a main checkout on another commit?): ", first(sprint(showerror, err), 400))
+    println(stderr, "    removing it and resolving afresh (the main checkout'"'"'s copy is untouched)")
+    rm(manifest; force = true)
+    Pkg.resolve()
+  end
+  Pkg.instantiate()' || {
   echo "  ! test/integration instantiate FAILED — single-file test runs will not work until"
   echo "    you fix it: julia --project=test/integration -e 'using Pkg; Pkg.resolve(); Pkg.instantiate()'"
+  echo "    (if resolve refuses a pinned version, delete test/integration/Manifest.toml first)"
 }
 # Instantiating rewrites test/integration/Project.toml with the platform's line endings and
 # nothing else, which then shows up as a hunk-less "modified" for the rest of the session.

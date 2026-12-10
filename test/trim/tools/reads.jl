@@ -202,13 +202,13 @@ function func_step()::Bool
     end
 end
 
-using PormG.QueryBuilder: Subquery, Exists, OuterRef
+using PormG.QueryBuilder: Subquery, Exists, NotExists, OuterRef
 using PormG.Functions: Max
 
 # The typed row of `subquery_step`'s correlated projection: the race's name and its circuit's, read by a `Subquery`.
 const CircuitNameRow = NamedTuple{(:name, :cn), Tuple{String, String}}
 
-# Subqueries (#1599 layer 5): a membership in a query (`__@in`), an `Exists` correlated with `OuterRef`, a `Subquery`
+# Subqueries (#1599 layer 5): a membership in a query (`__@in`), an `Exists` and a `NotExists` (#1907) correlated with `OuterRef`, a `Subquery`
 # correlated with `OuterRef` as a column, and a `Subquery` on the right of a filter, uncorrelated and correlated (each
 # scalar subquery an aggregate, so it is one row whatever it matches). Each
 # reads into its typed row and is checked against the two seeded races and their circuits. Exit code 20 when a read
@@ -224,6 +224,11 @@ function subquery_step()::Bool
                         M.Race.objects.filter(Exists(M.Circuit.objects.filter("circuitid" => OuterRef("circuitid"),
                                                                               "country" => "Brazil"))).list(RaceRow),
                         "Brazilian Grand Prix")
+        # #1907: the negated predicate, the same subquery: the race whose circuit is not in Brazil.
+        ok &= sub_line("NotExists OuterRef",
+                        M.Race.objects.filter(NotExists(M.Circuit.objects.filter("circuitid" => OuterRef("circuitid"),
+                                                                                 "country" => "Brazil"))).list(RaceRow),
+                        "Monaco Grand Prix")
         c = M.Race.objects.values("name", "cn" => Subquery(M.Circuit.objects.filter("circuitid" => OuterRef("circuitid")).
                                                            values("n" => Max("name")))).order_by("date").list(CircuitNameRow)
         lc = join([string(x.name, " at ", x.cn) for x in c], ", ")

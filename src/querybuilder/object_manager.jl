@@ -340,7 +340,7 @@ function _describe_projection(v)
   # Spell these the way the caller wrote them. `Exists`/`Subquery` under one name is the headline
   # case — it is the shape that misaligns SQLite parameters — and `ExistsObject` is not a word that
   # appears anywhere in a user's source.
-  f isa ExistsObject && return "Exists(...)"
+  f isa ExistsObject && return _exists_label(f) * "(...)"
   f isa SubqueryObject && return "Subquery(...)"
   # `Value("a")` would otherwise print as `"a"`, indistinguishable from a column path in the message.
   v isa SQLTypeText && return "Value($(repr(f)))"

@@ -177,7 +177,7 @@ include("QueryBuilder.jl")
 # Query primitives only. The SQL function constructors are NOT imported into PormG — they
 # live solely in `PormG.Functions` (below). There is intentionally no `PormG.Sum`: the
 # function library has exactly one home, reached via `using PormG.Functions` / `PormG.Functions.X`.
-import .QueryBuilder: object, get, PormGRow, pk, Q, Qor, F, Exists, OuterRef, Subquery, CTE, Joined, Interval, show_query, inspect_query, explain_query, bulk_insert, bulk_update, bulk_copy, allocate_primary_keys, resync_sequences, validate_value
+import .QueryBuilder: object, get, PormGRow, pk, Q, Qor, F, Exists, NotExists, OuterRef, Subquery, CTE, Joined, Interval, show_query, inspect_query, explain_query, bulk_insert, bulk_update, bulk_copy, allocate_primary_keys, resync_sequences, validate_value
 # The error taxonomy needs no bridge line: since #239 every subtype (including `DoesNotExist` /
 # `MultipleObjectsReturned`) is defined in `Kernel` and already bound here by `using .Kernel` above.
 # QueryBuilder imports the same names from `PormG`, so both modules see one set of types.
@@ -222,7 +222,7 @@ using PormG.Functions: Sum, Count     # …or just the ones you use
 M.Result.objects.values("n" => PormG.Functions.Count("resultid"))
 ```
 
-`Q`, `Qor`, `F`, `Exists`, `OuterRef`, `Subquery`, `CTE` and `Interval` are **not** part of this
+`Q`, `Qor`, `F`, `Exists`, `NotExists`, `OuterRef`, `Subquery`, `CTE` and `Interval` are **not** part of this
 library — they are query primitives and stay on the top-level `using PormG` surface.
 """
 module Functions
@@ -240,7 +240,7 @@ end
 
 # Curated top-level surface: query primitives only. The SQL function constructors above
 # live in `PormG.Functions` and are reached via `using PormG.Functions` / `PormG.Functions.X`.
-export object, get, PormGRow, pk, DoesNotExist, MultipleObjectsReturned, Q, Qor, F, Exists, OuterRef, Subquery, CTE, Joined, Interval, show_query, inspect_query, explain_query, bulk_insert, bulk_update, bulk_copy, allocate_primary_keys, resync_sequences, validate_value
+export object, get, PormGRow, pk, DoesNotExist, MultipleObjectsReturned, Q, Qor, F, Exists, NotExists, OuterRef, Subquery, CTE, Joined, Interval, show_query, inspect_query, explain_query, bulk_insert, bulk_update, bulk_copy, allocate_primary_keys, resync_sequences, validate_value
 # Semantic error taxonomy (#231): catch `PormGError` for any query-builder misuse, or a specific subtype.
 # `UsageError` (#1238) is the umbrella over the refusals of the call itself — catch it to answer a
 # bad request without naming the concrete type, which has moved between trains.

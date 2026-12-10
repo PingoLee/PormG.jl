@@ -179,7 +179,9 @@ function _resolve_outer_ref_field_name(ref::OuterRefObject, outer::SQLInstructio
 end
 
 # Both positions render here: the projected form (`_get_select_query`) delegates to the filter form.
-function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction)::String
+# #1907: `negated` is `NotExists`'s `NOT`, printed before the one `EXISTS (` this emits; everything
+# inside the parentheses, and every value it binds, is the same for both.
+function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction, negated::Bool)::String
   q = deepcopy(subquery)
   # #1066: the projection is kept, and probed, when it decides the subquery's rows — as `exists()`.
   keep_values = _projection_shapes_rows(q.object; distinct = q.object.distinct && q.object.offset > 0)
@@ -222,7 +224,7 @@ function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction
     semi_join = offset == 0,
     declared_paths = keep_values ? String[] : _projected_paths(subquery.object.values),
   )::InstructionObject
-  _refuse_degenerate_probe(instruction, keep_values, "Exists(...)")
+  _refuse_degenerate_probe(instruction, keep_values, negated ? "NotExists(...)" : "Exists(...)")
   # Bound before the run is detached, so the OFFSET value travels with the rest of this subquery's
   # values — under `:limit`, the last role, which is where its text sits inside the parentheses.
   offset_clause = offset > 0 ?
@@ -242,7 +244,7 @@ function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction
   # (`DISTINCT "Tb".*`, #1359), so the offset skips rows and not one per related row, as `exists()` does.
   # The `WITH` heads the EXISTS body, so a derived table's inner SELECT is in its scope too.
   derived = keep_values || (q.object.distinct && offset > 0)
-  print(io, "EXISTS (", with_clause)
+  print(io, negated ? "NOT EXISTS (" : "EXISTS (", with_clause)
   print(io, derived ? "SELECT 1 FROM (SELECT " * _exists_projection(q.object, instruction, keep_values) * "\n" :
                       "SELECT 1\n")
   print(io, "FROM ", safe_table_name, " as ", safe_alias, "\n")
@@ -377,7 +379,7 @@ function _get_filter_query(v::SQLTypeFunction, instruc::SQLInstruction)
   return _get_select_query(v, instruc)
 end
 function _get_filter_query(v::ExistsObject, instruc::SQLInstruction)
-  return _build_exists_query(v.query, instruc)
+  return _build_exists_query(v.query, instruc, v.negated)
 end
 # #1557: why an `OuterRef` has nothing to resolve against. A CTE body is built by `build_cte_clause` as
 # a query of its own, with no enclosing query even when the CTE belongs to a correlated subquery

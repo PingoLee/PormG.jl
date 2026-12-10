@@ -46,7 +46,7 @@ task needs.
    `<: ArgumentError`, so `catch ArgumentError` silently stops matching. Read the message with
    `error_message(e)`, not `e.msg`. See [`errors.md`](errors.md).
 8. **SQL functions live in `PormG.Functions`.** `using PormG.Functions: Count, Sum, Rank, …`.
-   `Q`, `Qor`, `F`, `Subquery`, `OuterRef`, `Exists`, `CTE`, `Joined`, `Interval` and the bulk
+   `Q`, `Qor`, `F`, `Subquery`, `OuterRef`, `Exists`, `NotExists`, `CTE`, `Joined`, `Interval` and the bulk
    writers are top-level.
 9. **Each backend states what it supports.** A feature one backend lacks raises
    `BackendCapabilityError` there instead of degrading silently, and some guarantees (an atomic

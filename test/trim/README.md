@@ -13,7 +13,7 @@ comparisons against an expression: an `F` with arithmetic on each side, `Extract
 `Case`/`When` on each side, over the two races `prep.jl` seeds; #1599 layer 5, then the untyped read: `first()` and
 `list()` with no type and a `values(...)` projection, each line naming every cell's type; #1599 layer 6, then the function shapes: a number function in a projection and
 in a filter, `Count`/`Sum` grouped by a column, `Upper(Lower(...))` and a `Case` whose `then` is an `F`, each read into
-a typed row; #1599 layer 5, then the subqueries: `__@in` a queryset, an `Exists` correlated with `OuterRef`, a correlated
+a typed row; #1599 layer 5, then the subqueries: `__@in` a queryset, an `Exists` and a `NotExists` correlated with `OuterRef`, a correlated
 `Subquery` as a column and a `Subquery` on the right of a filter, uncorrelated and correlated, each read into a typed
 row; #1599 layer 5), one `Race.objects.create` that leaves the three auto-filled fields
 (`created_at`, `updated_on`, `token`) to the write's default fill, and one
@@ -127,6 +127,7 @@ step	func	Upper(Lower) 2 rows: MONACO GRAND PRIX, BRAZILIAN GRAND PRIX
 step	func	Case then F 2 rows: Monaco Grand Prix 6, Brazilian Grand Prix 0
 step	subquery	circuitid__@in query 1 rows: Monaco Grand Prix
 step	subquery	Exists OuterRef 1 rows: Brazilian Grand Prix
+step	subquery	NotExists OuterRef 1 rows: Monaco Grand Prix
 step	subquery	Subquery OuterRef column 2 rows: Monaco Grand Prix at Circuit de Monaco, Brazilian Grand Prix at Autódromo José Carlos Pace
 step	subquery	circuitid == Subquery 1 rows: Brazilian Grand Prix
 step	subquery	round == Subquery OuterRef 2 rows: Monaco Grand Prix, Brazilian Grand Prix
@@ -496,6 +497,7 @@ step	func	Upper(Lower) 2 rows: MONACO GRAND PRIX, BRAZILIAN GRAND PRIX
 step	func	Case then F 2 rows: Monaco Grand Prix 6, Brazilian Grand Prix 0
 step	subquery	circuitid__@in query 1 rows: Monaco Grand Prix
 step	subquery	Exists OuterRef 1 rows: Brazilian Grand Prix
+step	subquery	NotExists OuterRef 1 rows: Monaco Grand Prix
 step	subquery	Subquery OuterRef column 2 rows: Monaco Grand Prix at Circuit de Monaco, Brazilian Grand Prix at Autódromo José Carlos Pace
 step	subquery	circuitid == Subquery 1 rows: Brazilian Grand Prix
 step	subquery	round == Subquery OuterRef 2 rows: Monaco Grand Prix, Brazilian Grand Prix
@@ -659,6 +661,7 @@ step	func	Upper(Lower) 2 rows: MONACO GRAND PRIX, BRAZILIAN GRAND PRIX
 step	func	Case then F 2 rows: Monaco Grand Prix 6, Brazilian Grand Prix 0
 step	subquery	circuitid__@in query 1 rows: Monaco Grand Prix
 step	subquery	Exists OuterRef 1 rows: Brazilian Grand Prix
+step	subquery	NotExists OuterRef 1 rows: Monaco Grand Prix
 step	subquery	Subquery OuterRef column 2 rows: Monaco Grand Prix at Circuit de Monaco, Brazilian Grand Prix at Autódromo José Carlos Pace
 step	subquery	circuitid == Subquery 1 rows: Brazilian Grand Prix
 step	subquery	round == Subquery OuterRef 2 rows: Monaco Grand Prix, Brazilian Grand Prix

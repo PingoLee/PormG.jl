@@ -25,7 +25,7 @@ M.Result.objects.
 A two-column subquery raises `FilterError`. Narrow it with `values("one_field")`. A subquery may
 declare its own CTE with `.with(...)`, an `Exists(...)` subquery included.
 
-## Correlated subqueries: `Subquery`, `OuterRef`, `Exists`
+## Correlated subqueries: `Subquery`, `OuterRef`, `Exists`, `NotExists`
 
 `OuterRef("field")` refers to a column of the **outer** row. `Subquery(q)` projects the inner
 query's single value as a column, and `Exists(q)` projects a boolean:
@@ -49,6 +49,22 @@ reverse relations in one `values()` would multiply each other's rows, so PormG r
 `QueryBuildError` for that shape. Give each relation its own `Subquery` and every count stays exact.
 For a latest value, order and limit the inner query:
 `q.order_by("-driverstandingsid"); q.limit(1)`.
+
+**`NotExists(q)` is the anti-join**, "no matching row": `NOT EXISTS (SELECT 1 … LIMIT 1)`. It goes
+wherever `Exists` goes (a positional filter predicate, inside `Qor`, a projected `Bool`):
+
+```julia
+# Drivers who never won a race
+wins = M.Result.objects.filter("driverid" => OuterRef("driverid"), "positionorder" => 1)
+M.Driver.objects.filter(NotExists(wins)).values("forename", "surname").list()
+```
+
+Prefer it to `"driverid__@nin" => subquery` when the subquery is large on PostgreSQL, which plans
+`NOT EXISTS` as an anti-join at any size but `NOT IN (subquery)` as one only when it can prove the
+outer column is not NULL (PostgreSQL 19 and later); otherwise as a SubPlan, rescanned per outer row
+once it outgrows `work_mem`. The two differ on a NULL outer value: `@nin` drops that row,
+`NotExists` keeps it. There is no general negation (`.exclude()`, `~Q`); `NotExists` is a predicate
+of its own.
 
 ## CTEs: `.with(...)`
 

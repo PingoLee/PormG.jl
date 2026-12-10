@@ -12,7 +12,9 @@
 #   1. each value path refuses a non-ASCII-digit string with the formatter's own `InvalidValueError`, on every
 #      engine: a filter, a write, a bulk write, `Interval`, an array literal;
 #   2. a guard: every regex in the reviewed list of value-path parsers spells digits `[0-9]`;
-#   3. (the follow-up, at the end) the SQLite and MySQL readers of stored text, and the same guard over them.
+#   3. (the follow-up, at the end) the SQLite and MySQL readers of stored text, and the same guard over them;
+#   4. a guard over the driver extensions (`ext/`): a regex spelling a digit as UCP reads it is one of the reviewed
+#      readers of the server's own text (#1909).
 #
 # No database: mock connections, `inspect_query` and `show_query`.
 #
@@ -251,7 +253,8 @@ end
   #   value or a bare `ArgumentError`, and a reader added with `\d` brings it back. A renamed definition would make the
   #   scan vacuous, so a missing one fails too. Not listed, with the reason: the PostgreSQL readers (`_pg_numeric`,
   #   `_pg_timestamp(tz)`, LibPQ's `_parse_iso_interval`), whose input is the server's ASCII and whose non-match raises
-  #   (a follow-up); introspection, migration headers and the Django importer, which read no stored value.
+  #   (or, for the interval, falls back to `LibPQ.pqparse`), are the reviewed exceptions of the `ext/` guard below
+  #   (#1909); introspection, migration headers and the Django importer read no stored value.
   @testset "guard: the readers of stored text spell digits [0-9]" begin
     # `_parse_sqlite_time` holds no regex of its own since #1910: it reads the text with `Models._time_of_text`,
     # so the regex it reads by, `_TIME_TEXT`, is listed here too, under this guard's wider digit check.
@@ -283,5 +286,70 @@ end
     end
     @test nregex == 7
     @test isempty(offenders)
+  end
+
+  # What: every regex literal in a driver extension (`ext/*.jl`) that spells a digit as UCP reads it (`\d`,
+  #   `[[:digit:]]`, `\p{N…}`), each named by the top-level definition it sits in.
+  # Expected: exactly the reviewed exceptions below, each found once: the PostgreSQL readers of the server's own text
+  #   (Postgres.jl's `NUMERIC` and timestamp texts, LibPQ's ISO interval) and MySQL's `VERSION()` parse.
+  # Why: these read text the SERVER writes, which is ASCII, and a text they do not match raises (or, for the interval,
+  #   falls back to LibPQ's own parser); none of them reads a caller's value, so `\d` there is not #1898's defect, and
+  #   their byte-indexed fraction slicing (`_ms`) is exact for ASCII. But they were the only value readers outside the
+  #   guards (#1909): a copy of one into a path that reads a caller's text would bring `\d` back unseen. A new `\d`
+  #   regex in `ext/` fails here until it is reviewed and listed; a listed one that moves to `[0-9]` fails until it is
+  #   taken off the list.
+  @testset "guard: a digit regex in ext/ is a reviewed reader of server text (#1909)" begin
+    reviewed = (
+      ("ext/PormGPostgresExt.jl", "const _NUMERIC_TEXT =",
+       "Postgres.jl's NUMERIC text, as the server writes it; a non-match raises"),
+      ("ext/PormGPostgresExt.jl", "const _TIMESTAMP_TEXT =",
+       "the server's TIMESTAMP text; a non-match raises"),
+      ("ext/PormGPostgresExt.jl", "const _TIMESTAMPTZ_TEXT =",
+       "the server's TIMESTAMPTZ text; a non-match raises"),
+      ("ext/PormGLibPQExt.jl", "const _ISO_INTERVAL =",
+       "the server's ISO 8601 interval (IntervalStyle iso_8601); a non-match falls back to LibPQ.pqparse"),
+      ("ext/PormGMySQLExt.jl", "function PormG.backend_mysql_version(",
+       "the server's VERSION() text; a non-match raises InvalidConfigurationError"),
+    )
+    # A regex as the source spells it: a triple-quoted `r"""…"""` (first, or `r""` would match its opening), an
+    # `r"…"` literal, or a `Regex("…")` constructor, which compiles under the same UCP flags. One line each.
+    regex_literal = r"\br\"\"\".*?\"\"\"|\br\"(?:[^\"\\]|\\.)*\"|\bRegex\(\"(?:[^\"\\]|\\.)*\""
+    digit_spelling = r"\\d|\[:digit:\]|\\p\{N"
+    ext = joinpath(pkgdir(PormG), "ext")
+    found = Tuple{String,String}[]
+    sources = sort([joinpath(root, f) for (root, _, files) in walkdir(ext) for f in files if endswith(f, ".jl")])
+    for path in sources
+      file = "ext/" * replace(relpath(path, ext), '\\' => '/')
+      lines = readlines(path)
+      for (i, line) in enumerate(lines)
+        startswith(lstrip(line), "#") && continue
+        for m in eachmatch(regex_literal, line)
+          occursin(digit_spelling, m.match) || continue
+          # The top-level definition the regex sits in: the nearest line at or above it that starts at column 0 and
+          # is not a comment or an `end`.
+          j = i
+          while j > 1 && (isempty(lines[j]) || isspace(first(lines[j])) || startswith(lines[j], "#") ||
+                          occursin(r"^end\b", lines[j]))
+            j -= 1
+          end
+          push!(found, (file, lines[j]))
+        end
+      end
+    end
+    # Every digit regex is a reviewed one, and every reviewed one is found exactly once.
+    unreviewed = [f for f in found if !any(r -> r[1] == f[1] && startswith(f[2], r[2]), reviewed)]
+    @test isempty(unreviewed)
+    for (file, anchor, reason) in reviewed
+      # The reason travels with the count, so a failure says why the exception was granted.
+      n = count(f -> f[1] == file && startswith(f[2], anchor), found)
+      @test (file, anchor, reason, n) == (file, anchor, reason, 1)
+    end
+    @test length(found) == length(reviewed)
+    # Not vacuous: the scan reads the extensions, and its patterns see each spelling of a `\d` regex.
+    @test any(f -> f[1] == "ext/PormGPostgresExt.jl", found)
+    for spelled in ("r\"^(\\d+)\"", "r\"\"\"^(\\d+)\"\"\"", "Regex(\"^(\\\\d+)\")")
+      m = match(regex_literal, spelled)
+      @test (spelled, m !== nothing && occursin(digit_spelling, m.match)) == (spelled, true)
+    end
   end
 end

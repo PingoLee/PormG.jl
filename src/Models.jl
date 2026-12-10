@@ -5204,8 +5204,9 @@ a call into one compiled body, not a body per value type the filter walk names (
 end
 
 # A time string's shape, its fields captured: `[0-9]`, not `\d`, which under Julia's PCRE (UCP) matches
-# every Unicode decimal digit (#1898).
-const _TIME_TEXT = r"^([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?$"
+# every Unicode decimal digit (#1898). It ends at `\z`, not `$`, which also matches before a final newline:
+# the fields are read from the captures, so with `$` `"09:30\n"` became 09:30 where `Time(::String)` refused it.
+const _TIME_TEXT = r"^([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?\z"
 
 # The fields are read here rather than by `Dates.Time(::String)`, which takes at most three fraction digits: a
 # `Time` holds nanoseconds, and `string(::Time)` writes up to nine, so `format_time_sql(string(t))` is `string(t)`

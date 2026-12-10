@@ -67,7 +67,9 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "the SQLite time reader returns what it cannot read unchanged (#1910)" begin
   parser = PormG.read_parser(PormG.CTime(), Str1910MockSl())
-  for v in ("25:99", "24:00", "09:61", "not a time", "09:30:00.1234567890", "٠٩:٣٠:٠٠", "", 930, 9.5)
+  # A final newline (`"09:30\n"`) is text too: `$` would match before it, so `_TIME_TEXT` ends at `\z`.
+  for v in ("25:99", "24:00", "09:61", "not a time", "09:30:00.1234567890", "٠٩:٣٠:٠٠", "", "09:30\n",
+            "09:30:00\n", " 09:30", 930, 9.5)
     @test (v, _STR_D._parse_sqlite_time(v)) === (v, v)
     @test (v, parser(v)) === (v, v)
   end
@@ -84,6 +86,8 @@ end
   @test occursin("invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fffffffff", msg("not a time"))
   @test occursin("invalid time of day; hours run 0-23 and minutes and seconds 0-59", msg("25:99"))
   @test occursin("invalid time of day", msg("24:00"))
+  # A final newline is no time of day for the write either, as it was not before #1904 (`Time(::String)`).
+  @test occursin("invalid time format", msg("09:30\n"))
   @test PormG.Models._time_of_text("09:30:00.123456") === Time(9, 30, 0, 123, 456)
   @test PormG.Models._time_of_text("x") === :format
   @test PormG.Models._time_of_text("25:00") === :range

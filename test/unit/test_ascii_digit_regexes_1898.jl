@@ -12,7 +12,8 @@
 #   1. each value path refuses a non-ASCII-digit string with the formatter's own `InvalidValueError`, on every
 #      engine: a filter, a write, a bulk write, `Interval`, an array literal;
 #   2. a guard: every regex in the reviewed list of value-path parsers spells digits `[0-9]`;
-#   3. (the follow-up, at the end) the SQLite and MySQL readers of stored text, and the same guard over them;
+#   3. (the follow-up, at the end) the readers of stored text (SQLite, MySQL) and of the server's own text
+#      (PostgreSQL, MySQL), and the same guard over them;
 #   4. a guard over the driver extensions (`ext/`): no regex spells a digit as UCP reads it, the server's readers
 #      included (#1909, #1916), and those readers refuse a non-ASCII digit as text they do not read.
 #
@@ -251,7 +252,8 @@ end
   #   ISO interval) with the server's ASCII text, and with the same text holding an Arabic-Indic digit.
   # Expected: the ASCII text parses as before. The other no longer matches the reader's pattern, so it takes the
   #   reader's non-match branch: Postgres.jl's readers raise their own `ArgumentError` ("… has no … representation"),
-  #   and the interval goes to `LibPQ.pqparse`, whose answer is the reader's.
+  #   and the interval goes to `LibPQ.pqparse`. For the interval only the non-match pins #1916: `LibPQ.pqparse` raises
+  #   the same `ArgumentError` the old path raised from `parse(Int, …)`, so its answer is the same either way.
   # Why: #1916, one rule for every reader of text. Under `\d` such a digit matched and then failed inside `parse` or a
   #   byte slice (`_ms` cut a two-byte digit: `StringIndexError`), a different error from the one the reader states.
   #   The server writes ASCII, so nothing it sends reads differently.
@@ -280,7 +282,7 @@ end
     end
     for text in ("PT١S", "PT1.٥S", "P١D")
       @test (text, match(LQ._ISO_INTERVAL, text)) == (text, nothing)
-      # The non-match branch: LibPQ's own parser answers, whatever it answers.
+      # What the reader answers is LibPQ's parser's answer (the same text as before #1916: see the header above).
       got = outcome(LQ._parse_iso_interval, text)
       want = outcome(t -> LQ.LibPQ.pqparse(Dates.CompoundPeriod, t), text)
       shown(x) = x isa Exception ? (typeof(x), sprint(showerror, x)) : x

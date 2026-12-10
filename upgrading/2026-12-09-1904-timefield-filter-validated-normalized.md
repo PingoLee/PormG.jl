@@ -1,7 +1,7 @@
 ## A `TimeField` filter value is checked like a write and bound as the text a write stores; a string write stores that text too (#1904)
 
 - **Version**: Unreleased
-- **PormG ref**: #1904 ; `src/Models.jl` (`format_time_sql`), `src/models/fields.jl` (`TimeField`), `src/value_repr.jl` (`value_formatter(::CTime)`), `src/querybuilder/value_validation.jl` (`_validate_time_value`), `src/Dialect.jl` (`_parse_sqlite_time`, #1910)
+- **PormG ref**: #1904 ; `src/Models.jl` (`format_time_sql`), `src/models/fields.jl` (`TimeField`), `src/value_repr.jl` (`value_formatter(::CTime)`), `src/querybuilder/value_validation.jl` (`_validate_time_value`), `src/Dialect.jl` (`_parse_sqlite_time`, #1910), `src/querybuilder/expression_render.jl` (`_compares_as_time`, #1908)
 - **Recorded**: 2026-12-09
 - **Severity**: behavior change. Filter values that reached the server are refused before any SQL; on SQLite a filter
   spelled differently from the stored text returns different rows, a string write stores a different text, and a read of
@@ -64,8 +64,21 @@ A time string may carry up to nine fraction digits, so `"09:30:00.123456"` (a mi
 returned, passed back as text) filters as `Time(9, 30, 0, 123, 456)` does; a write of it, which raised, now writes it.
 `"24:00"`, which PostgreSQL's TIME accepts, is refused: a Julia `Time` cannot hold it.
 
-Out of scope, and unchanged: a value compared with `F("time")` that is a string (bound as text) or a timestamp (the
-date-operand arm).
+A value compared with the column through `F` takes the same rule, on either side of the operator (#1908): a string
+bound as text and a timestamp bound by its own type reached the server unchecked, so `F("time") > "9:30"` and
+`"time__@gt" => "9:30"` could disagree. Measured on a scratch table holding 10:00, 09:30 and 06:00 on each engine (the
+left-hand form, `"9:30" < F("time")`, raised `MethodError` everywhere before):
+
+| comparison | SQLite before | PostgreSQL before | MySQL before | now, every engine |
+|---|---|---|---|---|
+| `F("time") > "9:30"` | no rows (compared as text) | `StatementError` (SQLSTATE 42883, `time > text`) | 10:00 | 10:00 |
+| `F("time") == "09:30"` | no rows | `StatementError` (42883) | 09:30 | 09:30 |
+| `F("time") > DateTime(2024, 1, 1, 9, 30)` | no rows | `StatementError` (22007) | every row | `InvalidValueError`: "Error in filter, field `time` (TIME): … the value has type DateTime." |
+| `F("time") > "25:99"` | no rows | `StatementError` (42883) | no rows | `InvalidValueError`: "… invalid time of day; …" |
+
+`F("time") > Time(9, 30)` returned 10:00 on every engine before and after, and a number or a `Bool` beside
+`F("time")` is refused by the column's formatter like a filter value. A string that names a field
+(`F("time") > "fp1_time"`) still compares two columns.
 
 ### How to find the calls to migrate
 

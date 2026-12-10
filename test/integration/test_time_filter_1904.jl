@@ -4,6 +4,8 @@ A TimeField filter value binds the text a write stores, on every engine (#1904).
 The integration twin of `test/unit/test_time_filter_1904.jl`, on the seeded F1 `Race.time` (a TIME column; race 1,
 the 2009 Australian Grand Prix, starts at `06:00:00`) and `Pit_stops` → `raceid__time`. Read only: it changes no row.
 
+Since #1908 an `F` comparison with the column takes the same rule, with the literal on either side.
+
 Before #1904 the filter value reached the server as typed. SQLite keeps a time as text and compares text, so
 `"time" => "6:00"` matched nothing (the stored text is `06:00:00`) and `"time__@gt" => "6:00"` compared `'6:00'` with
 `'10:00:00'` character by character. Now `"6:00"`, `"06:00"` and `Time(6)` bind the same `06:00:00`, so they return
@@ -56,6 +58,28 @@ _tf_ids(q) = Set(Int(r[:raceid]) for r in q.values("raceid").list(:dict))
   @testset "a relation path takes the same rule" begin
     n = M.Pit_stops.objects.filter("raceid__time" => Time(6)).count()
     @test M.Pit_stops.objects.filter("raceid__time" => "6:00").count() == n
+  end
+
+  # What: an `F` comparison with the time column (#1908): `F("time") > "6:00"`, the literal on the left
+  #   (`"6:00" < F("time")`), the other operators, and a relation path (`F("raceid__time")`).
+  # Expected: the races (or pit-stop count) the pair spelling `"time__@gt" => "6:00"` returns, which is the Julia
+  #   comparison over the read values; a timestamp beside `F("time")` is refused before any SQL.
+  # Why: `F` compared a string as text and a timestamp as a timestamp: on SQLite `'6:00' > '10:00:00'` as text,
+  #   so the two spellings of one comparison returned different rows.
+  @testset "an F comparison with the time column returns the pair's rows (#1908)" begin
+    after6 = where(>(Time(6)))
+    @test _tf_ids(M.Race.objects.filter(F("time") > "6:00")) == _tf_ids(M.Race.objects.filter("time__@gt" => "6:00"))
+    @test _tf_ids(M.Race.objects.filter(F("time") > "6:00")) == after6
+    @test _tf_ids(M.Race.objects.filter("6:00" < F("time"))) == after6
+    @test _tf_ids(M.Race.objects.filter(F("time") == "06:00")) == where(==(Time(6)))
+    @test _tf_ids(M.Race.objects.filter("6:00" >= F("time"))) == where(<=(Time(6)))
+    @test _tf_ids(M.Race.objects.filter(F("time") <= "06:00:00.000")) == where(<=(Time(6)))
+    n = M.Pit_stops.objects.filter("raceid__time__@gt" => Time(6)).count()
+    @test M.Pit_stops.objects.filter(F("raceid__time") > "6:00").count() == n
+    @test M.Pit_stops.objects.filter("6:00" < F("raceid__time")).count() == n
+    e = try; M.Race.objects.filter(F("time") > DateTime(2009, 3, 29, 6)).list(); nothing; catch err; err; end
+    @test e isa PormG.InvalidValueError
+    e isa PormG.InvalidValueError && @test occursin("`time`", sprint(showerror, e))
   end
 
   # What: a malformed time, a number and a `Bool` on `Race.time`.

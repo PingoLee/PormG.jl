@@ -223,6 +223,25 @@ Base.:<(f::FExpression, operand::_CompareOperand)    = _compare(f, "<", operand)
 Base.:>=(f::FExpression, operand::_CompareOperand)   = _compare(f, ">=", operand)
 Base.:<=(f::FExpression, operand::_CompareOperand)   = _compare(f, "<=", operand)
 
+# #1908 — a LITERAL on the left (`"9:30" < F("time")`, `1.5 == F("points")`) builds the same node as the
+# right-hand form with the operator mirrored: `x < F(c)` is `F(c) > x`, `x == F(c)` is `F(c) == x`. One node,
+# so it takes the same bind, the same checks and renders the same SQL: a time literal meets #1904's rule
+# through the right-hand path, not through a copy of it. SQLAlchemy is the prior art (its reflected operators,
+# `5 < column` is `column > 5`).
+#
+# The literal half only, not every `_CompareOperand`: a column handle, a subquery or another expression on
+# the left is its own left side. `String` is split off: a method on `::AbstractString` beside one on a union
+# holding `String` would be ambiguous for a `String` in both directions (the #603 trap below), so the
+# literal methods take `_CompareLiteral` minus `String`, and the `AbstractString` ones normalize a
+# `SubString`/`LazyString` to `String` and build the node from it. `test_f_time_compare_1908.jl` checks that
+# the two together are `_CompareLiteral`, so a member added there cannot be missed here.
+const _CompareLiteralNonText = Union{Integer,Float16,Float32,Float64,Base.UUID,Dates.Time,Dates.Date,Dates.DateTime,
+                                     TimeZones.ZonedDateTime,Dates.Period,Dates.CompoundPeriod}
+for (op, mirrored) in ((:(==), "="), (:(!=), "!="), (:(<), ">"), (:(>), "<"), (:(<=), ">="), (:(>=), "<="))
+  @eval Base.$op(x::_CompareLiteralNonText, f::FExpression) = _compare(f, $mirrored, x)
+  @eval Base.$op(x::AbstractString, f::FExpression) = _compare(f, $mirrored, String(x))
+end
+
 # #536 — a right-hand side OUTSIDE `_CompareOperand` used to fall through to `Base.==` (identity)
 # and evaluate to a bare `Bool`, which `filter(...)` then reported as *"Invalid filter argument:
 # false"* — naming a value the user never wrote (#530's complaint, on every type the union omits).
@@ -232,10 +251,11 @@ Base.:<=(f::FExpression, operand::_CompareOperand)   = _compare(f, "<=", operand
 # expected` rather than answering `False`. Django has no equivalent — its `F()` does not overload
 # comparison at all.
 #
-# Only the expression-on-the-LEFT forms are covered. `1.5 == F("a")` still reaches Base's fallback
-# and answers `false`: a `(::Any, ::FExpression)` method would collide with every left-typed `==`
-# in Base, and the issue's table is the left-hand form. Out of scope here; the node-as-container
-# question (`isequal`/`in`) these methods sit beside is settled by #541 — see the `isequal` block below.
+# These refusals cover the expression-on-the-LEFT forms. A literal on the left is the mirrored methods
+# above (#1908); any other type on the left of an `FExpression` still reaches Base's fallback (`==`
+# answers `false`, an ordering raises `MethodError`): a `(::Any, ::FExpression)` method would collide with
+# every left-typed `==` in Base. The node-as-container question (`isequal`/`in`) these methods sit beside
+# is settled by #541 — see the `isequal` block below.
 #
 # The `::Missing` / `::WeakRef` arms are NOT redundant. Measured on 1.12: Base defines
 # `==(::Any, ::Missing)` and `<(::Any, ::Missing)` (missing.jl) and `==(::Any, ::WeakRef)`

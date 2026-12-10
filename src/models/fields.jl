@@ -3070,7 +3070,7 @@ as an hour, so `default = 5` was 05:00 and `default = true` was 01:00.
 A value written to the column, or compared with it in a filter (`filter`, `Q`, `@in`, `@range`, a relation
 path, an aggregate alias), is a `Time` or a time-of-day string, bound as the text `string(::Time)` gives
 (`"9:30"` and `Time(9, 30)` are both `"09:30:00"`); anything else raises `InvalidValueError` before any
-SQL (#1904, `Models.format_time_sql`). A value beside `F("time")` is not checked this way yet.
+SQL (#1904, `Models.format_time_sql`). So is a value compared with `F("time")`, on either side (#1908).
 
 # Examples
 ```julia

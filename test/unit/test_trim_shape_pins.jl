@@ -6888,7 +6888,8 @@ else
                     if s isa Expr && s.head === :call && !(_tsp_callee_type(ci, s.args[1]) <: Core.Builtin)]
     d = _dynamic_calls(QB._render_scalar_subquery, (QB.SubqueryObject, I))
     @test map(x -> occursin(r"Core\.kwcall\(.*QueryBuilder\.query,", x), d) == [true]
-    d = _dynamic_calls(QB._build_exists_query, (QB.ObjectHandler, I))
+    # #1907: the third argument is `NotExists`'s negation, a `Bool` that only picks the keyword printed.
+    d = _dynamic_calls(QB._build_exists_query, (QB.ObjectHandler, I, Bool))
     @test map(x -> occursin(r"Core\.kwcall\(.*QueryBuilder\.(build_cte_clause|build),", x), d) == [true, true]
     for f in (QB._subquery_projection_textless, QB._subquery_projection_whole_numeric, QB._subquery_projection_json_key,
               QB._subquery_projection_kind, QB._subquery_projection_unapplied, QB._subquery_projection_formatter)

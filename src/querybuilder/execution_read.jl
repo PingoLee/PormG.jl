@@ -270,7 +270,7 @@ _struct_source(node::WindowFunction, ::Any, ::SQLInstruction) =
   (false, "$(node.function_name) window: NULL on a row the window gives no value")
 _struct_source(::FExpression, ::Any, ::SQLInstruction) = (false, "an F expression: NULL when an operand is NULL")
 _struct_source(::SubqueryObject, ::Any, ::SQLInstruction) = (false, "Subquery: NULL when it matches no row")
-_struct_source(::ExistsObject, ::Any, ::SQLInstruction) = (true, "Exists")
+_struct_source(node::ExistsObject, ::Any, ::SQLInstruction) = (true, _exists_label(node))
 _struct_source(node::CTEReference, ::Any, ::SQLInstruction) =
   (false, "CTE $(node.name), column $(node.path): PormG does not track NULL through a CTE")
 function _struct_source(node::JoinedReference, ::Any, instruction::SQLInstruction)::Tuple{Bool,String}

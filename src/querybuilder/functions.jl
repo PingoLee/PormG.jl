@@ -149,10 +149,10 @@ _aggregate_refusal(fn::String, ::SubqueryObject) =
   "\e[4m\e[31m$fn\e[0m cannot wrap a `Subquery(...)`: a subquery is already one value per row. " *
   "Aggregate inside it instead — " *
   "\e[4m\e[32ms.values(\"t\" => $fn(\"col\")); q.values(\"x\" => Subquery(s))\e[0m (#867)."
-_aggregate_refusal(fn::String, ::ExistsObject) =
-  "\e[4m\e[31m$fn\e[0m cannot wrap `Exists(...)`: it is a predicate, not a value. Filter on it, " *
+_aggregate_refusal(fn::String, x::ExistsObject) =
+  "\e[4m\e[31m$fn\e[0m cannot wrap `$(_exists_label(x))(...)`: it is a predicate, not a value. Filter on it, " *
   "or count the rows it holds for — " *
-  "\e[4m\e[32mSum(Case([When(Q(Exists(s)), then = 1)], default = 0))\e[0m (#867)."
+  "\e[4m\e[32mSum(Case([When(Q($(_exists_label(x))(s)), then = 1)], default = 0))\e[0m (#867)."
 _aggregate_refusal(fn::String, ::SQLObjectHandler) =
   "\e[4m\e[31m$fn\e[0m cannot take a query. Aggregate inside it and project it as a column — " *
   "\e[4m\e[32ms.values(\"t\" => $fn(\"col\")); q.values(\"x\" => Subquery(s))\e[0m (#867)."

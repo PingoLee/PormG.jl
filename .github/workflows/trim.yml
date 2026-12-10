@@ -52,7 +52,7 @@ env:
   # comparisons against an expression (an `F` with arithmetic on each side, `Extract`, the `@year` transform, a
   # `Case`/`When` on each side), the untyped read (#1599 layer 6), and the function shapes (a number function in a
   # projection and in a filter, `Count`/`Sum` grouped, `Upper(Lower(...))`, a `Case` whose `then` is an `F`), and the
-  # subqueries (`__@in` a queryset, an `Exists` and a `Subquery` correlated with `OuterRef`, a `Subquery` on the right
+  # subqueries (`__@in` a queryset, an `Exists`, a `NotExists` and a `Subquery` correlated with `OuterRef`, a `Subquery` on the right
   # of a filter), and the joins (`values`/`order_by` across a join, a `.with(...)` column in a projection and in a filter,
   # `RowNumber` over a partition and `Rank` over an order), and the shapes applications use most (two and three hops
   # forward and one reverse, `__@yyyy_mm`/`__@ne`/`__@nin`, `Qor` over a `Q`, `page`/`limit`/`offset`,
@@ -91,6 +91,7 @@ env:
     step\tfunc\tCase then F 2 rows: Monaco Grand Prix 6, Brazilian Grand Prix 0
     step\tsubquery\tcircuitid__@in query 1 rows: Monaco Grand Prix
     step\tsubquery\tExists OuterRef 1 rows: Brazilian Grand Prix
+    step\tsubquery\tNotExists OuterRef 1 rows: Monaco Grand Prix
     step\tsubquery\tSubquery OuterRef column 2 rows: Monaco Grand Prix at Circuit de Monaco, Brazilian Grand Prix at Autódromo José Carlos Pace
     step\tsubquery\tcircuitid == Subquery 1 rows: Brazilian Grand Prix
     step\tsubquery\tround == Subquery OuterRef 2 rows: Monaco Grand Prix, Brazilian Grand Prix

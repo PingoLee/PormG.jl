@@ -179,7 +179,13 @@ function _resolve_outer_ref_field_name(ref::OuterRefObject, outer::SQLInstructio
 end
 
 # Both positions render here: the projected form (`_get_select_query`) delegates to the filter form.
-function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction)::String
+# #1907: `negated` is `NotExists`'s `NOT`, printed before the one `EXISTS (` this emits, and the whole
+# predicate is parenthesized: `(NOT EXISTS (…))`. `EXISTS (…)` is a primary expression, but `NOT` binds
+# looser than `=`, `IN` and `BETWEEN` on every engine, and a filter on a projection alias re-renders the
+# node as the left side of one: `NOT EXISTS (…) = ANY($1)` reads as `NOT (EXISTS (…) = ANY($1))`, so
+# `"nw__@in" => [true, false]` matched no row. Everything inside, and every value it binds, is the same
+# for both.
+function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction, negated::Bool)::String
   q = deepcopy(subquery)
   # #1066: the projection is kept, and probed, when it decides the subquery's rows — as `exists()`.
   keep_values = _projection_shapes_rows(q.object; distinct = q.object.distinct && q.object.offset > 0)
@@ -222,7 +228,7 @@ function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction
     semi_join = offset == 0,
     declared_paths = keep_values ? String[] : _projected_paths(subquery.object.values),
   )::InstructionObject
-  _refuse_degenerate_probe(instruction, keep_values, "Exists(...)")
+  _refuse_degenerate_probe(instruction, keep_values, negated ? "NotExists(...)" : "Exists(...)")
   # Bound before the run is detached, so the OFFSET value travels with the rest of this subquery's
   # values — under `:limit`, the last role, which is where its text sits inside the parentheses.
   offset_clause = offset > 0 ?
@@ -242,7 +248,7 @@ function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction
   # (`DISTINCT "Tb".*`, #1359), so the offset skips rows and not one per related row, as `exists()` does.
   # The `WITH` heads the EXISTS body, so a derived table's inner SELECT is in its scope too.
   derived = keep_values || (q.object.distinct && offset > 0)
-  print(io, "EXISTS (", with_clause)
+  print(io, negated ? "(NOT EXISTS (" : "EXISTS (", with_clause)
   print(io, derived ? "SELECT 1 FROM (SELECT " * _exists_projection(q.object, instruction, keep_values) * "\n" :
                       "SELECT 1\n")
   print(io, "FROM ", safe_table_name, " as ", safe_alias, "\n")
@@ -277,7 +283,7 @@ function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction
   derived && print(io, ") as ", quote_identifier("__pormg_exists", instruction.connection), "\n")
   print(io, probe_limit == 0 ? "LIMIT 0" : "LIMIT 1")
   isempty(offset_clause) || print(io, " ", offset_clause)
-  print(io, ")")
+  print(io, negated ? "))" : ")")
   return String(take!(io))
 end
 
@@ -377,7 +383,7 @@ function _get_filter_query(v::SQLTypeFunction, instruc::SQLInstruction)
   return _get_select_query(v, instruc)
 end
 function _get_filter_query(v::ExistsObject, instruc::SQLInstruction)
-  return _build_exists_query(v.query, instruc)
+  return _build_exists_query(v.query, instruc, v.negated)
 end
 # #1557: why an `OuterRef` has nothing to resolve against. A CTE body is built by `build_cte_clause` as
 # a query of its own, with no enclosing query even when the CTE belongs to a correlated subquery
@@ -391,7 +397,7 @@ function _outer_ref_unresolved_label(field_name::AbstractString, cte_name::Abstr
     "\") can only be resolved while building a correlated subquery such as Exists(subquery).")
   head = string("OuterRef(\"", field_name, "\") is in the body of CTE \"", cte_name,
     "\", which is built as a query of its own: a CTE body has no enclosing query to resolve an ",
-    "OuterRef against, even when the CTE belongs to a correlated subquery (Exists, Subquery, __@in). ")
+    "OuterRef against, even when the CTE belongs to a correlated subquery (Exists, NotExists, Subquery, __@in). ")
   correlated || return string(head, "The query that declares the CTE has no enclosing query either, ",
     "so an OuterRef can only be used in a subquery passed to Exists(...), Subquery(...) or __@in.")
   return string(head, "Move the expression that uses it to the query that declares the CTE, which is ",

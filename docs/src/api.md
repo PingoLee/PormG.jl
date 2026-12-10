@@ -1003,7 +1003,7 @@ scope — the SQL function constructors are *not* among them (see
 [SQL function library](#sql-function-library-pormgfunctions)).
 
 ### Query Builder
-`object`, `get`, `Q`, `Qor`, `F`, `Exists`, `OuterRef`, `Subquery`, `CTE`, `Joined`, `Interval`, `show_query`, `inspect_query`, `explain_query`
+`object`, `get`, `Q`, `Qor`, `F`, `Exists`, `NotExists`, `OuterRef`, `Subquery`, `CTE`, `Joined`, `Interval`, `show_query`, `inspect_query`, `explain_query`
 
 ### Rows & exceptions
 `PormGRow`, `pk`, `DoesNotExist`, `MultipleObjectsReturned`
@@ -1239,7 +1239,7 @@ M.Result.objects.values(              # …or qualify without importing
     "n" => PormG.Functions.Count("resultid"))
 ```
 
-`bulk_*`, `Q`, `Qor`, `F`, `Exists`, `OuterRef`, `Subquery`, `CTE`, `Joined`, `Interval` stay at the top level —
+`bulk_*`, `Q`, `Qor`, `F`, `Exists`, `NotExists`, `OuterRef`, `Subquery`, `CTE`, `Joined`, `Interval` stay at the top level —
 they are query primitives, not part of the function library.
 
 The library in full — the same index `?PormG.Functions` prints in the REPL:

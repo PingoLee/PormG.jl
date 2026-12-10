@@ -51,8 +51,15 @@ const ParamCollector = Union{PgParameterizedQuery, SQLiteParameterizedQuery, MyS
 # and Julia evaluates constant definitions sequentially at load time.
 # ExistsObject inherits SQLType (not SQLTypeOper) to avoid accidental access to
 # the .column / .values contract that SQLTypeOper implies.
+#
+# #1907: `negated` is the `NOT` of `NotExists(q)`, part of the node rather than a wrapper around it. One
+# type keeps every consumer of the predicate (the filter and projection walks, `Q`/`Qor`, the kind and
+# formatter, the tree copy, the OuterRef walks) shared by both spellings; only the keyword
+# `_build_exists_query` prints differs. It is not a generic negation (#207): `EXISTS` is never NULL, so
+# `NOT EXISTS` has no third state to invert.
 @kwdef mutable struct ExistsObject <: SQLType
   query::SQLObjectHandler
+  negated::Bool = false
 end
 """
     Exists(query::SQLObjectHandler) -> ExistsObject
@@ -93,11 +100,50 @@ A `limit()` or `offset()` on the subquery is honored: `Exists(sub.limit(0))` is 
 `Exists(sub.offset(2))` asks whether `sub` has a third row (#1053). Its `order_by()` is dropped,
 because an `EXISTS` answer cannot depend on it.
 
-See also [`Subquery`](@ref) for the scalar (single-value) form and
-[Subqueries and CTEs](read/subqueries_and_ctes.md).
+See also [`NotExists`](@ref) for the negated form, [`Subquery`](@ref) for the scalar (single-value)
+form and [Subqueries and CTEs](read/subqueries_and_ctes.md).
 """
 Exists(query::SQLObjectHandler) = ExistsObject(query=query)
-Base.deepcopy(x::ExistsObject) = ExistsObject(query=deepcopy(x.query))
+
+"""
+    NotExists(query::SQLObjectHandler) -> ExistsObject
+
+The negated [`Exists`](@ref): renders as `(NOT EXISTS (SELECT 1 … LIMIT 1))`, true when the subquery
+has no row. The parentheses keep it one operand where it is compared (a filter on its projection
+alias): `NOT` binds looser than `=` or `IN`. It is usable everywhere `Exists` is — a positional
+filter predicate (alone, next to pairs, inside [`Qor`](@ref)), a projected boolean in `values`,
+correlated with [`OuterRef`](@ref) — and renders the subquery's own `.with(...)` the same way.
+
+```julia
+# Drivers who never won a race
+wins = M.Result.objects.filter("driverid" => OuterRef("driverid"), "positionorder" => 1)
+M.Driver.objects.filter(NotExists(wins)).values("forename", "surname").list()
+
+# Projected: one Bool per driver
+M.Driver.objects.values("surname", "never_won" => NotExists(wins)).list()
+```
+
+**`NotExists` or `__@nin` with a subquery.** Both are anti-joins, with two differences:
+
+- **The plan, on PostgreSQL.** As a filter ANDed with the rest of the `WHERE`, over a plain
+  correlated subquery, PostgreSQL plans `NOT EXISTS` as an anti-join at any size, whatever the
+  columns. `NOT IN (subquery)` becomes one only when PostgreSQL can prove neither side is NULL
+  (PostgreSQL 19 and later); otherwise it runs a `SubPlan`, hashed only while the subquery's rows fit
+  in `work_mem`, and past that rescanned once per outer row. For a large subquery prefer `NotExists`.
+- **A NULL outer value.** `"driverid__@nin" => sub` drops a row whose `driverid` is NULL (`NULL NOT
+  IN (…)` is unknown), while `NotExists` keeps it, since no subquery row matches it.
+
+For every outer row exactly one of `Exists(q)` and `NotExists(q)` holds (`EXISTS` is never NULL), so
+`count(filter(Exists(q))) + count(filter(NotExists(q))) == count()`.
+
+`NotExists` is a predicate of its own, not a general negation: there is no `.exclude()` or `~Q`
+(#207).
+"""
+NotExists(query::SQLObjectHandler) = ExistsObject(query=query, negated=true)
+Base.deepcopy(x::ExistsObject) = ExistsObject(query=deepcopy(x.query), negated=x.negated)
+
+# #1907: how a refusal or a struct source names the predicate, as the caller spelled it.
+_exists_label(x::ExistsObject)::String = x.negated ? "NotExists" : "Exists"
 
 # SubqueryObject is a scalar single-column subquery: a SELECT-list column (#92) or a filter value (#926).
 # Like ExistsObject it inherits SQLType directly. It is rendered via query() and correlated with the
@@ -3145,7 +3191,7 @@ function _tree_copy(x::WindowSpec)
 end
 _tree_copy(x::SQLOrder) = SQLOrder(_tree_copy(x.field), x.order, x.orientation, x._as, x.nulls)
 _tree_copy(x::SubqueryObject) = SubqueryObject(_tree_copy_handler(x.query))
-_tree_copy(x::ExistsObject) = ExistsObject(_tree_copy_handler(x.query))
+_tree_copy(x::ExistsObject) = ExistsObject(_tree_copy_handler(x.query), x.negated)
 _tree_copy(x::OperObject) = OperObject(x.operator, _tree_copy_value(_oper_literal(x)), _tree_copy_value(_oper_column(x)))
 _tree_copy(x::QObject) = QObject(_tree_copy_filters(_q_terms(x)))
 _tree_copy(x::QorObject) = QorObject(_tree_copy_filters(_q_terms(x)))

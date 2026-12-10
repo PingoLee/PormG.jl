@@ -244,7 +244,7 @@ LIMIT 1) as "has_standings"
 FROM "driver" as "Tb"
 ```
 
-`OuterRef("driverid")` binds the inner query's filter to the **outer** query's column — that is the correlation. `Exists(...)` (already familiar from [filters](filters_and_aggregates.md)) can likewise be projected as a per-row boolean column, which reads back as a `Bool` on every engine.
+`OuterRef("driverid")` binds the inner query's filter to the **outer** query's column — that is the correlation. `Exists(...)` (already familiar from [filters](filters_and_aggregates.md)) can likewise be projected as a per-row boolean column, which reads back as a `Bool` on every engine. So can its negation, `"no_standings" => NotExists(standings)`, which renders `(NOT EXISTS (…))` and is `true` exactly where `Exists` is `false` (see [Correlated NOT EXISTS](filters_and_aggregates.md#Correlated-NOT-EXISTS:-NotExists)).
 
 ### Why: the fan-out-safe aggregate
 
@@ -1108,6 +1108,7 @@ See [Custom Joins](custom_joins.md) for the full `.cjoin()` and `.on()` document
 | Subquery `IN` | `"field__@in" => subquery` | Filter by a set computed on the server. |
 | Scalar subquery column | `values("n" => Subquery(inner))` | Fan-out-safe per-row aggregate / latest value. |
 | Boolean subquery column | `values("has_x" => Exists(inner))` | Per-row existence flag. |
+| Anti-join ("no matching row") | `filter(NotExists(inner))` | `NOT EXISTS`; as a filter, an anti-join on PostgreSQL at any size, where `__@nin` with a subquery can be a rescanned SubPlan. |
 | CTE with JOIN | `.with("name" => subq, join_field=...)` | Pre-aggregate data and join it. |
 | CTE column | `"name__path"` | Project, filter or order on a CTE's column — the default spelling. |
 | CTE column, descending | `"-name__path"` | Ordering direction, same `-` prefix as any field path. |

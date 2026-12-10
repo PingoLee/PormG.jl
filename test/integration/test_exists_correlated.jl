@@ -4,7 +4,7 @@ if !isdefined(Main, :PormG)
     include("common_setup.jl")
 end
 
-import PormG.QueryBuilder: Exists, OuterRef, Subquery
+import PormG.QueryBuilder: Exists, NotExists, OuterRef, Subquery
 import PormG.Functions: Lower   # #535 — an OuterRef wrapped in a scalar function
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -251,6 +251,115 @@ end
     # Running q2 must not corrupt q1's count
     @test q1.count() == count1
     @test count2 <= count1
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NotExists – the partition invariant with Exists over F1 (#1907)
+#
+# `EXISTS` is never NULL, so for any outer query and correlated subquery exactly one of `Exists(q)` and
+# `NotExists(q)` holds per row: the two counts add up to the outer count, on every engine. Checked for
+# the issue's "drivers who won / never won" correlation, the same with an outer filter, and the
+# Result × Lap_times correlation this file's first testset pins at 5866. Why: a `NOT` that bound to
+# something other than the `EXISTS`, or a subquery that lost its correlation or its values, breaks the
+# sum while either count alone can still look plausible.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "NotExists - partition invariant with Exists over F1 (#1907)" begin
+    wins = M.Result.objects.filter("driverid" => OuterRef("driverid"), "positionorder" => 1)
+    total = M.Driver.objects.count()
+    n_won = M.Driver.objects.filter(Exists(wins)).count()
+    n_never = M.Driver.objects.filter(NotExists(wins)).count()
+    @test n_won > 0 && n_never > 0
+    @test n_won + n_never == total
+
+    # The same partition under an outer filter, which ANDs with the predicate.
+    for nationality in ("British", "Brazilian", "Finnish")
+        t = M.Driver.objects.filter("nationality" => nationality).count()
+        e = M.Driver.objects.filter(Exists(wins), "nationality" => nationality).count()
+        n = M.Driver.objects.filter("nationality" => nationality, NotExists(wins)).count()
+        @test (nationality, e + n) == (nationality, t)
+    end
+
+    # Two correlation columns, on the largest child table.
+    lap_sub = M.Lap_times.objects.filter(
+        "raceid"             => OuterRef("raceid"),
+        "driverid"           => OuterRef("driverid"),
+        "milliseconds__@lte" => 90_000,
+    )
+    n_fast = M.Result.objects.filter(Exists(lap_sub)).count()
+    @test n_fast == 5866
+    @test n_fast + M.Result.objects.filter(NotExists(lap_sub)).count() == M.Result.objects.count()
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NotExists – the issue's "drivers who never won" returns the rows `__@nin` returns (#1907)
+#
+# Expected: `filter(NotExists(wins))` and `filter("driverid__@nin" => winners)` select the same driver
+# ids, compared as sorted sets (never as SQL ORDER BY against Julia's sort). `driverid` is the primary
+# key, so no outer NULL separates the two (that is where `NOT IN` and `NOT EXISTS` differ). Also the
+# projected form: one Bool per driver, the negation of the projected `Exists`, read back as a `Bool` on
+# every engine. Why: the issue offers `NotExists` as the anti-join spelling of exactly this query.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "NotExists - drivers who never won: same rows as __@nin, projected as a Bool (#1907)" begin
+    wins = M.Result.objects.filter("driverid" => OuterRef("driverid"), "positionorder" => 1)
+    winners = M.Result.objects.filter("positionorder" => 1).values("driverid")
+
+    never_won = sort([r[:driverid] for r in M.Driver.objects.filter(NotExists(wins)).values("driverid").list()])
+    by_nin = sort([r[:driverid] for r in M.Driver.objects.filter("driverid__@nin" => winners).values("driverid").list()])
+    @test !isempty(never_won)
+    @test never_won == by_nin
+
+    rows = M.Driver.objects.values("driverid", "won" => Exists(wins), "never_won" => NotExists(wins)).list()
+    @test length(rows) == M.Driver.objects.count()
+    @test all(r -> r[:won] isa Bool && r[:never_won] isa Bool, rows)
+    @test all(r -> r[:never_won] == !r[:won], rows)
+    @test sort([r[:driverid] for r in rows if r[:never_won]]) == never_won
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NotExists – a filter on its projection alias compares the predicate, not a wider negation (#1907)
+#
+# Expected: projected as `"nw" => NotExists(wins)` and filtered on `nw`, `@in [true, false]` and
+# `@range (false, true)` keep every driver, and `nw => true` / `nw__@gte => true` keep the 746 who never
+# won (the count `filter(NotExists(wins))` gives). Why: the alias filter re-renders the predicate as the
+# left side of the comparison. Unparenthesized, `NOT EXISTS (…) = ANY($1)` reads as
+# `NOT (EXISTS (…) = ANY($1))` on every engine, and `@in [true, false]` matched no row; the render
+# parenthesizes it, `(NOT EXISTS (…))`.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "NotExists - a filter on its projection alias compares the predicate (#1907)" begin
+    wins = M.Result.objects.filter("driverid" => OuterRef("driverid"), "positionorder" => 1)
+    total = M.Driver.objects.count()
+    never = M.Driver.objects.filter(NotExists(wins)).count()
+    aliased(pair) = length(M.Driver.objects.values("driverid", "nw" => NotExists(wins)).filter(pair).list())
+    @test aliased("nw__@in" => [true, false]) == total
+    @test aliased("nw__@range" => (false, true)) == total
+    @test aliased("nw" => true) == never
+    @test aliased("nw__@gte" => true) == never
+    @test aliased("nw" => false) == total - never
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NotExists – PostgreSQL plans it as an anti-join (#1907)
+#
+# Expected: the `explain()` plan of the "drivers who never won" query has an anti-join node (`"Join
+# Type"` `Anti` or `Right Anti`). Why: the plan is the reason for the predicate. `NOT IN (subquery)` is
+# an anti-join only where PostgreSQL can prove neither side NULL (PostgreSQL 19 and later), and otherwise
+# a SubPlan, rescanned per outer row once the subquery outgrows `work_mem`; `NOT EXISTS` as an ANDed
+# filter over a plain correlated subquery, with its `LIMIT 1` and parentheses, must be pulled up into an
+# anti-join whatever the columns. Which anti-join (hash, merge, nested loop) is the planner's call, so
+# only the join type is pinned.
+# ─────────────────────────────────────────────────────────────────────────────
+# PostgreSQL names the anti-join by the side it hashes: `Anti`, or `Right Anti` (PostgreSQL 16 and later).
+_ne_plan_has_anti(x) = x isa AbstractDict ?
+    (endswith(string(get(x, "Join Type", "")), "Anti") || any(_ne_plan_has_anti, values(x))) :
+    x isa AbstractVector ? any(_ne_plan_has_anti, x) : false
+
+@testset "NotExists - PostgreSQL plans an anti-join (#1907)" begin
+    if only_on(:postgres, "the plan checked is PostgreSQL's")
+        wins = M.Result.objects.filter("driverid" => OuterRef("driverid"), "positionorder" => 1)
+        plan = M.Driver.objects.filter(NotExists(wins)).values("driverid").explain()
+        @test occursin("NOT EXISTS (", plan[:sql_text])
+        @test _ne_plan_has_anti(plan[:plan])
+    end
 end
 
 

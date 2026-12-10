@@ -1077,7 +1077,7 @@ function _trim_render_roots(::Type{P}) where {P<:_SQLEngine}
                                 typeof(_render_select), ObjectHandler))
                  for B in (_ScalarSubqueryBuilt{ObjectHandler}, _MembershipBuilt{ObjectHandler}))
   # `Exists`' own render and the WHERE node that holds it, reached from inside the render the same way.
-  exists_nodes = ((_build_exists_query, (ObjectHandler, InstructionObject)), (_where_node!, (ExistsObject, InstructionObject)))
+  exists_nodes = ((_build_exists_query, (ObjectHandler, InstructionObject, Bool)), (_where_node!, (ExistsObject, InstructionObject)))
   # `Exists`' own WITH clause (`build_cte_clause(…; correlated = true)`).
   cte = (Core.kwcall, (NamedTuple{(:correlated,), Tuple{Bool}}, typeof(build_cte_clause),
                        OrderedCollections.OrderedDict{String,CTEDict}, P, Q, SQLTbAlias))

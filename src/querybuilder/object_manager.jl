@@ -200,7 +200,7 @@ function _values!(q::SQLObject, values)
       else
         # #92: previously an unhandled pair value was silently dropped — the column just vanished from
         # the result. Fail loud instead so a wrong projection surfaces at build time.
-        throw(QueryBuildError("Invalid values pair \"$(v.first)\" => ::$(typeof(v.second)): the right side must be a field name, a function (Count, Sum, …), Value(x), Subquery(inner), Exists(inner), CTE(\"name\", \"path\"), or Joined(\"alias\", \"column\")."))
+        throw(QueryBuildError("Invalid values pair \"$(v.first)\" => ::$(typeof(v.second)): the right side must be a field name, a function (Count, Sum, …), Value(x), Subquery(inner), Exists(inner), NotExists(inner), CTE(\"name\", \"path\"), or Joined(\"alias\", \"column\")."))
       end
     elseif isa(v, Union{AbstractString,CTEReference,JoinedReference})
       # #444: a bare `CTE("parent","sku")` projects as `parent__sku` — see `_values_field`.
@@ -340,7 +340,7 @@ function _describe_projection(v)
   # Spell these the way the caller wrote them. `Exists`/`Subquery` under one name is the headline
   # case — it is the shape that misaligns SQLite parameters — and `ExistsObject` is not a word that
   # appears anywhere in a user's source.
-  f isa ExistsObject && return "Exists(...)"
+  f isa ExistsObject && return _exists_label(f) * "(...)"
   f isa SubqueryObject && return "Subquery(...)"
   # `Value("a")` would otherwise print as `"a"`, indistinguishable from a column path in the message.
   v isa SQLTypeText && return "Value($(repr(f)))"

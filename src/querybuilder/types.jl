@@ -108,8 +108,9 @@ Exists(query::SQLObjectHandler) = ExistsObject(query=query)
 """
     NotExists(query::SQLObjectHandler) -> ExistsObject
 
-The negated [`Exists`](@ref): renders as `NOT EXISTS (SELECT 1 … LIMIT 1)`, true when the subquery
-has no row. It is usable everywhere `Exists` is — a positional filter predicate (alone, next to
+The negated [`Exists`](@ref): renders as `(NOT EXISTS (SELECT 1 … LIMIT 1))`, true when the subquery
+has no row. The parentheses keep it one operand where it is compared (a filter on its projection
+alias): `NOT` binds looser than `=` or `IN`. It is usable everywhere `Exists` is — a positional filter predicate (alone, next to
 pairs, inside [`Qor`](@ref)), a projected boolean in `values`, correlated with [`OuterRef`](@ref) —
 and renders the subquery's own `.with(...)` the same way.
 
@@ -124,11 +125,11 @@ M.Driver.objects.values("surname", "never_won" => NotExists(wins)).list()
 
 **`NotExists` or `__@nin` with a subquery.** Both are anti-joins, with two differences:
 
-- **The plan, on PostgreSQL.** PostgreSQL plans `NOT EXISTS` as an anti-join at any size, whatever
-  the columns. `NOT IN (subquery)` becomes one only when PostgreSQL can prove the outer column is not
-  NULL (PostgreSQL 19 and later); otherwise it runs a `SubPlan`, hashed only while the subquery's rows
-  fit in `work_mem`, and past that rescanned once per outer row. For a large subquery prefer
-  `NotExists`.
+- **The plan, on PostgreSQL.** As a filter ANDed with the rest of the `WHERE`, over a plain
+  correlated subquery, PostgreSQL plans `NOT EXISTS` as an anti-join at any size, whatever the
+  columns. `NOT IN (subquery)` becomes one only when PostgreSQL can prove neither side is NULL
+  (PostgreSQL 19 and later); otherwise it runs a `SubPlan`, hashed only while the subquery's rows fit
+  in `work_mem`, and past that rescanned once per outer row. For a large subquery prefer `NotExists`.
 - **A NULL outer value.** `"driverid__@nin" => sub` drops a row whose `driverid` is NULL (`NULL NOT
   IN (…)` is unknown), while `NotExists` keeps it, since no subquery row matches it.
 

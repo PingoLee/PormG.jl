@@ -316,13 +316,36 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# NotExists – a filter on its projection alias compares the predicate, not a wider negation (#1907)
+#
+# Expected: projected as `"nw" => NotExists(wins)` and filtered on `nw`, `@in [true, false]` and
+# `@range (false, true)` keep every driver, and `nw => true` / `nw__@gte => true` keep the 746 who never
+# won (the count `filter(NotExists(wins))` gives). Why: the alias filter re-renders the predicate as the
+# left side of the comparison. Unparenthesized, `NOT EXISTS (…) = ANY($1)` reads as
+# `NOT (EXISTS (…) = ANY($1))` on every engine, and `@in [true, false]` matched no row; the render
+# parenthesizes it, `(NOT EXISTS (…))`.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "NotExists - a filter on its projection alias compares the predicate (#1907)" begin
+    wins = M.Result.objects.filter("driverid" => OuterRef("driverid"), "positionorder" => 1)
+    total = M.Driver.objects.count()
+    never = M.Driver.objects.filter(NotExists(wins)).count()
+    aliased(pair) = length(M.Driver.objects.values("driverid", "nw" => NotExists(wins)).filter(pair).list())
+    @test aliased("nw__@in" => [true, false]) == total
+    @test aliased("nw__@range" => (false, true)) == total
+    @test aliased("nw" => true) == never
+    @test aliased("nw__@gte" => true) == never
+    @test aliased("nw" => false) == total - never
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # NotExists – PostgreSQL plans it as an anti-join (#1907)
 #
 # Expected: the `explain()` plan of the "drivers who never won" query has an anti-join node (`"Join
 # Type"` `Anti` or `Right Anti`). Why: the plan is the reason for the predicate. `NOT IN (subquery)` is
-# an anti-join only where PostgreSQL can prove neither side NULL, and otherwise a SubPlan, rescanned per
-# outer row once the subquery outgrows `work_mem`; `NOT EXISTS` with its `LIMIT 1` must be pulled up into
-# an anti-join whatever the columns. Which anti-join (hash, merge, nested loop) is the planner's call, so
+# an anti-join only where PostgreSQL can prove neither side NULL (PostgreSQL 19 and later), and otherwise
+# a SubPlan, rescanned per outer row once the subquery outgrows `work_mem`; `NOT EXISTS` as an ANDed
+# filter over a plain correlated subquery, with its `LIMIT 1` and parentheses, must be pulled up into an
+# anti-join whatever the columns. Which anti-join (hash, merge, nested loop) is the planner's call, so
 # only the join type is pinned.
 # ─────────────────────────────────────────────────────────────────────────────
 # PostgreSQL names the anti-join by the side it hashes: `Anti`, or `Right Anti` (PostgreSQL 16 and later).

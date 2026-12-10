@@ -715,8 +715,8 @@ The subquery must project exactly one column — see [Subqueries and CTEs](subqu
 A `nothing`/`missing` list element is the NULL test (see *`nothing` and `missing` as a filter value* above), and a
 subquery under `@nin` leaves its `NULL`s out (see *A subquery under `@nin` leaves its `NULL`s out*).
 
-For "no matching row" over a large subquery on PostgreSQL, `NotExists` is always planned as an
-anti-join, which `@nin` is not (see *Correlated NOT EXISTS: `NotExists`* below).
+For "no matching row" over a large subquery on PostgreSQL, `NotExists` as a filter is planned as an
+anti-join where `@nin` can stay a rescanned `SubPlan` (see *Correlated NOT EXISTS: `NotExists`* below).
 
 ### A column is not a list
 
@@ -866,8 +866,9 @@ LIMIT 1) AND
 
 #### Correlated NOT EXISTS: `NotExists`
 
-`NotExists(subquery)` is the anti-join, "no matching row". It renders `NOT EXISTS (SELECT 1 … LIMIT 1)`
-and goes wherever `Exists` goes: a positional filter predicate (alone, next to pairs, inside `Qor`), a
+`NotExists(subquery)` is the anti-join, "no matching row". It renders `(NOT EXISTS (SELECT 1 … LIMIT 1))`,
+parenthesized so it stays one operand where it is compared (a filter on its projection alias), and goes
+wherever `Exists` goes: a positional filter predicate (alone, next to pairs, inside `Qor`), a
 projected `Bool` in `values`, correlated with `OuterRef`, over a subquery with its own `.with(...)`.
 
 ```julia
@@ -888,11 +889,11 @@ SELECT
     "Tb"."forename" as "forename",
     "Tb"."surname" as "surname"
 FROM "driver" as "Tb"
-WHERE NOT EXISTS (SELECT 1
+WHERE (NOT EXISTS (SELECT 1
 FROM "result" as "R1"
 WHERE "R1"."driverid" = "Tb"."driverid" AND
    "R1"."positionorder" = $1
-LIMIT 1)
+LIMIT 1))
 -- Parameters: [1]
 ```
 
@@ -900,13 +901,16 @@ The same question can be asked with `@nin` over a subquery,
 `query.filter("driverid__@nin" => M.Result.objects.filter("positionorder" => 1).values("driverid"))`,
 and on the F1 data both return the same drivers. Prefer `NotExists` when:
 
-- **The subquery is large, on PostgreSQL.** PostgreSQL plans `NOT EXISTS` as an anti-join (a hash
-  anti-join) at any size, whatever the columns. `NOT IN (subquery)` becomes an anti-join only when
-  PostgreSQL can prove the outer column is not NULL (PostgreSQL 19 and later, for a `NOT NULL` column
-  such as a primary key); otherwise it runs a `SubPlan`, hashed only while the subquery's rows fit in
-  `work_mem` and, past that, rescanned once per outer row. Measured on PostgreSQL 19 with a nullable
-  5,000-row outer column, a 50,000-row subquery and `work_mem` at 64kB: `@nin` 9.5 s, `NotExists`
-  10 ms. `explain()` shows which plan a query got.
+- **The subquery is large, on PostgreSQL.** As a filter ANDed with the rest of the `WHERE`, over a
+  plain correlated subquery, PostgreSQL plans `NOT EXISTS` as an anti-join (a hash anti-join) at any
+  size, whatever the columns. `NOT IN (subquery)` becomes an anti-join only when PostgreSQL can prove
+  neither side is NULL (PostgreSQL 19 and later: a `NOT NULL` outer column, such as a primary key,
+  against a subquery column that cannot be NULL); otherwise it runs a `SubPlan`, hashed only while the
+  subquery's rows fit in `work_mem` and, past that, rescanned once per outer row. Measured on
+  PostgreSQL 19 with a nullable 5,000-row outer column, a 50,000-row subquery and `work_mem` at 64kB:
+  `@nin` 9.5 s, `NotExists` 10 ms. Inside `Qor`, projected, or over a subquery with its own
+  `.with(...)`, an `offset()` or a grouped or distinct-and-offset projection, `NOT EXISTS` stays a
+  `SubPlan` too. `explain()` shows which plan a query got.
 - **A NULL outer value must be kept.** `"x__@nin" => subquery` drops a row whose `x` is NULL (`NULL
   NOT IN (…)` is unknown), while `NotExists` keeps it: no subquery row matches it.
 

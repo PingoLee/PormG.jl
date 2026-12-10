@@ -50,7 +50,7 @@ reverse relations in one `values()` would multiply each other's rows, so PormG r
 For a latest value, order and limit the inner query:
 `q.order_by("-driverstandingsid"); q.limit(1)`.
 
-**`NotExists(q)` is the anti-join**, "no matching row": `NOT EXISTS (SELECT 1 … LIMIT 1)`. It goes
+**`NotExists(q)` is the anti-join**, "no matching row": `(NOT EXISTS (SELECT 1 … LIMIT 1))`. It goes
 wherever `Exists` goes (a positional filter predicate, inside `Qor`, a projected `Bool`):
 
 ```julia
@@ -59,10 +59,10 @@ wins = M.Result.objects.filter("driverid" => OuterRef("driverid"), "positionorde
 M.Driver.objects.filter(NotExists(wins)).values("forename", "surname").list()
 ```
 
-Prefer it to `"driverid__@nin" => subquery` when the subquery is large on PostgreSQL, which plans
-`NOT EXISTS` as an anti-join at any size but `NOT IN (subquery)` as one only when it can prove the
-outer column is not NULL (PostgreSQL 19 and later); otherwise as a SubPlan, rescanned per outer row
-once it outgrows `work_mem`. The two differ on a NULL outer value: `@nin` drops that row,
+Prefer it to `"driverid__@nin" => subquery` when the subquery is large on PostgreSQL. As a filter
+over a plain correlated subquery, `NOT EXISTS` is an anti-join at any size; `NOT IN (subquery)` is one
+only when PostgreSQL can prove neither side NULL (PostgreSQL 19 and later), otherwise a SubPlan,
+rescanned per outer row once it outgrows `work_mem`. The two differ on a NULL outer value: `@nin` drops that row,
 `NotExists` keeps it. There is no general negation (`.exclude()`, `~Q`); `NotExists` is a predicate
 of its own.
 

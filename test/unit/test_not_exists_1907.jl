@@ -3,7 +3,8 @@ Unit coverage for `NotExists(q)` (#1907): the negated `Exists`, an anti-join tha
 `NOT IN`.
 
 The contract: `NotExists(q)` is `Exists(q)` with `NOT` before the one `EXISTS (` that
-`_build_exists_query` prints. The negation is a slot of the node (`ExistsObject.negated`), not a
+`_build_exists_query` prints, the whole predicate parenthesized (`(NOT EXISTS (…))`) so it stays one
+operand where it is compared (a filter on its projection alias). The negation is a slot of the node (`ExistsObject.negated`), not a
 wrapper around it, so every position that takes `Exists` takes `NotExists` through the same walks: a
 positional filter predicate (alone, next to pairs, inside `Qor`), a projected boolean, a function
 operand, an `OuterRef`-correlated subquery, a subquery declaring its own `.with(...)` (#1523), a
@@ -13,8 +14,8 @@ there is no `.exclude()` or `~Q` (#207).
 
 What is pinned here (deterministic, DB-free, rendered via `inspect_query` on mock PostgreSQL, SQLite
 and MySQL connections):
-  - Each shape: the `NotExists` SQL equals the `Exists` SQL with `EXISTS (` → `NOT EXISTS (`, and the
-    parameters are equal, on every engine. A divergence anywhere else (a dropped correlation, a lost
+  - Each shape: the `NotExists` SQL equals the `Exists` SQL with each `EXISTS (…)` → `(NOT EXISTS (…))`,
+    and the parameters are equal, on every engine. A divergence anywhere else (a dropped correlation, a lost
     slice, a different bind) fails it.
   - `Qor(Exists(a), NotExists(b))`: one of each keyword, values in text order.
   - A nested `.with(...)`: `NOT EXISTS (WITH …`, values in text order against PostgreSQL's `\$N`.
@@ -85,6 +86,29 @@ const _NE_ENGINES = (("PostgreSQL", _NE_PG), ("SQLite", _NE_SL), ("MySQL", _NE_M
 
 _ne_sql(build, conn) = Logging.with_logger(Logging.NullLogger()) do
   inspect_query(build(); connection = conn)
+end
+
+# The `Exists` text as `NotExists` renders it: every `EXISTS (…)` wrapped as `(NOT EXISTS (…))`. The span is
+# found by counting parentheses from the `(` after `EXISTS`; the shapes bind every value, so no literal in the
+# text holds a parenthesis, and quoted identifiers hold none either.
+function _ne_negated_text(sql::String)::String
+  out = IOBuffer()
+  i = 1
+  while (r = findnext("EXISTS (", sql, i)) !== nothing
+    print(out, SubString(sql, i, prevind(sql, first(r))))
+    depth = 0
+    j = last(r)
+    while true
+      c = sql[j]
+      depth += c == '(' ? 1 : c == ')' ? -1 : 0
+      depth == 0 && break
+      j = nextind(sql, j)
+    end
+    print(out, "(NOT ", SubString(sql, first(r), j), ")")
+    i = nextind(sql, j)
+  end
+  print(out, SubString(sql, i))
+  return String(take!(out))
 end
 
 # The issue's correlated subquery: a win by the outer row's driver.
@@ -161,6 +185,20 @@ const _NE_SHAPES = [
     q.values("surname")
     q
   end),
+  # A filter on the projected alias re-renders the predicate as the left side of the comparison:
+  # `(NOT EXISTS (…)) = ANY($2)`. Unparenthesized, `NOT` took the whole comparison (#1907 review).
+  ("projected, then filtered on its alias (@in)", P -> begin
+    q = NE.Driver.objects
+    q.values("surname", "flag" => P(_ne_wins()))
+    q.filter("flag__@in" => [true, false])
+    q
+  end),
+  ("projected, then filtered on its alias (@range)", P -> begin
+    q = NE.Driver.objects
+    q.values("surname", "flag" => P(_ne_wins()))
+    q.filter("flag__@range" => (false, true))
+    q
+  end),
   # A correlation through a relation path of the outer query.
   ("correlated through OuterRef on a joined outer column", P -> begin
     s = NE.Result.objects.filter("raceid" => OuterRef("raceid"), "positionorder" => 1,
@@ -173,23 +211,24 @@ const _NE_SHAPES = [
 ]
 
 # ─────────────────────────────────────────────────────────────────────────────
-# NotExists: the Exists render with NOT before it, in every position, on every engine
-# Expected SQL: the `Exists` form's text with its one `EXISTS (` spelled `NOT EXISTS (`, e.g.
-# `WHERE NOT EXISTS (SELECT 1 FROM "result" as "R1" WHERE "R1"."driverid" = "Tb"."driverid" AND
-# "R1"."positionorder" = $1 LIMIT 1)`, and the same parameters. Why: the negation is meant to be the
-# only difference. A regression that negated by wrapping, dropped the probe's slice, or bound the
-# subquery's values elsewhere changes the text or the vector, and on SQLite/MySQL a misbind is silent.
+# NotExists: the Exists render with NOT before it, parenthesized, in every position, on every engine
+# Expected SQL: the `Exists` form's text with each `EXISTS (…)` spelled `(NOT EXISTS (…))`, e.g.
+# `WHERE (NOT EXISTS (SELECT 1 FROM "result" as "R1" WHERE "R1"."driverid" = "Tb"."driverid" AND
+# "R1"."positionorder" = $1 LIMIT 1))`, and the same parameters. Why: the negation is meant to be the
+# only difference. A regression that negated a wider expression, dropped the probe's slice, or bound
+# the subquery's values elsewhere changes the text or the vector, and on SQLite/MySQL a misbind is
+# silent. The parentheses matter where the predicate is an operand: a filter on its projection alias.
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "NotExists renders as Exists with NOT before EXISTS, values equal (#1907)" begin
   for (label, build) in _NE_SHAPES, (engine, conn) in _NE_ENGINES
     @testset "$label | $engine" begin
       ex = _ne_sql(() -> build(Exists), conn)
       ne = _ne_sql(() -> build(NotExists), conn)
-      # One predicate per shape, so exactly one keyword each.
-      @test count("EXISTS (", ex[:sql_text]) == 1
+      n = count("EXISTS (", ex[:sql_text])
+      @test n >= 1
       @test !occursin("NOT EXISTS", ex[:sql_text])
-      @test count("NOT EXISTS (", ne[:sql_text]) == 1
-      @test ne[:sql_text] == replace(ex[:sql_text], "EXISTS (" => "NOT EXISTS (")
+      @test count("(NOT EXISTS (", ne[:sql_text]) == n
+      @test ne[:sql_text] == _ne_negated_text(ex[:sql_text])
       @test ne[:parameters] == ex[:parameters]
       # No generic negation anywhere: the NOT belongs to the EXISTS.
       @test !occursin("NOT (", ne[:sql_text])
@@ -200,7 +239,7 @@ end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Qor of an Exists and a NotExists: each keyword once, values in text order
-# Expected SQL: `WHERE (EXISTS (… = $1 …) OR NOT EXISTS (… = $2 …))`, with 1 bound before 2 on every
+# Expected SQL: `WHERE (EXISTS (… = $1 …) OR (NOT EXISTS (… = $2 …)))`, with 1 bound before 2 on every
 # engine. Why: the issue names `Qor` as a position; the two subqueries alias apart (`R1`, `R2`) and a
 # positional engine must bind the first predicate's value first.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -212,12 +251,12 @@ end
     q
   end
   pg = _ne_sql(build, _NE_PG)
-  @test occursin(r"\(EXISTS \(SELECT 1.*OR NOT EXISTS \(SELECT 1"s, pg[:sql_text])
+  @test occursin(r"\(EXISTS \(SELECT 1.*OR \(NOT EXISTS \(SELECT 1"s, pg[:sql_text])
   @test count("NOT EXISTS (", pg[:sql_text]) == 1
   @test _pg_text_order(pg) == [1, 2]
   for (engine, conn) in (("SQLite", _NE_SL), ("MySQL", _NE_MY))
     insp = _ne_sql(build, conn)
-    @test occursin(r"\(EXISTS \(SELECT 1.*OR NOT EXISTS \(SELECT 1"s, insp[:sql_text])
+    @test occursin(r"\(EXISTS \(SELECT 1.*OR \(NOT EXISTS \(SELECT 1"s, insp[:sql_text])
     assert_marker_count(insp, :sqlite)
     assert_bound_in_text_order(insp, [1, 2])
   end
@@ -225,7 +264,7 @@ end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # NotExists over a subquery declaring its own .with(...) (#1523)
-# Expected SQL: `… AND NOT EXISTS (WITH "wn" AS (SELECT … WHERE year = ?) SELECT 1 FROM result …
+# Expected SQL: `… AND (NOT EXISTS (WITH "wn" AS (SELECT … WHERE year = ?) SELECT 1 FROM result …
 # WHERE "wn".year = ? …)`, the CTE body's value bound where its text sits. Why: `_build_exists_query`
 # renders the nested WITH for `Exists` since #1523; `NotExists` takes the same path, and a lift out of
 # text order binds the wrong values on SQLite and MySQL with no error.
@@ -245,11 +284,11 @@ end
   end
   expected = ["Spanish", 2009, 2010]
   pg = _ne_sql(build, _NE_PG)
-  @test occursin(r"NOT EXISTS \(WITH \"wn\" AS", pg[:sql_text])
+  @test occursin(r"\(NOT EXISTS \(WITH \"wn\" AS", pg[:sql_text])
   @test _pg_text_order(pg) == expected
   for (engine, conn) in (("SQLite", _NE_SL), ("MySQL", _NE_MY))
     insp = _ne_sql(build, conn)
-    @test occursin(r"NOT EXISTS \(WITH [\"`]wn[\"`] AS", insp[:sql_text])
+    @test occursin(r"\(NOT EXISTS \(WITH [\"`]wn[\"`] AS", insp[:sql_text])
     assert_marker_count(insp, :sqlite)
     assert_bound_in_text_order(insp, expected)
   end

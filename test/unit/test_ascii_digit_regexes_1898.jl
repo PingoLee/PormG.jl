@@ -253,9 +253,12 @@ end
   #   `_pg_timestamp(tz)`, LibPQ's `_parse_iso_interval`), whose input is the server's ASCII and whose non-match raises
   #   (a follow-up); introspection, migration headers and the Django importer, which read no stored value.
   @testset "guard: the readers of stored text spell digits [0-9]" begin
+    # `_parse_sqlite_time` holds no regex of its own since #1910: it reads the text with `Models._time_of_text`,
+    # so the regex it reads by, `_TIME_TEXT`, is listed here too, under this guard's wider digit check.
     readers = (
-      "src/Dialect.jl" => ("const _SQLITE_NAIVE_TS", "function _parse_sqlite_date(", "function _parse_sqlite_time(",
+      "src/Dialect.jl" => ("const _SQLITE_NAIVE_TS", "function _parse_sqlite_date(",
                            "const _MYSQL_DATETIME_TEXT", "const _MYSQL_TIME_TEXT", "const _SQLITE_INTERVAL"),
+      "src/Models.jl" => ("const _TIME_TEXT",),
       "ext/PormGMySQLExt.jl" => ("const _DECIMAL_TEXT",),
     )
     regex_literal = r"\br\"(?:[^\"\\]|\\.)*\""

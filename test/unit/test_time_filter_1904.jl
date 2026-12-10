@@ -206,6 +206,29 @@ const TF_FILTERS = (
     end
   end
 
+  # What: two more lefts the walk types as a time: a CTE column projecting the time (`CTE("rt", "time")`), and a
+  #   condition of an `on()` join (`F("raceid__time")` in the ON list).
+  # Expected: `> "9:30"` binds `"09:30:00"` as `> Time(9, 30)` does; a number and a timestamp beside the CTE column
+  #   are refused, located on it ("`CTE("rt", "time")` (time)"). Why: the route follows the left's kind, so a CTE
+  #   column of a time takes the rule too; before #1908 it bound `5` as a number (`$1::bigint`) and `"9:30"` as text.
+  @testset "F comparisons: a CTE time column and an on() condition take the time rule (#1908)" begin
+    cteq(x) = TF_P.objects.with("rt" => TF_R.objects.values("raceid", "time"), join_field = "raceid" => "raceid").
+      filter(PormG.QueryBuilder.CTE("rt", "time") > x).values("pitstopid")
+    onq(x) = TF_P.objects.on("raceid", Q(F("raceid__time") > x)).values("pitstopid", "raceid__year")
+    for engine in keys(TF_ENGINES), mk in (cteq, onq)
+      want = tf_build(engine, () -> mk(Time(9, 30)))
+      got = tf_build(engine, () -> mk("9:30"))
+      @test (engine, mk, want.error, got.error) == (engine, mk, nothing, nothing)
+      @test (engine, mk, got.sql, got.params) == (engine, mk, want.sql, want.params)
+      @test (engine, mk, "09:30:00" in tf_flat(got.params)) == (engine, mk, true)
+    end
+    for engine in keys(TF_ENGINES), x in (5, DateTime(2024, 1, 1, 9))
+      r = tf_build(engine, () -> cteq(x))
+      @test (engine, x, r.error !== nothing && r.error[1] === InvalidValueError) == (engine, x, true)
+      r.error === nothing || @test occursin("`CTE(\"rt\", \"time\")` (time)", r.error[2])
+    end
+  end
+
   # What: each comparison operator with a time value on the left of `F("time")`, against the right-hand form with the
   #   operator mirrored (`x < F` against `F > x`, `x == F` against `F == x`).
   # Expected: the same SQL and parameters on every engine, for a `Time` and for a time string. Why: the left-hand form

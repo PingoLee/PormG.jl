@@ -915,7 +915,8 @@ end
   # TIMESTAMP literal should be represented. Until #1908 the operand's own type decided, so a timestamp
   # against a TIME column bound its canonical UTC text; since #1908 a time-of-day comparison takes the
   # TimeField rule (#1904), which refuses a timestamp before any SQL, located on the column. The
-  # `DateTime` below pins that refusal.
+  # `DateTime` below pins that refusal (a `Date` is refused the same way). The history that follows is why
+  # the case used a `DateTime` when it pinned the bind:
   #
   # The operand is a `DateTime` DELIBERATELY, and a `Date` will not do. Unnarrowed, the kind is
   # `CTime` and `value_formatter(CTime, …)` was `format_text_sql` (`format_time_sql` since #1904, which

@@ -232,11 +232,12 @@ Base.:<=(f::FExpression, operand::_CompareOperand)   = _compare(f, "<=", operand
 # The literal half only, not every `_CompareOperand`: a column handle, a subquery or another expression on
 # the left is its own left side. `String` is split off: a method on `::AbstractString` beside one on a union
 # holding `String` would be ambiguous for a `String` in both directions (the #603 trap below), so the
-# literal methods take `_CompareLiteral` minus `String`, and the `AbstractString` ones normalize a
-# `SubString`/`LazyString` to `String` and build the node from it. `test_f_time_compare_1908.jl` checks that
-# the two together are `_CompareLiteral`, so a member added there cannot be missed here.
-const _CompareLiteralNonText = Union{Integer,Float16,Float32,Float64,Base.UUID,Dates.Time,Dates.Date,Dates.DateTime,
-                                     TimeZones.ZonedDateTime,Dates.Period,Dates.CompoundPeriod}
+# literal methods take `_CompareLiteralNonText` (`types.jl`, which composes `_CompareLiteral` from it and
+# `String`), and the `AbstractString` ones normalize a `SubString`/`LazyString` to `String`.
+#
+# A node is a predicate, not a container value (#541): with a literal first, `x == F(...)` is now a predicate
+# too, so `F(...) in Any[1, 2]` and `[1, 2] == [f, g]`, which compare element first, raise where they answered
+# `false`. `isequal` stays total: its literal-first methods are in the `isequal` block below.
 for (op, mirrored) in ((:(==), "="), (:(!=), "!="), (:(<), ">"), (:(>), "<"), (:(<=), ">="), (:(>=), "<="))
   @eval Base.$op(x::_CompareLiteralNonText, f::FExpression) = _compare(f, $mirrored, x)
   @eval Base.$op(x::AbstractString, f::FExpression) = _compare(f, $mirrored, String(x))
@@ -301,6 +302,11 @@ Base.:<(::FExpression, operand::Missing)    = throw(_unsupported_compare_operand
 Base.isequal(a::FExpression, b::FExpression) = a === b
 Base.isequal(::FExpression, ::Any) = false
 Base.isequal(::FExpression, ::Missing) = false
+# #1908: the literal-first order. Base's `isequal(x, y) = (x == y)::Bool` would now meet the mirrored `==` above
+# and throw; `Dict`/`Set` call `isequal(key, stored)` with the searched key first, so a `Dict{Any}` holding an
+# `F` handle could raise on an `Int` or `String` lookup.
+Base.isequal(::_CompareLiteralNonText, ::FExpression) = false
+Base.isequal(::AbstractString, ::FExpression) = false
 
 # A number on the LEFT of an F expression. `+` and `*` commute, so `n + f` is `f + n`, built by the
 # overloads above. #884: these used to build the node from `f.field_name` themselves. For a bare

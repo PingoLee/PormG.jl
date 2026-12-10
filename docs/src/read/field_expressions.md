@@ -248,14 +248,17 @@ silently evaluates to a `Bool`. To test for `NULL`, filter with `"col__@isnull" 
 
 The literal may also sit on the **left**: `x op F("col")` is `F("col") op′ x` with the operator mirrored, so
 `"9:30" < F("time")` is `F("time") > "9:30"` and `1.5 == F("points")` is `F("points") == 1.5`, with the same SQL
-and the same bound value. Only these literal types mirror; anything else on the left of an `F` (a `Symbol`,
-`nothing`) is Julia's own comparison, which answers `false`.
+and the same bound value. Only these literal types mirror: anything else on the left of an `F` (a `Symbol`,
+`nothing`) is Julia's own comparison, where `==` answers `false` and an ordering raises `MethodError`. Since a
+comparison is an expression, not a `Bool`, so is `F("code") in [1, 2]`, which compares each element with the `F`
+and raises; ask `isequal` (which stays `false` for a literal and an `F`) or `===` to compare handles.
 
-Against a **time** (a `TimeField`, a relation path to one, a `Cast(…, "time")`) a literal follows the rule a
-filter value on a `TimeField` follows: a `Time` or a time-of-day string, bound as the text a write stores, so
-`F("time") > "9:30"` binds `09:30:00` and returns the rows `"time__@gt" => "9:30"` returns. A number, a `Bool`, a
-date, a timestamp or a string that is no time of day raises `InvalidValueError` before any SQL, naming the column
-("Error in filter, field `time` (TIME): …"). See [`TimeField`](../fields.md).
+Against a **time** (a `TimeField`, a relation path to one, a CTE column projecting one, a `Cast(…, "time")`, any
+expression the type walk names a time) a literal follows the rule a filter value on a `TimeField` follows: a `Time`
+or a time-of-day string, bound as the text a write stores, so `F("time") > "9:30"` binds `09:30:00` and returns the
+rows `"time__@gt" => "9:30"` returns. A number, a `Bool`, a date, a timestamp or a string that is no time of day
+raises `InvalidValueError` before any SQL, naming the column or the expression ("Error in filter, field `time`
+(TIME): …", "… field `CTE("rt", "time")` (time): …"). See [`TimeField`](../fields.md).
 
 For a plain column-against-literal test like this one, the suffix form is the idiomatic spelling —
 see [When NOT to Use F](#When-NOT-to-Use-F). Where `F` earns its place is when the *left* side is an

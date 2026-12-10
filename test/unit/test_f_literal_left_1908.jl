@@ -119,3 +119,26 @@ end
   @test (:HAM == F("code")) === false
   @test (nothing == F("code")) === false
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# `isequal` stays total with a literal first; element-first `==` builds a predicate (#541)
+# Expected: `isequal(1, F("code"))` and `isequal("HAM", F("code"))` are `false`; a `Dict{Any}` holding an `F` handle
+# answers `haskey` for thousands of `Int` and `String` keys without raising; `findfirst(isequal(f), Any[1, "HAM"])`
+# is `nothing`. `F("code") in Any[1, 2]`, which asks `1 == F("code")` element first, raises `TypeError`: a node is a
+# predicate, not a container value, the rule #541 settled for the node-first order.
+# Why: Base's `isequal(x, y) = (x == y)::Bool` would meet the mirrored `==` and throw, and `Dict`/`Set` call
+# `isequal(searched_key, stored_key)`, so a lookup could raise whenever two hashes shared their low bits.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "isequal stays total with a literal first (#1908)" begin
+  f = F("code")
+  @test isequal(1, f) === false
+  @test isequal(1.5, f) === false
+  @test isequal("HAM", f) === false
+  @test isequal(SubString("xHAM", 2), f) === false
+  @test isequal(Time(9, 30), f) === false
+  d = Dict{Any,Int}(f => 1)
+  @test !any(k -> haskey(d, k), Any[collect(1:3000); string.(1:300)])
+  @test d[f] == 1
+  @test findfirst(isequal(f), Any[1, "HAM", 2.5]) === nothing
+  @test_throws TypeError f in Any[1, 2]
+end

@@ -23,16 +23,19 @@ a literal, and `filter` then refused that `Bool` with a `FilterError`. The order
 | `"HAM" != F("code")` | `true` | the comparison `"code" != 'HAM'` |
 | `filter(1.5 == F("points"))` | `FilterError`: "Invalid filter argument: a Bool — use a "field" => value pair, …" | the rows `F("points") == 1.5` returns |
 | `:HAM == F("code")`, `nothing == F("code")` | `false` | `false` (unchanged: not a literal type) |
+| `F("code") in Any[1, 2]`, `[1, 2] == [F("a"), F("b")]` | `false` (these compare element first: `1 == F("code")`) | raises `TypeError` (the comparison is an expression, not a `Bool`) |
+| `isequal(1, F("code"))`, a `Dict{Any}` lookup | `false` | `false` (unchanged) |
 
 A time literal on the left takes the `TimeField` rule like one on the right: `"9:30" < F("time")` binds `09:30:00`,
 and a timestamp there raises `InvalidValueError`.
 
 ### How to find the calls to migrate
 
-Code that compares a literal with an `F` expression and uses the answer as a `Bool`:
+Code that compares a literal with an `F` expression and uses the answer as a `Bool`, including a membership test
+(`in`, `∈`) or an array `==` over `F` expressions:
 
 ```
-grep -rnE '[^=!<>]==\s*F\(|!=\s*F\(' --include=*.jl .
+grep -rnE '[^=!<>]==\s*F\(|!=\s*F\(|\bin\b.*F\(' --include=*.jl .
 ```
 
 ### Migrate your app
@@ -45,5 +48,7 @@ grep -rnE '[^=!<>]==\s*F\(|!=\s*F\(' --include=*.jl .
 M.Result.objects.filter(F("points") == 1.5).count()
 M.Result.objects.filter(1.5 == F("points")).count()   # the same query
 
-# A test for "is this the same F handle" compares the handles with `isequal`, never a literal with `==`.
+# A test for "is this the same F handle" asks `isequal` or `===`, never `==` or `in`.
+isequal(handle, F("points"))
+any(h -> h === handle, handles)
 ```

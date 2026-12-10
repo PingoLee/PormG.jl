@@ -80,6 +80,12 @@ left-hand form, `"9:30" < F("time")`, raised `MethodError` everywhere before):
 `F("time")` is refused by the column's formatter like a filter value. A string that names a field
 (`F("time") > "fp1_time"`) still compares two columns.
 
+The rule follows what the comparison's left evaluates to, so it also covers a left with no `TimeField` under it
+that the type walk names a time, such as a CTE column projecting one (`CTE("rt", "time")`) or a
+`Cast(…, "time")`. There a number was bound as a number (`CTE("rt", "time") > 5` bound `5`, as `$1::bigint` on
+PostgreSQL) and a string or a timestamp as before; each is now checked like a filter value, and a refusal names
+the expression ("Error in filter, field `CTE("rt", "time")` (time): …").
+
 ### How to find the calls to migrate
 
 Filters on a `TimeField` with a value that is not a `Time` or a time string, and code that reads the stored text of a

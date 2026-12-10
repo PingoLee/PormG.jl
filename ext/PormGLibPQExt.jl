@@ -250,8 +250,11 @@ end
 #
 # LibPQ.jl#321 is merged but in no release yet. Once one ships it, raise the LibPQ floor to it and
 # delete this block; `test/unit/test_libpq_interval_sign_1568.jl` says which assertions go with it.
+#
+# Digits are `[0-9]`, not LibPQ's `\d` (#1916): one rule for every reader of text (#1898). The server writes
+# ASCII, so no interval it sends reads differently; a text with another digit falls to `LibPQ.pqparse` below.
 
-const _ISO_INTERVAL = r"^P(?:(?<Y>-?\d+)Y)?(?:(?<M>-?\d+)M)?(?:(?<D>-?\d+)D)?(?:T(?:(?<h>-?\d+)H)?(?:(?<m>-?\d+)M)?(?:(?<whole>-?\d+)(?:\.(?<frac>\d{1,9}))?S)?)?$"
+const _ISO_INTERVAL = r"^P(?:(?<Y>-?[0-9]+)Y)?(?:(?<M>-?[0-9]+)M)?(?:(?<D>-?[0-9]+)D)?(?:T(?:(?<h>-?[0-9]+)H)?(?:(?<m>-?[0-9]+)M)?(?:(?<whole>-?[0-9]+)(?:\.(?<frac>[0-9]{1,9}))?S)?)?$"
 
 # The fraction's period: the largest of millisecond, microsecond, nanosecond that holds it exactly,
 # as LibPQ chooses it (`.5` is 500 ms, `.0005` is 500 µs).

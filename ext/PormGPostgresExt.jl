@@ -616,7 +616,9 @@ const _UTC = TimeZones.TimeZone("UTC")
 # `numeric` text: an optional sign, digits, an optional fraction — never an exponent. Built with the
 # three-argument constructor, the one spelling Decimals 0.4 and 0.5 share (Dialect.jl
 # `_parse_sqlite_decimal`), in canonical form: no trailing fractional zeros, never a positive exponent.
-const _NUMERIC_TEXT = r"^(-)?(\d+)(?:\.(\d+))?$"
+# Digits are `[0-9]`, not `\d` (#1916), in this reader and the timestamp ones below: under UCP `\d` matches any
+# Unicode digit, and every reader of text, the server's included, keeps the one rule #1898 set for a caller's value.
+const _NUMERIC_TEXT = r"^(-)?([0-9]+)(?:\.([0-9]+))?$"
 
 function _pg_numeric(s::AbstractString, _registry = nothing)::Decimals.Decimal
   m = match(_NUMERIC_TEXT, s)
@@ -635,8 +637,8 @@ end
 
 # ISO timestamps as the session above renders them. The fraction is truncated to milliseconds, the
 # precision of `DateTime` and of LibPQ.jl's result.
-const _TIMESTAMP_TEXT = r"^(\d{4,})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)(?:\.(\d{1,6}))?$"
-const _TIMESTAMPTZ_TEXT = r"^(\d{4,})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)(?:\.(\d{1,6}))?([+-])(\d\d)(?::(\d\d))?(?::(\d\d))?$"
+const _TIMESTAMP_TEXT = r"^([0-9]{4,})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?$"
+const _TIMESTAMPTZ_TEXT = r"^([0-9]{4,})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,6}))?([+-])([0-9]{2})(?::([0-9]{2}))?(?::([0-9]{2}))?$"
 
 # The milliseconds of a fraction of 1 to 6 digits (the patterns above): its first three digits, padded with zeros on
 # the right. Not through `rpad`, which pads with a `Char` its signature types abstractly, so its `repeat` call had no

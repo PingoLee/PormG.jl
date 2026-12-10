@@ -272,7 +272,7 @@ PormG.backend_mysql_parameter_limit(::_Pool)::Int = min(65535, MySQL.Protocol.Li
 
 function PormG.backend_mysql_version(pool::_Pool)::Int
   text = _version_text(PormG.ConnectionPool.fetch(pool, "SELECT VERSION() AS v"))
-  m = match(r"^(\d+)\.(\d+)\.(\d+)", text)
+  m = match(r"^([0-9]+)\.([0-9]+)\.([0-9]+)", text)
   m === nothing && throw(InvalidConfigurationError("the MySQL server reported a version PormG cannot read"))
   return _version_number(VersionNumber(parse(Int, m[1]), parse(Int, m[2]), parse(Int, m[3])))
 end

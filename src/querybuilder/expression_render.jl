@@ -1845,6 +1845,13 @@ function _set_update_query_operand(operand::Any, field_name::Any, operation::Str
     # #926: a scalar subquery, rendered as the pair spelling renders it — the filter-position arm, so
     # its values bind into the clause the comparison sits in and #194 records nothing.
     return _get_filter_query(operand, instruc)
+  elseif _compares_as_time(operand, field_name, operation, instruc, left_kind)
+    # #1908 — a string or a date/timestamp compared with a TIME: the rule a filter value on a `TimeField` takes
+    # (#1904), through the literal arm's own bind below (the column's `format_time_sql`, `_guarded_format`'s
+    # located refusal), not a copy of it. `F("time") > "9:30"` binds `09:30:00` as `F("time") > Time(9, 30)`
+    # does; a timestamp, a date or a string that is no time of day is refused before any SQL. Ahead of the date
+    # arm, which formats a timestamp by its own type, and of the raw text arm, which bound the string as typed.
+    return _bind_compare_literal(operand, field_name, operation, instruc, left_kind)
   elseif isa(operand, Union{Dates.Date,Dates.DateTime,TimeZones.ZonedDateTime})
     # #494 — a date/timestamp literal on the right of an `F(...)` / `Joined(...)` comparison.
     # #533 added `ZonedDateTime`: it is the third temporal type the `format_*_sql` family binds, and
@@ -1884,100 +1891,7 @@ function _set_update_query_operand(operand::Any, field_name::Any, operation::Str
     return add_parameter!(instruc, formatted_date)
   elseif operation in _COMPARISON_OPERATIONS &&
          isa(operand, Union{Integer,Float16,Float32,Float64,Base.UUID,Dates.Time,Dates.Period,Dates.CompoundPeriod})
-    # #536 — every other `_CompareLiteral` scalar on the right of a COMPARISON, bound the way the
-    # pair spelling binds it: through the rooted column's formatter, with no explicit SQL type. The
-    # column decides, not the value's Julia type — `F("points") == true` on an IntegerField binds
-    # `1` (`format_number_sql(::Bool)`), on a BooleanField `true` (`format_bool_sql`), and a `Float64`
-    # binds `format_number_sql`'s `"1.5"` string rather than the raw `1.5` this used to fall through
-    # to. On PostgreSQL the raw bind survived (the driver adapts it); on SQLite a column whose
-    # formatter produces TEXT compared against a different representation and matched nothing, with
-    # no error — which is why this arm sits ahead of the typed binds below.
-    #
-    # `Bool <: Integer`, so `true`/`false` arrive here too. Ahead of the Integer arm on purpose: that
-    # arm is the ARITHMETIC one (date offsets, bitwise shifts), and only comparisons take this route.
-    #
-    # No column to ask (a nested expression rooted in a function, an unresolvable path): fall back to
-    # the value's own formatter family — still a formatted value, never a raw bind — mirroring what
-    # `_format_date_operand` does one arm up.
-    f = _operand_column_field(field_name, instruc)
-    column_formatter = f === nothing ? nothing : f.formatter
-    # #801: the rooted column decides only while the left still EVALUATES to that column's kind.
-    # `F("date") - F("dob")` is rooted at a DateField and evaluates to a day count, so
-    # `(F("date") - F("dob")) > 30` bound `format_date_sql(30)` — an `InvalidValueError` on both
-    # engines. When the kinds differ, the LEFT's kind decides through the #564 table: a day count has
-    # no formatter there, so the literal falls to its own family below; a sub-day-promoted date is a
-    # timestamp, so `(F("date") + Hour(6)) > 5` still refuses the `5` instead of binding an integer
-    # SQLite would compare against TEXT (always true, silently). A left the build could not type
-    # (`nothing`) keeps the root, as it always has: `(F("date") * 2) > 5` binds exactly as before.
-    if left_kind !== nothing && f !== nothing && left_kind != field_canonical_kind(f)
-      column_formatter = value_formatter(left_kind, instruc.connection)
-    end
-    # #814: an interval left with NO rooted column — `Max(ts) - Min(ts)`, a window difference — has
-    # no column formatter to override, so it falls to the literal's own family below, and a duration
-    # reached `format_number_sql(::Hour)`, a raw `MethodError`. The left's kind names the formatter.
-    left_kind isa CInterval && f === nothing && (column_formatter = value_formatter(left_kind, instruc.connection))
-    # #1083: a DATE PART on the left decides, as it does for the pair spelling — `F("start_at__@hour")
-    # == 25` was bound as a plain number while `"start_at__@hour" => 25` was refused. The part's own
-    # formatter goes to `_guarded_format`, whose operator rule (#1088) holds `=` to the part's range
-    # and lets every other comparison bind its bound; the shape (a `Bool`, a fraction) is checked under
-    # every operator. It is still a NUMBER for the cast below.
-    part = _date_part_formatter(field_name, instruc)
-    part === nothing || (column_formatter = part)
-    # #814: a duration and an interval belong together, in both directions. The kind that decides is
-    # the left's, else the rooted column's — on SQLite only while the left IS that column. Untyped
-    # arithmetic over a DurationField (`F("lap") * 2`) is an interval on PostgreSQL (`interval * 2`),
-    # but on SQLite it is a NUMBER, and a duration bound against it would compare number with text.
-    #   * A duration against anything else has no formatter that can bind it (`format_number_sql`
-    #     has no `::Hour` method, a raw `MethodError`), and no meaning: `F("points") > Hour(1)`.
-    #   * A `Time` against an interval reached `format_duration_sql`, which refuses it with a message
-    #     about durations that never says why a `Time` is not one.
-    rooted_kind = f === nothing ? nothing : field_canonical_kind(f)
-    root_decides = !(field_name isa FExpression && field_name.operation !== nothing) ||
-                   !_interval_as_ms(instruc.connection)
-    decided_kind = left_kind !== nothing ? left_kind : root_decides ? rooted_kind : nothing
-    if operand isa Union{Dates.Period,Dates.CompoundPeriod} && !(decided_kind isa CInterval)
-      throw(QueryBuildError("A duration (a $(typeof(operand))) compares only against an interval — a DurationField, " *
-                            "or the difference of two timestamps. To compare dates, shift one instead: " *
-                            "F(\"date\") + Day(30) > F(\"other_date\")."))
-    elseif operand isa Dates.Time && (decided_kind isa CInterval || rooted_kind isa CInterval)
-      throw(QueryBuildError("A Time is a time of day, not a duration, so it does not compare " *
-                            "against an interval. Write the duration instead: Hour(1), Minute(90), " *
-                            "Hour(1) + Minute(30)."))
-    end
-    formatter = column_formatter !== nothing ? column_formatter :
-                operand isa Base.UUID ? Models.format_uuid_sql :
-                operand isa Dates.Time ? Models.format_text_sql :
-                Models.format_number_sql
-    # The BYTES are the pair path's; the SQL-text cast is not, and deliberately so — but only where
-    # the cast agrees with the column. A numeric literal against a NUMERIC column (its formatter is
-    # `format_number_sql`), or against no resolvable column, keeps the explicit PostgreSQL cast the
-    # raw arms always gave it (`$1::bigint`, `$1::double precision`, pinned by `test_operators.jl`'s
-    # bitwise examples): it is what lets `F("number") > 2.5` compare an integer column against a
-    # double, where an uncast `$1` would be inferred as integer from the column and PostgreSQL would
-    # reject "2.5". Everything else binds UNCAST, like a pair, so PostgreSQL types the parameter from
-    # the column: a `Bool` (its formatted value is the column's — `1` on an IntegerField, `true` on a
-    # BooleanField), a UUID or a Time, and a numeric literal against a text or boolean column —
-    # `F("flag") == 1` binds `true` and must not carry `::bigint` (review of #536 measured the cast
-    # following the LITERAL there: `"flag" = $1::bigint` with `true` bound, a PostgreSQL error).
-    numeric_column = column_formatter === nothing || _unranged(column_formatter) === Models.format_number_sql
-    sql_type = numeric_column && operand isa Union{Integer,Float16,Float32,Float64} && !(operand isa Bool) ?
-               _infer_parameter_sql_type(operand, instruc) : nothing
-    # #576: this arm was unguarded, and the issue listed it as SUSPECTED. Guarded since, and the guard
-    # became load-bearing with #860: `format_text_sql` now refuses anything it cannot render as text
-    # with `InvalidValueError`, so `F("surname") == 1.5` (a float or a UUID against a text column)
-    # reaches it and reports an `InvalidValueError` (a `FilterError` until #971). The pairs this arm can still form against
-    # `format_number_sql` (`::UUID`, `::Time`) have no method; since #1851 the filter walk refuses them before the
-    # formatter (`_format_literal_value`), with the same located `InvalidValueError`.
-    #
-    # `field_name` is in scope, but `f` may be `nothing` (a nested expression, an unresolvable
-    # path) — there the formatter came from the OPERAND's own type above, so the type label comes
-    # from the formatter rather than from a column that was never found. The same when the left's
-    # kind overrode the column's (#801): the column's `type` would name a formatter not used.
-    return _add_formatted_parameter!(instruc,
-      _guarded_format(formatter, operand, operation, field_name,
-                      f !== nothing && formatter === f.formatter ? f.type : _formatter_type_label(formatter),
-                      instruc.connection),
-      sql_type)
+    return _bind_compare_literal(operand, field_name, operation, instruc, left_kind)
   elseif isa(operand, String)
     # Check if it's a field reference
     if _is_field_path(operand, instruc)
@@ -2006,6 +1920,129 @@ function _set_update_query_operand(operand::Any, field_name::Any, operation::Str
     # SECURITY: Use parameterized query for other numeric values
     return _add_typed_parameter!(instruc, operand, _infer_parameter_sql_type(operand, instruc))
   end
+end
+
+# The literal arm's bind (#536), one function since #1908 so the time route above reaches the same code: the
+# rooted column's formatter (or the left's kind, #801), the duration and `Time`-vs-interval refusals (#814), the
+# date-part formatter (#1083), and the located refusal of `_guarded_format`. Positional, as its caller is
+# (#1599 layer 5).
+function _bind_compare_literal(operand::Any, field_name::Any, operation::String, instruc::SQLInstruction,
+                               left_kind::TemporalKind)
+  # #536 — every other `_CompareLiteral` scalar on the right of a COMPARISON, bound the way the
+  # pair spelling binds it: through the rooted column's formatter, with no explicit SQL type. The
+  # column decides, not the value's Julia type — `F("points") == true` on an IntegerField binds
+  # `1` (`format_number_sql(::Bool)`), on a BooleanField `true` (`format_bool_sql`), and a `Float64`
+  # binds `format_number_sql`'s `"1.5"` string rather than the raw `1.5` this used to fall through
+  # to. On PostgreSQL the raw bind survived (the driver adapts it); on SQLite a column whose
+  # formatter produces TEXT compared against a different representation and matched nothing, with
+  # no error — which is why this arm sits ahead of the typed binds below.
+  #
+  # `Bool <: Integer`, so `true`/`false` arrive here too. Ahead of the Integer arm on purpose: that
+  # arm is the ARITHMETIC one (date offsets, bitwise shifts), and only comparisons take this route.
+  #
+  # No column to ask (a nested expression rooted in a function, an unresolvable path): fall back to
+  # the value's own formatter family — still a formatted value, never a raw bind — mirroring what
+  # `_format_date_operand` does one arm up.
+  f = _operand_column_field(field_name, instruc)
+  column_formatter = f === nothing ? nothing : f.formatter
+  # #801: the rooted column decides only while the left still EVALUATES to that column's kind.
+  # `F("date") - F("dob")` is rooted at a DateField and evaluates to a day count, so
+  # `(F("date") - F("dob")) > 30` bound `format_date_sql(30)` — an `InvalidValueError` on both
+  # engines. When the kinds differ, the LEFT's kind decides through the #564 table: a day count has
+  # no formatter there, so the literal falls to its own family below; a sub-day-promoted date is a
+  # timestamp, so `(F("date") + Hour(6)) > 5` still refuses the `5` instead of binding an integer
+  # SQLite would compare against TEXT (always true, silently). A left the build could not type
+  # (`nothing`) keeps the root, as it always has: `(F("date") * 2) > 5` binds exactly as before.
+  if left_kind !== nothing && f !== nothing && left_kind != field_canonical_kind(f)
+    column_formatter = value_formatter(left_kind, instruc.connection)
+  end
+  # #814: an interval left with NO rooted column — `Max(ts) - Min(ts)`, a window difference — has
+  # no column formatter to override, so it falls to the literal's own family below, and a duration
+  # reached `format_number_sql(::Hour)`, a raw `MethodError`. The left's kind names the formatter.
+  left_kind isa CInterval && f === nothing && (column_formatter = value_formatter(left_kind, instruc.connection))
+  # #1908: the same for a time with no rooted column (`Cast(Max(…), "time")`): the time rule, not the text
+  # formatter a `Time` fell back to below, and a string or a timestamp reaches it through `_compares_as_time`.
+  left_kind isa CTime && f === nothing && (column_formatter = value_formatter(left_kind, instruc.connection))
+  # #1083: a DATE PART on the left decides, as it does for the pair spelling — `F("start_at__@hour")
+  # == 25` was bound as a plain number while `"start_at__@hour" => 25` was refused. The part's own
+  # formatter goes to `_guarded_format`, whose operator rule (#1088) holds `=` to the part's range
+  # and lets every other comparison bind its bound; the shape (a `Bool`, a fraction) is checked under
+  # every operator. It is still a NUMBER for the cast below.
+  part = _date_part_formatter(field_name, instruc)
+  part === nothing || (column_formatter = part)
+  # #814: a duration and an interval belong together, in both directions. The kind that decides is
+  # the left's, else the rooted column's — on SQLite only while the left IS that column. Untyped
+  # arithmetic over a DurationField (`F("lap") * 2`) is an interval on PostgreSQL (`interval * 2`),
+  # but on SQLite it is a NUMBER, and a duration bound against it would compare number with text.
+  #   * A duration against anything else has no formatter that can bind it (`format_number_sql`
+  #     has no `::Hour` method, a raw `MethodError`), and no meaning: `F("points") > Hour(1)`.
+  #   * A `Time` against an interval reached `format_duration_sql`, which refuses it with a message
+  #     about durations that never says why a `Time` is not one.
+  rooted_kind = f === nothing ? nothing : field_canonical_kind(f)
+  root_decides = !(field_name isa FExpression && field_name.operation !== nothing) ||
+                 !_interval_as_ms(instruc.connection)
+  decided_kind = left_kind !== nothing ? left_kind : root_decides ? rooted_kind : nothing
+  if operand isa Union{Dates.Period,Dates.CompoundPeriod} && !(decided_kind isa CInterval)
+    throw(QueryBuildError("A duration (a $(typeof(operand))) compares only against an interval — a DurationField, " *
+                          "or the difference of two timestamps. To compare dates, shift one instead: " *
+                          "F(\"date\") + Day(30) > F(\"other_date\")."))
+  elseif operand isa Dates.Time && (decided_kind isa CInterval || rooted_kind isa CInterval)
+    throw(QueryBuildError("A Time is a time of day, not a duration, so it does not compare " *
+                          "against an interval. Write the duration instead: Hour(1), Minute(90), " *
+                          "Hour(1) + Minute(30)."))
+  end
+  formatter = column_formatter !== nothing ? column_formatter :
+              operand isa Base.UUID ? Models.format_uuid_sql :
+              operand isa Dates.Time ? Models.format_text_sql :
+              Models.format_number_sql
+  # The BYTES are the pair path's; the SQL-text cast is not, and deliberately so — but only where
+  # the cast agrees with the column. A numeric literal against a NUMERIC column (its formatter is
+  # `format_number_sql`), or against no resolvable column, keeps the explicit PostgreSQL cast the
+  # raw arms always gave it (`$1::bigint`, `$1::double precision`, pinned by `test_operators.jl`'s
+  # bitwise examples): it is what lets `F("number") > 2.5` compare an integer column against a
+  # double, where an uncast `$1` would be inferred as integer from the column and PostgreSQL would
+  # reject "2.5". Everything else binds UNCAST, like a pair, so PostgreSQL types the parameter from
+  # the column: a `Bool` (its formatted value is the column's — `1` on an IntegerField, `true` on a
+  # BooleanField), a UUID or a Time, and a numeric literal against a text or boolean column —
+  # `F("flag") == 1` binds `true` and must not carry `::bigint` (review of #536 measured the cast
+  # following the LITERAL there: `"flag" = $1::bigint` with `true` bound, a PostgreSQL error).
+  numeric_column = column_formatter === nothing || _unranged(column_formatter) === Models.format_number_sql
+  sql_type = numeric_column && operand isa Union{Integer,Float16,Float32,Float64} && !(operand isa Bool) ?
+             _infer_parameter_sql_type(operand, instruc) : nothing
+  # #576: this arm was unguarded, and the issue listed it as SUSPECTED. Guarded since, and the guard
+  # became load-bearing with #860: `format_text_sql` now refuses anything it cannot render as text
+  # with `InvalidValueError`, so `F("surname") == 1.5` (a float or a UUID against a text column)
+  # reaches it and reports an `InvalidValueError` (a `FilterError` until #971). The pairs this arm can still form against
+  # `format_number_sql` (`::UUID`, `::Time`) have no method; since #1851 the filter walk refuses them before the
+  # formatter (`_format_literal_value`), with the same located `InvalidValueError`.
+  #
+  # `field_name` is in scope, but `f` may be `nothing` (a nested expression, an unresolvable
+  # path) — there the formatter came from the OPERAND's own type above, so the type label comes
+  # from the formatter rather than from a column that was never found. The same when the left's
+  # kind overrode the column's (#801): the column's `type` would name a formatter not used.
+  return _add_formatted_parameter!(instruc,
+    _guarded_format(formatter, operand, operation, field_name,
+                    f !== nothing && formatter === f.formatter ? f.type : _formatter_type_label(formatter),
+                    instruc.connection),
+    sql_type)
+end
+
+# #1908: whether a literal compared with this left is a time-of-day comparison. The left is a time when the
+# walk says so (`left_kind`, the kind `_render_left_typed` read: a `TimeField`, a relation path to one, a
+# `Cast(…, "time")`), or, with no kind from the walk, when the comparison is over a bare column whose field is a
+# `TimeField`. Only a string that names no field and a date or timestamp take this route: a `Time`, a number or
+# a `Bool` already reach the literal arm, and a field path is a column.
+function _compares_as_time(operand::Any, field_name::Any, operation::String, instruc::SQLInstruction,
+                           left_kind::TemporalKind)::Bool
+  operation in _COMPARISON_OPERATIONS || return false
+  operand isa Union{String,_TemporalLiteral} || return false
+  if !(left_kind isa CTime)
+    left_kind === nothing || return false
+    field_name isa FExpression && field_name.operation !== nothing && return false
+    f = _operand_column_field(field_name, instruc)
+    (f !== nothing && field_canonical_kind(f) isa CTime) || return false
+  end
+  return !(operand isa String && _is_field_path(operand, instruc))
 end
 
 # `add_parameter!(instruc, formatted; sql_type)` for a formatter's answer, untyped, at its concrete type (#1599 layer 5),

@@ -912,7 +912,11 @@ end
   end
 
   # The literal binder's narrowing: a TIME column has nothing useful to say about how a DATE or
-  # TIMESTAMP literal should be represented, so the operand's own type decides.
+  # TIMESTAMP literal should be represented. Until #1908 the operand's own type decided, so a timestamp
+  # against a TIME column bound its canonical UTC text; since #1908 a time-of-day comparison takes the
+  # TimeField rule (#1904), which refuses a timestamp before any SQL, located on the column. The
+  # `DateTime` below pins that refusal (a `Date` is refused the same way). The history that follows is why
+  # the case used a `DateTime` when it pinned the bind:
   #
   # The operand is a `DateTime` DELIBERATELY, and a `Date` will not do. Unnarrowed, the kind is
   # `CTime` and `value_formatter(CTime, …)` was `format_text_sql` (`format_time_sql` since #1904, which
@@ -922,11 +926,13 @@ end
   # `format_text_sql` gives `"1991-10-06T14:30:00"` and `format_timezone_sql` the canonical
   # `"1991-10-06T14:30:00.000+00:00"`. Measured, after a first version of this case proved unable to
   # fail under mutation.
-  @testset "a timestamp literal against a TIME column binds by its own type" begin
+  @testset "a timestamp literal against a TIME column is refused, located on the column (#1908)" begin
     q = FD.Fd_result.objects
     q.values("id")
     q.filter(F("at") == _FD_DATETIME)
-    @test _fd_params(q; conn = _FD_SL) == Any[_FD_TS_TEXT]
+    e = try; _fd_params(q; conn = _FD_SL); nothing; catch err; err; end
+    @test e isa PormG.InvalidValueError
+    @test occursin("field `at` (TIME)", sprint(showerror, e)) && occursin("type DateTime", sprint(showerror, e))
   end
 end
 

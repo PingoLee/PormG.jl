@@ -1252,8 +1252,13 @@ const _TemporalLiteral = Union{Dates.Date, Dates.DateTime, TimeZones.ZonedDateTi
 # conflation #494 was about — the #25 ARITHMETIC operands (`_DurationOperand`) still are not this
 # union, and `Interval` is not in it. A duration against anything that is not an interval is refused
 # by the literal arm with a `QueryBuildError`, rather than reaching a formatter with no method for it.
-const _CompareLiteral = Union{Integer,Float16,Float32,Float64,String,Base.UUID,Dates.Time,Dates.Date,Dates.DateTime,TimeZones.ZonedDateTime,
-                              Dates.Period,Dates.CompoundPeriod}
+#
+# #1908 names the vocabulary minus `String` (`_CompareLiteralNonText`): a literal on the LEFT of an `F` comparison
+# takes it, beside a method on `::AbstractString`, which a union holding `String` would make ambiguous (the #603
+# trap in `operators.jl`). Composed here, so the two cannot drift apart.
+const _CompareLiteralNonText = Union{Integer,Float16,Float32,Float64,Base.UUID,Dates.Time,Dates.Date,Dates.DateTime,
+                                     TimeZones.ZonedDateTime,Dates.Period,Dates.CompoundPeriod}
+const _CompareLiteral = Union{_CompareLiteralNonText,String}
 const _ColumnHandle   = Union{SQLTypeCTE,SQLTypeJoined}
 # #926 — the third kind of operand: a scalar `Subquery(...)`, one value per row like a column handle,
 # but rendered as `(SELECT …)` with its own bound values — the filter-position render

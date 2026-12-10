@@ -40,7 +40,8 @@ import PormG.Models
 Race::Models.ModelType = Models.Model("race",
   raceid = Models.IDField(),
   year = Models.IntegerField(),
-  time = Models.TimeField(null = true))
+  time = Models.TimeField(null = true),
+  started = Models.DateTimeField(null = true))
 Pit_stops::Models.ModelType = Models.Model("pit_stops",
   pitstopid = Models.IDField(),
   raceid = Models.ForeignKey("Race", pk_field = "raceid"),
@@ -93,6 +94,10 @@ const TF_FILTERS = (
   relation_path = x -> TF_P.objects.filter("raceid__time__@gt" => x),
   having_alias  = x -> TF_R.objects.values("year", "m" => Max("time")).filter("m__@gt" => x),
   f_compare     = x -> TF_R.objects.filter(F("time") > x),
+  # #1908: the literal on the left, a relation path through `F`, and both together.
+  f_compare_left     = x -> TF_R.objects.filter(x < F("time")),
+  f_relation_path    = x -> TF_P.objects.filter(F("raceid__time") > x),
+  f_relation_left    = x -> TF_P.objects.filter(x <= F("raceid__time")),
 )
 
 @testset "A TimeField filter value passes the write's time rule and binds the text a write stores (#1904)" begin
@@ -146,7 +151,6 @@ const TF_FILTERS = (
       @test (engine, name, want.error) == (engine, name, nothing)
       want.error === nothing || continue
       @test (engine, name, "09:30:00" in tf_flat(want.params)) == (engine, name, true)
-      name === :f_compare && continue   # a string beside `F` is a text literal, bound as typed (a follow-up of #1904)
       for x in ("9:30", "09:30", "09:30:00.000")
         got = tf_build(engine, () -> mk(x))
         @test (engine, name, x, got.sql, got.params) == (engine, name, x, want.sql, want.params)
@@ -163,18 +167,79 @@ const TF_FILTERS = (
   @testset "a value the write refuses is refused in every position, located on the field" begin
     for engine in keys(TF_ENGINES), (name, mk) in pairs(TF_FILTERS),
         x in ("25:99", "not a time", "٠٩:٣٠", 5, 5.0, true, DateTime(2024, 1, 1, 9, 30))
-      # Beside `F`, a string is a text literal and a timestamp takes the date-operand arm (`test_f_date_operands.jl`
-      # pins it): both bind as before, a follow-up of #1904.
-      name === :f_compare && x isa Union{AbstractString, DateTime} && continue
+      # Beside `F` too, since #1908: a string or a timestamp compared with a time takes the same rule.
       r = tf_build(engine, () -> mk(x))
       ok = r.error !== nothing && r.error[1] === InvalidValueError
       @test (engine, name, x, ok) == (engine, name, x, true)
       ok || continue
       located = name === :having_alias  ? occursin("the `m` projection alias (time)", r.error[2]) :
-                name === :relation_path ? occursin("field `raceid__time` (TIME)", r.error[2]) :
+                name in (:relation_path, :f_relation_path, :f_relation_left) ?
+                                          occursin("field `raceid__time` (TIME)", r.error[2]) :
                                           occursin("field `time` (TIME)", r.error[2])
       @test (engine, name, x, located) == (engine, name, x, true)
       x isa AbstractString && @test !occursin(x, r.error[2])
+    end
+  end
+
+  # What: a time-of-day comparison through `F` whose left the type walk names a time without a `TimeField` under it:
+  #   `Cast("started", "time")` on PostgreSQL and MySQL (SQLite refuses a cast to time, #822); and a string that names
+  #   a field.
+  # Expected: `Cast(…) > "9:30"` binds `"09:30:00"`, the same SQL and parameters as `Cast(…) > Time(9, 30)`, and a
+  #   timestamp there is refused with `InvalidValueError` before any SQL; `F("time") > "year"` still compares two
+  #   columns and binds nothing. Why: #1908 routes by the left's kind, not by a column's field, and a string that names
+  #   a field is a column in every comparison.
+  @testset "F comparisons: a left the walk types as a time, and a field name, under the time rule (#1908)" begin
+    for engine in (:pg, :my)
+      want = tf_build(engine, () -> TF_R.objects.filter(PormG.Functions.Cast("started", "time") > Time(9, 30)))
+      got = tf_build(engine, () -> TF_R.objects.filter(PormG.Functions.Cast("started", "time") > "9:30"))
+      @test (engine, want.error, got.error) == (engine, nothing, nothing)
+      @test (engine, got.sql, got.params) == (engine, want.sql, want.params)
+      @test (engine, "09:30:00" in tf_flat(got.params)) == (engine, true)
+      bad = tf_build(engine, () -> TF_R.objects.filter(PormG.Functions.Cast("started", "time") > DateTime(2024, 1, 1, 9)))
+      @test (engine, bad.error !== nothing && bad.error[1] === InvalidValueError) == (engine, true)
+      bad.error === nothing || @test occursin("type DateTime", bad.error[2])
+    end
+    for engine in keys(TF_ENGINES)
+      r = tf_build(engine, () -> TF_R.objects.filter(F("time") > "year"))
+      @test (engine, r.error, isempty(r.params)) == (engine, nothing, true)
+      @test (engine, occursin(r"\.[\"`]year[\"`]", r.sql)) == (engine, true)
+    end
+  end
+
+  # What: two more lefts the walk types as a time: a CTE column projecting the time (`CTE("rt", "time")`), and a
+  #   condition of an `on()` join (`F("raceid__time")` in the ON list).
+  # Expected: `> "9:30"` binds `"09:30:00"` as `> Time(9, 30)` does; a number and a timestamp beside the CTE column
+  #   are refused, located on it ("`CTE("rt", "time")` (time)"). Why: the route follows the left's kind, so a CTE
+  #   column of a time takes the rule too; before #1908 it bound `5` as a number (`$1::bigint`) and `"9:30"` as text.
+  @testset "F comparisons: a CTE time column and an on() condition take the time rule (#1908)" begin
+    cteq(x) = TF_P.objects.with("rt" => TF_R.objects.values("raceid", "time"), join_field = "raceid" => "raceid").
+      filter(PormG.QueryBuilder.CTE("rt", "time") > x).values("pitstopid")
+    onq(x) = TF_P.objects.on("raceid", Q(F("raceid__time") > x)).values("pitstopid", "raceid__year")
+    for engine in keys(TF_ENGINES), mk in (cteq, onq)
+      want = tf_build(engine, () -> mk(Time(9, 30)))
+      got = tf_build(engine, () -> mk("9:30"))
+      @test (engine, mk, want.error, got.error) == (engine, mk, nothing, nothing)
+      @test (engine, mk, got.sql, got.params) == (engine, mk, want.sql, want.params)
+      @test (engine, mk, "09:30:00" in tf_flat(got.params)) == (engine, mk, true)
+    end
+    for engine in keys(TF_ENGINES), x in (5, DateTime(2024, 1, 1, 9))
+      r = tf_build(engine, () -> cteq(x))
+      @test (engine, x, r.error !== nothing && r.error[1] === InvalidValueError) == (engine, x, true)
+      r.error === nothing || @test occursin("`CTE(\"rt\", \"time\")` (time)", r.error[2])
+    end
+  end
+
+  # What: each comparison operator with a time value on the left of `F("time")`, against the right-hand form with the
+  #   operator mirrored (`x < F` against `F > x`, `x == F` against `F == x`).
+  # Expected: the same SQL and parameters on every engine, for a `Time` and for a time string. Why: the left-hand form
+  #   is the right-hand node built mirrored (#1908); a mirror table with one operator wrong would compare the wrong way
+  #   and return the complement of the rows asked for, silently.
+  @testset "a time on the left of F is the right-hand comparison, mirrored (#1908)" begin
+    mirrors = ((==, ==), (!=, !=), (<, >), (>, <), (<=, >=), (>=, <=))
+    for engine in keys(TF_ENGINES), (left_op, right_op) in mirrors, x in (Time(9, 30), "9:30")
+      a = tf_build(engine, () -> TF_R.objects.filter(left_op(x, F("time"))))
+      b = tf_build(engine, () -> TF_R.objects.filter(right_op(F("time"), x)))
+      @test (engine, left_op, x, a.error, a.sql, a.params) == (engine, left_op, x, nothing, b.sql, b.params)
     end
   end
 

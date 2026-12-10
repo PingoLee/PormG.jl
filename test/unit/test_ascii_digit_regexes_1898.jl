@@ -75,15 +75,19 @@ end
 #   * `r"""…"""`, over as many lines as it takes;
 #   * `Regex(…)`, over as many lines as its balanced parentheses take, as each string literal inside it — a
 #     concatenation `Regex("…" * x * "…")` is read piece by piece, a `raw"…"` piece as it is written.
-# A line that is only a comment is not source. Each regex comes back with the line (of `text`) it starts on.
-const ASC_DIGIT_SPELLING = r"\\d|\[:digit:\]|\\p\{N"   # `\d`, and the other spellings UCP reads as any Unicode digit
+# A line that is only a comment is not source. Each regex comes back as (the line of `text` it starts on, its source,
+# the line it ends on); every string of one `Regex(…)` ends where the call does.
+# `\d`, and the other spellings UCP reads as any Unicode digit: `[[:digit:]]`, `[[:alnum:]]`, `\pN`, `\p{N…}` (PCRE2
+# matches a property name loosely, so `\p{nd}` too), `\p{Xan}`, and `[^\D]`. (`\w` reads Unicode digits too, but it
+# reads letters as well, and no listed reader spells it; a reader that needs it would say so here.)
+const ASC_DIGIT_SPELLING = r"\\d|\[:digit:\]|\[:alnum:\]|\\pN|\\p\{[Nn]|\\p\{Xan\}|\[\^\\D\]"
 const ASC_STRING_PIECE = r"\braw\"(?:[^\"\\]|\\.)*\"|\"\"\"[\s\S]*?\"\"\"|\"(?:[^\"\\]|\\.)*\""
-function asc_regex_sources(text::AbstractString)::Vector{Tuple{Int,String}}
+function asc_regex_sources(text::AbstractString)::Vector{Tuple{Int,String,Int}}
   # Comment-only lines become empty, so line numbers still count the original lines.
   src = join((startswith(lstrip(l), "#") ? "" : l for l in split(text, '\n')), '\n')
   line_at(i) = count(==('\n'), SubString(src, 1, prevind(src, i))) + 1
-  out = Tuple{Int,String}[]
-  for m in eachmatch(r"\br\"\"\"[\s\S]*?\"\"\"|\br\"(?:[^\"\\\n]|\\.)*\"|\bRegex\(", src)
+  out = Tuple{Int,String,Int}[]
+  for m in eachmatch(r"\br\"\"\"[\s\S]*?\"\"\"|\br\"(?:[^\"\\]|\\.)*\"|\bRegex\(", src)
     if m.match == "Regex("
       # The argument list: up to the parenthesis that closes this one, skipping string literals.
       i, depth = m.offset + ncodeunits(m.match), 1
@@ -98,23 +102,31 @@ function asc_regex_sources(text::AbstractString)::Vector{Tuple{Int,String}}
         i = nextind(src, i)
       end
       args = SubString(src, m.offset, prevind(src, i))
+      last_line = line_at(prevind(src, i))
       for piece in eachmatch(ASC_STRING_PIECE, args)
-        push!(out, (line_at(m.offset + piece.offset - 1), String(piece.match)))
+        push!(out, (line_at(m.offset + piece.offset - 1), String(piece.match), last_line))
       end
     else
-      push!(out, (line_at(m.offset), String(m.match)))
+      first_line = line_at(m.offset)
+      push!(out, (first_line, String(m.match), first_line + count(==('\n'), m.match)))
     end
   end
   return out
 end
 # The text of the top-level definition opening with `anchor` in `lines`: from that line to the next line that starts
-# at column 0 (a function's `end`, or the next statement). `nothing` unless exactly one line opens with it.
+# at column 0 (a function's `end`, or the next statement), and on to the end of any regex that opens inside it, so a
+# `r"""…"""` or `Regex(…)` whose body sits at column 0 is read whole. `nothing` unless exactly one line opens
+# with it.
 function asc_definition(lines::Vector{String}, anchor::AbstractString)
   hits = findall(l -> startswith(l, anchor), lines)
   length(hits) == 1 || return nothing
   next = something(findnext(l -> !isempty(l) && !isspace(first(l)), lines, hits[1] + 1), length(lines) + 1)
-  stop = next <= length(lines) && startswith(lines[next], "end") ? next : next - 1
-  return join(lines[hits[1]:stop], '\n')
+  stop = (next <= length(lines) && startswith(lines[next], "end") ? next : next - 1) - hits[1] + 1   # lines in the span
+  for (line, _, last_line) in asc_regex_sources(join(lines[hits[1]:end], '\n'))
+    line > stop && break
+    stop = max(stop, last_line)
+  end
+  return join(lines[hits[1]:(hits[1] + stop - 1)], '\n')
 end
 # An anchor-listed guard over `root`: (the definitions not found once, the regexes each definition holds, the
 # offending regexes).
@@ -443,7 +455,22 @@ end
     got = asc_regex_sources(text)
     @test first.(got) == [1, 2, 3, 6, 7, 8, 8, 9]
     @test [occursin(ASC_DIGIT_SPELLING, rx) for (_, rx) in got] == [true, false, true, true, false, true, false, true]
+    # Where each ends: a three-line `r"""…"""` on line 5, every piece of a two-line `Regex(…)` on line 8.
+    @test getindex.(got, 3) == [1, 2, 5, 6, 8, 8, 8, 9]
+    # A body at column 0 is part of its definition: the anchor scan reads it (review of this follow-up).
+    flush = ["const _X = r\"\"\"", "^(\\d+)", "\"\"\"x", "const _Y = Regex(\"^([0-9]+)\" *", "\"(\\\\d)\")", "f() = 1"]
+    mktempdir() do root
+      write(joinpath(root, "x.jl"), join(flush, '\n'))
+      scan = asc_anchor_scan(root, ("x.jl" => ("const _X", "const _Y"),))
+      @test scan.missing_defs == String[] && length(scan.offenders) == 2
+    end
+    # A single-quoted `r"…"` that spans lines is read too.
+    @test getindex.(asc_regex_sources("const Z = r\"^(\n\\d+)\""), 2) == ["r\"^(\n\\d+)\""]
+    for spelled in ("\\pN", "\\p{nd}", "\\p{Nd}", "\\p{Xan}", "[^\\D]", "[[:alnum:]]", "[[:digit:]]", "\\d")
+      @test (spelled, occursin(ASC_DIGIT_SPELLING, spelled)) == (spelled, true)
+    end
+    @test !occursin(ASC_DIGIT_SPELLING, "[0-9]+\\.[0-9]*")
     # A string inside the arguments that holds a parenthesis does not end the argument list early.
-    @test last.(asc_regex_sources("Regex(\"(\" * \"\\\\d)\")")) == ["\"(\"", "\"\\\\d)\""]
+    @test getindex.(asc_regex_sources("Regex(\"(\" * \"\\\\d)\")"), 2) == ["\"(\"", "\"\\\\d)\""]
   end
 end

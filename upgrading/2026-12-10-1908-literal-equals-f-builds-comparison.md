@@ -32,7 +32,8 @@ a literal, and `filter` then refused that `Bool` with a `FilterError`. The order
 | `"Brazilian" != Joined("d", "nationality")` | `true` | the comparison `Joined("d", "nationality") != "Brazilian"` |
 | `5 < Joined("d", "number")`, `1.5 < Max("points")` | `MethodError` (`isless`) | the comparison `Joined("d", "number") > 5`, `Max("points") > 1.5` (an aggregate or a window in `filter` is refused as on the right) |
 | `:HAM == F("code")`, `nothing == CTE("g", "n")` | `false` | `false` (unchanged: not a literal type) |
-| `F("code") in Any[1, 2]`, `[1, 2] == [F("a"), F("b")]`, the same with a `Joined`, `CTE` or function | `false` (these compare element first: `1 == F("code")`) | raises `TypeError` (the comparison is an expression, not a `Bool`) |
+| `F("code") in Any[1, 2]`, `findfirst(==(F("code")), Any[1, 2])`, `any`/`count` with `==(e)`, the same with a `Joined`, `CTE` or function | `false` / `nothing` / `0` (these compare element first: `1 == F("code")`) | raises `TypeError` (the comparison is an expression, not a `Bool`) |
+| `[1, 2] == [F("a"), F("b")]` (an array `==` with expressions in it) | `false` | raises `MethodError` (`!(::FExpression)`: the array `==` negates each element's comparison) |
 | `isequal(1, F("code"))`, `isequal(1, Lower("code"))`, a `Dict{Any}` lookup | `false` | `false` (unchanged) |
 
 A time literal on the left takes the `TimeField` rule like one on the right: `"9:30" < F("time")`,
@@ -42,7 +43,8 @@ and a timestamp there raises `InvalidValueError`.
 ### How to find the calls to migrate
 
 Code that compares a literal with an `F`, `Joined`, `CTE` or function expression and uses the answer as a `Bool`,
-including a membership test (`in`, `∈`) or an array `==` over such expressions. The second pattern lists the
+including a membership test (`in`, `∈`), a search with `==(e)` (`findfirst`, `any`, `count`) or an array `==` over such
+expressions. The second pattern lists the
 function calls to check by hand (any PormG function on the right of `==`/`!=`):
 
 ```

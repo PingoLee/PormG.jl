@@ -88,10 +88,11 @@ for f in test/integration/db_sl/connection.yml \
          test/integration/db_sl/migrations; do
   copy "$MAIN/$f" "$WT/$f"
 done
-# The integration Manifest only when the worktree has none: a re-run keeps the worktree's own (an
-# update made here, or the resolve step 5 did), instead of putting the main checkout's back.
+# The integration Manifest only when the worktree has none: a re-run keeps the one there (an update
+# made here, the resolve step 5 did, or the copy `.worktreeinclude` made when the worktree was
+# created) instead of putting the main checkout's back. Step 5 resolves whichever it is.
 if [[ -e "$WT/test/integration/Manifest.toml" ]]; then
-  echo "  = test/integration/Manifest.toml (the worktree's own, kept)"
+  echo "  = test/integration/Manifest.toml (already present, kept)"
 else
   copy "$MAIN/test/integration/Manifest.toml" "$WT/test/integration/Manifest.toml"
 fi
@@ -138,15 +139,18 @@ echo "instantiating (julia --project=.) ..."
 julia --project="$WT" -e 'import Pkg; Pkg.instantiate()'
 STEP="instantiate the integration environment"
 echo "instantiating (julia --project=test/integration) ..."
-# The Manifest copied in step 2 was resolved for the MAIN checkout's commit. When that checkout is
-# behind (or ahead of) this worktree, the copy does not fit: `Pkg.instantiate()` refuses ("X is a
-# direct dependency, but does not appear in the manifest"), or — when the drift is in PormG's own
+# The Manifest from step 2 (or from `.worktreeinclude`) was resolved for the MAIN checkout's
+# commit. When that checkout is behind (or ahead of) this worktree, the copy does not fit:
+# `Pkg.instantiate()` refuses ("X is a direct dependency, but does not appear in the manifest"),
+# or — when the drift is in PormG's own
 # Project.toml (a raised [compat] floor, a dependency added or dropped), which the integration
 # Project reaches only through its [sources] path — instantiates the old versions without a word,
 # because `Pkg.is_manifest_current` hashes the integration Project alone. So the env is always
 # resolved for THIS worktree's Project files: `Pkg.resolve()` keeps the copy's versions where they
-# fit, and takes seconds against a populated depot. When a pinned version no longer fits (resolve
-# never relaxes a pin), the copy is removed and the env is resolved afresh, loudly.
+# fit, and takes seconds against a populated depot (Pkg prints "No packages added…" when nothing
+# moves). When a pinned version no longer fits (resolve never relaxes a pin: `ResolverError`), the
+# Manifest is removed and `Pkg.instantiate()` resolves the env afresh, updating the registry first,
+# loudly. Any other error is left to raise, and the guidance below prints.
 #
 # Not fatal: this env is the heavier one (LibPQ needs a working system libpq) and `set -e`
 # would abort provisioning after the copies but before the cleanup and the guidance below,
@@ -162,12 +166,11 @@ julia --project="$WT/test/integration" -e '
   try
     Pkg.resolve()
   catch err
-    err isa Union{Pkg.Types.PkgError, Pkg.Resolve.ResolverError} || rethrow()
-    println(stderr, "  ! the test/integration Manifest does not resolve for this worktree'"'"'s Project files")
+    err isa Pkg.Resolve.ResolverError || rethrow()
+    println(stderr, "  ! the test/integration Manifest pins versions this worktree'"'"'s Project files no longer allow")
     println(stderr, "    (copied from a main checkout on another commit?): ", first(sprint(showerror, err), 400))
     println(stderr, "    removing it and resolving afresh (the main checkout'"'"'s copy is untouched)")
     rm(manifest; force = true)
-    Pkg.resolve()
   end
   Pkg.instantiate()' || {
   echo "  ! test/integration instantiate FAILED — single-file test runs will not work until"

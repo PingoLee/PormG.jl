@@ -110,9 +110,9 @@ Exists(query::SQLObjectHandler) = ExistsObject(query=query)
 
 The negated [`Exists`](@ref): renders as `(NOT EXISTS (SELECT 1 … LIMIT 1))`, true when the subquery
 has no row. The parentheses keep it one operand where it is compared (a filter on its projection
-alias): `NOT` binds looser than `=` or `IN`. It is usable everywhere `Exists` is — a positional filter predicate (alone, next to
-pairs, inside [`Qor`](@ref)), a projected boolean in `values`, correlated with [`OuterRef`](@ref) —
-and renders the subquery's own `.with(...)` the same way.
+alias): `NOT` binds looser than `=` or `IN`. It is usable everywhere `Exists` is — a positional
+filter predicate (alone, next to pairs, inside [`Qor`](@ref)), a projected boolean in `values`,
+correlated with [`OuterRef`](@ref) — and renders the subquery's own `.with(...)` the same way.
 
 ```julia
 # Drivers who never won a race

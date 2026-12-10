@@ -142,3 +142,154 @@ end
   @test findfirst(isequal(f), Any[1, "HAM", 2.5]) === nothing
   @test_throws TypeError f in Any[1, 2]
 end
+
+# ═════════════════════════════════════════════════════════════════════════════
+# The same mirror for `Joined(...)`, `CTE(...)` and a function on the right (follow-up of #1908)
+#
+# #1908 mirrored a literal on the left of `F` only; `x == Joined(…)`, `x == CTE(…)` and `x == Lower(…)` still
+# answered Base's `false`, and an ordering raised `MethodError`. One rule now covers every expression that takes a
+# comparison on its left (`_LiteralMirrored`): the left-hand form calls the right-hand method with the operator
+# mirrored, so each family's own checks run (a handle's `desc` refusal, the aggregate and window refusals).
+# ═════════════════════════════════════════════════════════════════════════════
+import PormG.QueryBuilder: Joined, CTE, Lower, Abs, Cast, Max, Rank, WindowOver
+
+# A query over the result, with the expression's context declared: the joined copy `o` (the same model, joined on
+# its id, so every column kind of `FLL_CASES` is there) and the CTE `g` projecting `column`.
+function fll_ctx(column::String, cond)
+  q = FLL_R.objects
+  q.cjoin_on(FLL_R, alias = "o", on = [Joined("o", "resultid") == F("resultid")])
+  body = FLL_R.objects
+  body.values("resultid", column)
+  q.with("g" => body, join_field = "resultid" => "resultid", join_type = "INNER")
+  q.values("resultid")
+  q.filter(cond)
+  return q
+end
+# What a build gives: (sql, params), or the error's type and message when it raises.
+function fll_outcome(engine::Symbol, column::String, mk)
+  try
+    fll_build(engine, () -> fll_ctx(column, mk()))
+  catch e
+    e isa PormG.PormGError || rethrow()
+    (typeof(e), sprint(showerror, e))
+  end
+end
+# Each family as a function of the column: a joined-copy column, a CTE column.
+const FLL_HANDLES = (("Joined", c -> Joined("o", c)), ("CTE", c -> CTE("g", c)))
+# A function per kind of value it returns, with a literal of that kind: (label, column for the CTE, expression,
+# literal). `Max` (an aggregate) and `Rank` (a window) are refused in a filter; the refusal must be the right-hand
+# form's.
+const FLL_FUNCTIONS = (
+  ("Lower", "code", () -> Lower("code"), "ham"),
+  ("Abs(grid)", "grid", () -> Abs("grid"), 3),
+  ("Abs(points)", "points", () -> Abs("points"), 1.5),
+  ("Cast(started, time) text", "started", () -> Cast("started", "time"), "9:30"),
+  ("Cast(started, time) Time", "started", () -> Cast("started", "time"), Time(9, 30)),
+  ("Cast(started, date)", "started", () -> Cast("started", "date"), Date(2009, 3, 29)),
+  ("Max(points)", "points", () -> Max("points"), 1.5),
+  ("Rank", "points", () -> Rank(over = WindowOver(order_by = ["points"])), 1),
+)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A literal on the left of a column handle or a function is the right-hand form, mirrored
+# Expected: for each literal kind, each operator and each engine, `x op Joined("o", c)` / `x op CTE("g", c)` render
+#   the SQL and bind the parameters of `Joined("o", c) op′ x` / `CTE("g", c) op′ x`; for each function, `x op fn` is
+#   `fn op′ x`, or raises the same error (the aggregate and window refusals).
+# Why: before, `x == Joined(…)` was Base's `false`, which `filter` refused naming a `Bool`, and `x < Lower(…)` was a
+#   `MethodError`; one wrong mirror entry would return the complement of the rows asked for, with no error.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a literal on the left of Joined, CTE and a function is the right-hand form, mirrored (#1908 follow-up)" begin
+  for engine in keys(FLL_ENGINES), (column, x) in FLL_CASES, (left_op, right_op) in FLL_MIRRORS,
+      (family, handle) in FLL_HANDLES
+    a = fll_outcome(engine, column, () -> left_op(x, handle(column)))
+    b = fll_outcome(engine, column, () -> right_op(handle(column), x))
+    @test (engine, family, column, x, left_op, a) == (engine, family, column, x, left_op, b)
+    @test (engine, family, column, x, left_op, a isa NamedTuple) == (engine, family, column, x, left_op, true)
+  end
+  for engine in keys(FLL_ENGINES), (label, column, fn, x) in FLL_FUNCTIONS, (left_op, right_op) in FLL_MIRRORS
+    a = fll_outcome(engine, column, () -> left_op(x, fn()))
+    b = fll_outcome(engine, column, () -> right_op(fn(), x))
+    @test (engine, label, left_op, a) == (engine, label, left_op, b)
+  end
+  # The row functions build; the aggregate and the window are refused in a filter, on the left as on the right.
+  for (label, column, fn, x) in FLL_FUNCTIONS
+    got = fll_outcome(:pg, column, () -> x < fn())
+    builds = !(label in ("Max(points)", "Rank"))
+    @test (label, got isa NamedTuple) == (label, builds)
+  end
+  # The node: the right-hand family's, with the operator mirrored.
+  for (family, handle) in FLL_HANDLES
+    node = 5 < handle("grid")
+    @test (family, node isa FLL_QB.FExpression, node.operation, node.operand) == (family, true, ">", 5)
+    @test (family, isequal(node.field_name, handle("grid"))) == (family, true)
+  end
+  @test ("ham" == Lower("code")).operation == "="
+  @test (Max("points") >= 1.5).aggregate && (1.5 <= Max("points")).aggregate
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A time on the left of a time-kind handle or function takes the TimeField rule, as on the right (#1904)
+# Expected: `"9:30" < Joined("o", "time")`, `"9:30" < CTE("g", "time")` and `"9:30" < Cast("started", "time")` bind
+#   `09:30:00`, the parameters of the right-hand form; a `DateTime` on the left raises the right-hand form's
+#   `InvalidValueError`, on every engine. SQLite has no time cast, so there `Cast(…, "time")` is refused by its
+#   capability check (#822) on either side, as on the right.
+# Why: the left-hand form reaches the right-hand method, so #1904's rule applies wherever the right-hand form is
+#   time-kind; a string compared as typed matched the wrong rows on SQLite.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a time on the left of a time-kind handle or function takes the TimeField rule (#1908 follow-up)" begin
+  timeish = (("Joined", "time", () -> Joined("o", "time")), ("CTE", "time", () -> CTE("g", "time")),
+             ("Cast", "started", () -> Cast("started", "time")))
+  for engine in keys(FLL_ENGINES), (label, column, e) in timeish
+    a = fll_outcome(engine, column, () -> "9:30" < e())
+    b = fll_outcome(engine, column, () -> e() > "9:30")
+    @test (engine, label, a) == (engine, label, b)
+    d = fll_outcome(engine, column, () -> DateTime(2009, 3, 29, 6) < e())
+    @test (engine, label, d) == (engine, label, fll_outcome(engine, column, () -> e() > DateTime(2009, 3, 29, 6)))
+    if engine === :sl && label == "Cast"
+      @test (a isa Tuple && a[1] === PormG.BackendCapabilityError && occursin("cannot cast to \"time\"", a[2]))
+      @test d == a
+    else
+      @test (engine, label, a isa NamedTuple && "09:30:00" in string.(a.params)) == (engine, label, true)
+      @test (engine, label, d isa Tuple && d[1] === PormG.InvalidValueError) == (engine, label, true)
+    end
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A handle with `desc = true` on the right of a literal is refused as on the left; other types still reach Base
+# Expected: `5 < Joined("o", "grid"; desc = true)` and `5 < CTE("g", "grid"; desc = true)` raise the `QueryBuildError`
+#   the right-hand form raises; `:HAM == Joined(…)`, `nothing == CTE(…)` and `:x == Lower(…)` are still `false`.
+# Why: the mirror runs the right-hand method, so its refusal comes with it; and only the comparison vocabulary is
+#   mirrored, so no Base `==` on another type is shadowed.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "desc handles are refused on the right of a literal; other types still reach Base (#1908 follow-up)" begin
+  catch_err(f) = try; f(); nothing; catch e; (typeof(e), sprint(showerror, e)); end
+  for h in (Joined("o", "grid"; desc = true), CTE("g", "grid"; desc = true))
+    left, right = catch_err(() -> 5 < h), catch_err(() -> h > 5)
+    @test left !== nothing && left[1] === PormG.QueryBuildError && left == right
+  end
+  @test (:HAM == Joined("o", "code")) === false
+  @test (nothing == CTE("g", "code")) === false
+  @test (:x == Lower("code")) === false
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# `isequal` stays total with a literal first, for every family (#541)
+# Expected: `isequal(literal, e)` is `false` for a handle and a function; a `Dict{Any}` keyed by them answers
+#   `haskey` for thousands of `Int` and `String` keys without raising; `e in Any[1, 2]` raises `TypeError`.
+# Why: `Dict` calls `isequal(searched_key, stored_key)`, and Base's fallback would meet the mirrored `==` and throw.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "isequal stays total with a literal first, for every family (#1908 follow-up)" begin
+  es = Any[Joined("o", "code"), CTE("g", "code"), Lower("code"), Max("points"),
+           Rank(over = WindowOver(order_by = ["points"]))]
+  for e in es
+    T = nameof(typeof(e))
+    @test (T, isequal(1, e), isequal(1.5, e), isequal("HAM", e), isequal(SubString("xHAM", 2), e),
+           isequal(Time(9, 30), e)) == (T, false, false, false, false, false)
+    @test (T, findfirst(isequal(e), Any[1, "HAM", 2.5])) == (T, nothing)
+    @test_throws TypeError e in Any[1, 2]
+  end
+  d = Dict{Any,Int}(e => i for (i, e) in enumerate(es))
+  @test !any(k -> haskey(d, k), Any[collect(1:3000); string.(1:300)])
+  @test all(d[e] == i for (i, e) in enumerate(es))
+end

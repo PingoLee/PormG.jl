@@ -223,26 +223,6 @@ Base.:<(f::FExpression, operand::_CompareOperand)    = _compare(f, "<", operand)
 Base.:>=(f::FExpression, operand::_CompareOperand)   = _compare(f, ">=", operand)
 Base.:<=(f::FExpression, operand::_CompareOperand)   = _compare(f, "<=", operand)
 
-# #1908 — a LITERAL on the left (`"9:30" < F("time")`, `1.5 == F("points")`) builds the same node as the
-# right-hand form with the operator mirrored: `x < F(c)` is `F(c) > x`, `x == F(c)` is `F(c) == x`. One node,
-# so it takes the same bind, the same checks and renders the same SQL: a time literal meets #1904's rule
-# through the right-hand path, not through a copy of it. SQLAlchemy is the prior art (its reflected operators,
-# `5 < column` is `column > 5`).
-#
-# The literal half only, not every `_CompareOperand`: a column handle, a subquery or another expression on
-# the left is its own left side. `String` is split off: a method on `::AbstractString` beside one on a union
-# holding `String` would be ambiguous for a `String` in both directions (the #603 trap below), so the
-# literal methods take `_CompareLiteralNonText` (`types.jl`, which composes `_CompareLiteral` from it and
-# `String`), and the `AbstractString` ones normalize a `SubString`/`LazyString` to `String`.
-#
-# A node is a predicate, not a container value (#541): with a literal first, `x == F(...)` is now a predicate
-# too, so `F(...) in Any[1, 2]` and `[1, 2] == [f, g]`, which compare element first, raise where they answered
-# `false`. `isequal` stays total: its literal-first methods are in the `isequal` block below.
-for (op, mirrored) in ((:(==), "="), (:(!=), "!="), (:(<), ">"), (:(>), "<"), (:(<=), ">="), (:(>=), "<="))
-  @eval Base.$op(x::_CompareLiteralNonText, f::FExpression) = _compare(f, $mirrored, x)
-  @eval Base.$op(x::AbstractString, f::FExpression) = _compare(f, $mirrored, String(x))
-end
-
 # #536 — a right-hand side OUTSIDE `_CompareOperand` used to fall through to `Base.==` (identity)
 # and evaluate to a bare `Bool`, which `filter(...)` then reported as *"Invalid filter argument:
 # false"* — naming a value the user never wrote (#530's complaint, on every type the union omits).
@@ -253,7 +233,7 @@ end
 # comparison at all.
 #
 # These refusals cover the expression-on-the-LEFT forms. A literal on the left is the mirrored methods
-# above (#1908); any other type on the left of an `FExpression` still reaches Base's fallback (`==`
+# at the end of the comparison families (#1908); any other type on the left of an `FExpression` still reaches Base's fallback (`==`
 # answers `false`, an ordering raises `MethodError`): a `(::Any, ::FExpression)` method would collide with
 # every left-typed `==` in Base. The node-as-container question (`isequal`/`in`) these methods sit beside
 # is settled by #541 — see the `isequal` block below.
@@ -302,11 +282,6 @@ Base.:<(::FExpression, operand::Missing)    = throw(_unsupported_compare_operand
 Base.isequal(a::FExpression, b::FExpression) = a === b
 Base.isequal(::FExpression, ::Any) = false
 Base.isequal(::FExpression, ::Missing) = false
-# #1908: the literal-first order. Base's `isequal(x, y) = (x == y)::Bool` would now meet the mirrored `==` above
-# and throw; `Dict`/`Set` call `isequal(key, stored)` with the searched key first, so a `Dict{Any}` holding an
-# `F` handle could raise on an `Int` or `String` lookup.
-Base.isequal(::_CompareLiteralNonText, ::FExpression) = false
-Base.isequal(::AbstractString, ::FExpression) = false
 
 # A number on the LEFT of an F expression. `+` and `*` commute, so `n + f` is `f + n`, built by the
 # overloads above. #884: these used to build the node from `f.field_name` themselves. For a bare
@@ -581,6 +556,38 @@ Base.:<(::_ComparedFunction, operand::Missing)    = throw(_unsupported_compare_o
 Base.isequal(a::_ComparedFunction, b::_ComparedFunction) = a === b
 Base.isequal(::_ComparedFunction, ::Any) = false
 Base.isequal(::_ComparedFunction, ::Missing) = false
+
+# #1908 — a LITERAL on the left (`"9:30" < F("time")`, `1.5 == F("points")`, `"senna" == Lower("surname")`,
+# `5 < Joined("r", "grid")`) builds the right-hand form with the operator mirrored: `x < e` is `e > x`,
+# `x == e` is `e == x`. It is the right-hand method itself that runs, so the node, the bind, the checks and the
+# SQL are the right-hand form's: a time literal meets #1904's rule wherever the right-hand form does (a
+# `TimeField`, a relation path or a CTE column over one, `Cast(…, "time")`), a handle with `desc = true` is
+# refused as it is on the left, and a function keeps its aggregate flag. SQLAlchemy is the prior art (its
+# reflected operators, `5 < column` is `column > 5`).
+#
+# One rule for every expression that takes a comparison on its left: `F`, the two column handles and the
+# functions. They share no supertype (`SQLTypeF`, `SQLTypeJoined`, `SQLTypeCTE` and `SQLTypeFunction` are
+# siblings, and each holds other types too), so the union names exactly the five. #1908 shipped it for `F`
+# alone, and `Joined`/`CTE`/the functions still answered Base's `false` or raised `MethodError`.
+#
+# The literal half only, not every `_CompareOperand`: a column handle, a subquery or another expression on
+# the left is its own left side. `String` is split off: a method on `::AbstractString` beside one on a union
+# holding `String` would be ambiguous for a `String` in both directions (the #603 trap above), so the
+# literal methods take `_CompareLiteralNonText` (`types.jl`, which composes `_CompareLiteral` from it and
+# `String`), and the `AbstractString` ones normalize a `SubString`/`LazyString` to `String`.
+#
+# A node is a predicate, not a container value (#541): with a literal first, `x == e` is a predicate too, so
+# `e in Any[1, 2]` and `[1, 2] == [e1, e2]`, which compare element first, raise where they answered `false`.
+# `isequal` stays total: `Dict`/`Set` call `isequal(key, stored)` with the searched key first, and Base's
+# `isequal(x, y) = (x == y)::Bool` would meet the mirrored `==` and throw, so a `Dict{Any}` holding an
+# expression could raise on an `Int` or `String` lookup.
+const _LiteralMirrored = Union{FExpression,JoinedReference,CTEReference,_ComparedFunction}
+for (op, mirror) in ((:(==), :(==)), (:(!=), :(!=)), (:(<), :(>)), (:(>), :(<)), (:(<=), :(>=)), (:(>=), :(<=)))
+  @eval Base.$op(x::_CompareLiteralNonText, e::_LiteralMirrored) = Base.$mirror(e, x)
+  @eval Base.$op(x::AbstractString, e::_LiteralMirrored) = Base.$mirror(e, String(x))
+end
+Base.isequal(::_CompareLiteralNonText, ::_LiteralMirrored) = false
+Base.isequal(::AbstractString, ::_LiteralMirrored) = false
 
 
 # ---

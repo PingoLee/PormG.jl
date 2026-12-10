@@ -1,10 +1,11 @@
 ## A `TimeField` filter value is checked like a write and bound as the text a write stores; a string write stores that text too (#1904)
 
 - **Version**: Unreleased
-- **PormG ref**: #1904 ; `src/Models.jl` (`format_time_sql`), `src/models/fields.jl` (`TimeField`), `src/value_repr.jl` (`value_formatter(::CTime)`), `src/querybuilder/value_validation.jl` (`_validate_time_value`)
+- **PormG ref**: #1904 ; `src/Models.jl` (`format_time_sql`), `src/models/fields.jl` (`TimeField`), `src/value_repr.jl` (`value_formatter(::CTime)`), `src/querybuilder/value_validation.jl` (`_validate_time_value`), `src/Dialect.jl` (`_parse_sqlite_time`, #1910)
 - **Recorded**: 2026-12-09
 - **Severity**: behavior change. Filter values that reached the server are refused before any SQL; on SQLite a filter
-  spelled differently from the stored text returns different rows, and a string write stores a different text.
+  spelled differently from the stored text returns different rows, a string write stores a different text, and a read of
+  a time with more than three fraction digits returns a `Time` where it returned a `String`.
 
 ### What changed
 
@@ -45,6 +46,20 @@ and are unchanged. A write's refusals are unchanged, except their message: a str
 "invalid time format; expected …" (it was "invalid time format") and an out-of-range one "invalid time of day; …"
 (it was "the value could not be formatted (ArgumentError)").
 
+On SQLite a stored time **reads back** as the `Time` that was written, whatever its fraction (#1910). The reader read
+the text with `Time(::String)`, which takes at most three fraction digits, so a `Time` written with microseconds or
+nanoseconds, stored as `09:30:00.123456` or `09:30:00.123456789`, came back as that `String`, and `list(T)` with a
+`Time` field could not build the row. The reader now reads the text with the write's own parser:
+
+| SQLite stored text | read before | read now |
+|---|---|---|
+| `09:30:00`, `09:30:00.123` | `Time` | `Time` (unchanged) |
+| `09:30:00.123456` | the `String` `"09:30:00.123456"` | `Time(9, 30, 0, 123, 456)` |
+| `09:30:00.123456789` | the `String` | `Time(9, 30, 0, 123, 456, 789)` |
+| text that is no time of day (`25:99`) | the `String` | the `String` (unchanged) |
+
+PostgreSQL and MySQL read a time through their drivers and are unchanged.
+
 A time string may carry up to nine fraction digits, so `"09:30:00.123456"` (a microsecond time PostgreSQL or MySQL
 returned, passed back as text) filters as `Time(9, 30, 0, 123, 456)` does; a write of it, which raised, now writes it.
 `"24:00"`, which PostgreSQL's TIME accepts, is refused: a Julia `Time` cannot hold it.
@@ -62,9 +77,8 @@ grep -rn "TimeField" --include=*.jl .
 ```
 
 then each filter on those columns. Rows a SQLite app wrote before from a string spelled otherwise (`"9:30"`) keep
-that text, which a filter no longer matches; rewrite them once, reading each as a `Time`. A stored text the SQLite
-reader cannot read as a `Time` (more than three fraction digits) comes back as a `String`; the loop below leaves it, to
-be fixed by hand.
+that text, which a filter no longer matches; rewrite them once, reading each as a `Time`. Code that handled a
+microsecond time read back on SQLite as a `String` now gets a `Time`.
 
 ### Migrate your app
 

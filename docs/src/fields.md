@@ -1196,6 +1196,10 @@ M.Race.objects.filter("time__@range" => ("5:30", "6:30")).count()   # the races 
 M.Race.objects.filter("time__@gt" => 6).list()                      # InvalidValueError: a number has no unit
 ```
 
+On SQLite the stored text reads back as the `Time` that was written, every fraction digit included:
+`Time(9, 30, 0, 123, 456)` is stored as `09:30:00.123456` and read as `Time(9, 30, 0, 123, 456)`, also by a
+typed read (`list(T)` with a `Time` field). A stored text that is no time of day comes back as it is.
+
 ```julia
 # Facility hours
 Team_store::Models.ModelType = Models.Model(

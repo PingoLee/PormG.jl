@@ -82,6 +82,7 @@ import PormG.Models: Migration, get_model_pk_field, format_model_name, field_db_
 # mask it inverts. `normalize_sqlite_datetime_string` stays in `Models` because it is also on the
 # WRITE path (`validate_timezone`) — this module only consumes it.
 import PormG.Models: normalize_sqlite_datetime_string, parse_zoned_timestamp
+import PormG.Models: _time_of_text   # #1910: the one reading of a time string, the write's and this reader's
 import PormG: Models   # #1130: the duration readers MySQL's BIGINT-of-microseconds formatter shares
 # #742: declared table CHECKs, and the ownership marker rendered beside each one.
 import PormG.Models: declared_check_constraints, CheckConstraint
@@ -405,19 +406,16 @@ end
     _parse_sqlite_time(v) -> Union{Time, typeof(v)}
 
 The READ half of `TimeField`'s formatter on SQLite. That formatter, `Models.format_time_sql` (#1904),
-writes `string(::Time)` for a `Time` and for a time string alike, which `Time(::String)` reads back up
-to three fraction digits; a longer fraction reads back as its text. A row written before it, from a
-string spelled otherwise (`"9:30"`), still parses here.
+writes `string(::Time)` for a `Time` and for a time string alike, up to nine fraction digits, and this
+reads the text with the formatter's own field parser (`Models._time_of_text`), so every value a write
+stores reads back as the `Time` it was (#1910). `Time(::String)` reads at most three fraction digits,
+so a microsecond time came back as its text. A row written before #1904, from a string spelled
+otherwise (`"9:30"`), still parses here, and any other text comes back as it is.
 """
 function _parse_sqlite_time(v::Any)
     v isa AbstractString || return v
-    occursin(r"^[0-9]{1,2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?$", v) || return v
-    try
-      return Time(v)
-    catch e
-      (e isa InterruptException || e isa StackOverflowError) && rethrow()
-      return v
-    end
+    t = _time_of_text(v isa String ? v : String(v))
+    return t isa Time ? t : v
 end
 
 """

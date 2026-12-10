@@ -5211,23 +5211,33 @@ const _TIME_TEXT = r"^([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?
 # `Time` holds nanoseconds, and `string(::Time)` writes up to nine, so `format_time_sql(string(t))` is `string(t)`
 # for every `t`. `Dates.Time(h, m, s, ms, µs, ns)` checks each range, so `"25:99"` and `"24:00"` are refused (a
 # `Time` has no 24:00, though PostgreSQL's TIME has).
-function _format_time_text(s::String)::String
+#
+# The one reading of a time string, for the write and filter rule below and for SQLite's reader of the stored
+# text (`Dialect._parse_sqlite_time`, #1910), so a value a write stores always reads back. It returns the `Time`,
+# or why it has none: `:format` for a string that is not `HH:MM[:SS[.f…]]`, `:range` for a field out of range.
+function _time_of_text(s::String)::Union{Dates.Time,Symbol}
   m = match(_TIME_TEXT, s)
-  m === nothing &&
-    throw(InvalidValueError("invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fffffffff", :format))
+  m === nothing && return :format
   fraction = m.captures[4]
   ns = fraction === nothing ? 0 : parse(Int, rpad(fraction, 9, '0'))
   seconds = m.captures[3]
-  t = try
+  return try
     Dates.Time(parse(Int, m.captures[1]), parse(Int, m.captures[2]), seconds === nothing ? 0 : parse(Int, seconds),
                ns ÷ 1_000_000, (ns ÷ 1_000) % 1_000, ns % 1_000)
   catch e
     (e isa InterruptException || e isa StackOverflowError) && rethrow()
     e isa ArgumentError || rethrow()
-    # The constructor's own text names the field's value, so it is replaced, not kept (#971).
-    throw(InvalidValueError("invalid time of day; hours run 0-23 and minutes and seconds 0-59", :format))
+    :range
   end
-  return string(t)
+end
+
+function _format_time_text(s::String)::String
+  t = _time_of_text(s)
+  t isa Dates.Time && return string(t)
+  t === :format &&
+    throw(InvalidValueError("invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fffffffff", :format))
+  # The constructor's own text names the field's value, so it is replaced, not kept (#971).
+  throw(InvalidValueError("invalid time of day; hours run 0-23 and minutes and seconds 0-59", :format))
 end
 
 @noinline _string_other(@nospecialize(s))::String = String(s)

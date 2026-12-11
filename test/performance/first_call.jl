@@ -77,6 +77,9 @@
 ##   uoc         Driver.objects.update_or_create("code" => "HAM"; defaults = Pair{String,Any}[…]) (#1854)
 ##   create      Status.objects.create("status" => …)
 ##   bulk_insert bulk_insert(Status.objects, [(status = …,), (status = …,)])
+##   bulk_insert_ret        the same with returning = ["statusid"] (#671): ids allocated ahead, rows read back
+##   bulk_insert_typed      the same with returning = @NamedTuple{statusid::Int64} (#1836); `n/a` on a checkout
+##                          without the typed form
 ##   bulk_update bulk_update(Result.objects, [(resultid = 1, points = …), …]; columns, match_on)
 ##   count       Result.objects.filter("points__@gte" => 1.0).count()
 ##   join2       Result.objects.filter("raceid__circuitid__country" => "Italy").values(two-hop columns).list()
@@ -91,7 +94,7 @@
 ## (an API it does not have) shows `n/a`, and the child's error is in its log.
 ##
 ## Duration: a child costs Julia's start, the `using`, the configuration and the call, 5–40 s depending on
-## the driver set. The default run (4 sets × 10 shapes × 3 processes × 2 checkouts, 240 children) took
+## the driver set. The default run, when it had 10 shapes (4 sets × 10 shapes × 3 processes × 2 checkouts, 240 children), took
 ## 139 min on a Ryzen 7 5825U with `--precompile` (~7 min per checkout and round of it).
 ##
 ## Measure on a quiet machine: nothing else heavy running, the load average in the header and the TSV.
@@ -104,7 +107,8 @@
 
 using Dates, Printf, Statistics, TOML
 
-const SHAPES = ["typed", "untyped", "list0", "uoc", "create", "bulk_insert", "bulk_update", "count", "join2", "cte"]
+const SHAPES = ["typed", "untyped", "list0", "uoc", "create", "bulk_insert", "bulk_insert_ret", "bulk_insert_typed",
+                "bulk_update", "count", "join2", "cte"]
 const DRIVER_PKGS = Dict("sqlite" => "SQLite", "postgres" => "Postgres", "libpq" => "LibPQ", "mysql" => "MySQL")
 const DRIVER_UUIDS = Dict("SQLite" => "0aa819cd-b072-5ff4-a722-6bc24af294d9",
                           "Postgres" => "8f23287e-300e-4f50-bc2b-9f1dfe95da84",
@@ -259,6 +263,7 @@ end
 # ── Shapes ───────────────────────────────────────────────────────────────────────────────────────
 
 const RaceNT = NamedTuple{(:raceid, :name), Tuple{Int64, String}}
+const StatusIdNT = NamedTuple{(:statusid,), Tuple{Int64}}
 
 function run_shape(PormG, M, shape::String, tag::String)
   if shape == "typed"
@@ -278,6 +283,12 @@ function run_shape(PormG, M, shape::String, tag::String)
     return M.Status.objects.create("status" => "first call $(tag)")
   elseif shape == "bulk_insert"
     return PormG.bulk_insert(M.Status.objects, [(status = "bulk a $(tag)",), (status = "bulk b $(tag)",)])
+  elseif shape == "bulk_insert_ret"
+    return PormG.bulk_insert(M.Status.objects, [(status = "ret a $(tag)",), (status = "ret b $(tag)",)];
+                             returning = ["statusid"])
+  elseif shape == "bulk_insert_typed"
+    return PormG.bulk_insert(M.Status.objects, [(status = "typed a $(tag)",), (status = "typed b $(tag)",)];
+                             returning = StatusIdNT)
   elseif shape == "bulk_update"
     return PormG.bulk_update(M.Result.objects, [(resultid = 1, points = 25.0), (resultid = 2, points = 18.0)];
                              columns = ["points"], match_on = ["resultid"])

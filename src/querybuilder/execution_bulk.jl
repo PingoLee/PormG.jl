@@ -766,13 +766,38 @@ function _allocate_pg_ids(model::PormGModel, connection::PormGPostgres, pk_field
   FROM generate_series(1, $(count_placeholder))
   ORDER BY 1
   """
-  rows = fetch(connection, sql, parameters) |> Tables.rowtable
+  # A typed read into one `bigint` cell per id on PormG's own pools (#1836, #1599 layer 7), as the sequence resync's
+  # catalog reads are (`_get_owned_sequence_name`): piped through `Tables.rowtable`, the row's type was decided at
+  # run time, and the trimmed Postgres.jl `bulk_insert(returning = T)` raised `MethodError(|>, …)` there.
+  ids = _decodes_rows(connection) ? _pg_reserved_ids(connection, sql, parameters) :
+                                    _pg_reserved_ids_undecoded(connection, sql, parameters)
   # `nextval(NULL)` is NULL: the column has no sequence or identity (a key declared `IDField()` over a
   # plain integer column). Refused here, never as a `MethodError` from the `Int64` vector below.
-  any(row -> ismissing(row.reserved_id) || row.reserved_id === nothing, rows) &&
+  ids === nothing &&
     throw(QueryBuildError("allocate_primary_keys: PostgreSQL found no sequence or identity behind the " *
       "primary key $(pk_field) of model $(model.name), so it has no ids to allocate. Supply the key in the " *
       "table, or declare it IDField(generated = false)."))
+  return ids
+end
+
+# The reserved ids, or `nothing` when any is NULL.
+const _PgReservedIdRow = NamedTuple{(:reserved_id,), Tuple{Union{Missing, Int64}}}
+function _pg_reserved_ids(connection::PormGPostgres, sql::String, parameters)::Union{Nothing, Vector{Int64}}
+  rows = fetch(connection, sql; params = parameters,
+    _decode = _RowDecoder{_PgReservedIdRow}((NO_READ_PARSER,), _TypedReadSite("allocate_primary_keys", "reserved_id")),
+  )::Vector{_PgReservedIdRow}
+  ids = Vector{Int64}(undef, length(rows))
+  for i in eachindex(rows)
+    id = rows[i].reserved_id
+    id === missing && return nothing
+    ids[i] = id::Int64
+  end
+  return ids
+end
+# The read as it was, for a pool `_decodes_rows` does not list. Behind `@noinline`: the result's type is the pool's own.
+@noinline function _pg_reserved_ids_undecoded(@nospecialize(connection), sql::String, parameters)::Union{Nothing, Vector{Int64}}
+  rows = fetch(connection, sql, parameters) |> Tables.rowtable
+  any(row -> ismissing(row.reserved_id) || row.reserved_id === nothing, rows) && return nothing
   return Int64[row.reserved_id for row in rows]
 end
 
@@ -794,6 +819,28 @@ end
 # one isn't already active (#88), and the create() path (execution_write.jl) reaches here only
 # when get_sqlite_reserved_primary_key_max returned non-nothing, which already implies a
 # transaction open on this connection (the overlay is read from that pool's context, #838).
+# The allocation's starting cell (`MAX(candidate)`), read as a one-field typed read on PormG's own pools (#1836),
+# as it was on any other (`_decodes_on_fetch`). The cell is the value the driver read, `missing` for NULL.
+const _SQLiteMaxIdRow = NamedTuple{(:max_id,), Tuple{Any}}
+function _sqlite_allocation_max(settings::PormGSettings, sql::String)
+  _decodes_on_fetch(settings) || return _sqlite_allocation_max_undecoded(settings, sql)
+  rows = fetch(settings, sql; _decode = _sqlite_one_cell_decoder(_SQLiteMaxIdRow, "allocate_primary_keys", "max_id"))::Vector{_SQLiteMaxIdRow}
+  return first(rows).max_id
+end
+@noinline _sqlite_allocation_max_undecoded(settings, sql::String) = first(fetch(settings, sql) |> Tables.rowtable).max_id
+
+# The last id allocated, from that cell: 0 for NULL (an empty table, no sequence row), the integer it holds, or `nothing`
+# when it holds no 64-bit integer. The answer `ismissing(x) || isnothing(x) || (x isa Real && isinteger(x) && typemin(Int64)
+# <= x <= typemax(Int64))` and `Int64(x)` gave, at the cell's type; any other type takes those calls.
+@noinline function _sqlite_allocation_base(@nospecialize(max_id))::Union{Nothing, Int64}
+  (max_id === missing || max_id === nothing) && return Int64(0)
+  max_id isa Int64 && return max_id
+  max_id isa Float64 && return (isinteger(max_id) && typemin(Int64) <= max_id <= typemax(Int64)) ? Int64(max_id) : nothing
+  return _sqlite_allocation_base_other(max_id)
+end
+@noinline _sqlite_allocation_base_other(@nospecialize(max_id))::Union{Nothing, Int64} =
+  (max_id isa Real && isinteger(max_id) && typemin(Int64) <= max_id <= typemax(Int64)) ? Int64(max_id) : nothing
+
 function _allocate_sqlite_ids(model::PormGModel, connection::PormGSQLite, pk_field::String, n::Int, settings::PormGSettings)
   safe_table = Models.model_table_name(model)
   safe_table_name = safe_table_identifier(safe_table, connection)
@@ -809,20 +856,20 @@ function _allocate_sqlite_ids(model::PormGModel, connection::PormGSQLite, pk_fie
     $(sequence_arm)
   ) AS allocation_state
   """
-  result = fetch(settings, sql) |> Tables.rowtable
-  max_id = first(result).max_id
   # #1393: a key PormG did not create can hold a non-integer (a REAL key declared `IDField()` by hand,
   # or text). There is no next integer after it, so the call is refused here, never as `InexactError`.
   # inspectdb declares such a key `IDField(generated = false)`, which `allocate_primary_keys` refuses
   # before this read.
-  (ismissing(max_id) || isnothing(max_id) ||
-   (max_id isa Real && isinteger(max_id) && typemin(Int64) <= max_id <= typemax(Int64))) ||
+  # Typed (#1836, #1599 layer 7): the cell is read as a one-field typed read, as `_update_sequence`'s is, and
+  # classified at its type (`_sqlite_allocation_base`). Piped through `Tables.rowtable`, the row's type was
+  # decided at run time, and the trimmed `bulk_insert(returning = T)` raised `MethodError(|>, …)` there; `Int64`
+  # of the untyped cell, and the overlay's untyped read of the `Int64`s it stores, made the ids `Any`.
+  base = _sqlite_allocation_base(_sqlite_allocation_max(settings, sql))
+  base === nothing &&
     throw(QueryBuildError("allocate_primary_keys: the primary key $(pk_field) of model $(model.name) " *
       "holds a value that is not a 64-bit integer, so SQLite has no next id to allocate from. Supply the key " *
       "in the table, or declare it IDField(generated = false)."))
-  # Asserted (#1599 layer 7): `Int64` of the untyped cell, and the overlay's untyped read of the `Int64`s it
-  # stores, made the ids `Any`, so `create`'s `[1]` and its store into the insert were dynamic calls.
-  max_id = ((ismissing(max_id) || isnothing(max_id)) ? Int64(0) : Int64(max_id))::Int64
+  max_id = base::Int64
   reserved_max = get_sqlite_reserved_primary_key_max(model, pk_field, connection)::Union{Nothing, Int64}
   max_id = max(max_id, something(reserved_max, Int64(0)))
   new_max = max_id + n
@@ -1691,6 +1738,133 @@ function _normalize_bulk_returning(returning, model::PormGModel)
   return fields
 end
 
+# ── The typed `returning = T` (#1836) ────────────────────────────────────────────────────────────────────
+#
+# `returning = ["raceid", "round"]` hands back a table whose type follows the requested names, the values the
+# driver read and the caller's table kind (`_returning_table`), so no code after the call is typed, and a
+# `juliac --trim` image has none for it. `returning = T`, a struct or `NamedTuple` type, follows the typed read's
+# rules (#1352) instead, and the type decides everything:
+#   - the fields are `fieldnames(T)`, validated as the name list is (the same `UnknownFieldError`, in the same
+#     order), before any SQL;
+#   - each cell takes `T`'s field type by the typed read's cell rules (`_typed_cell_any`): integer widths, an
+#     integer into a float or `Decimal` when exact, a wider float; NULL reads as the declared `nothing`/`missing`;
+#   - `rows` is a `Vector{T}`, whatever the caller's table kind.
+# A row the call did not write has no place in a `Vector{T}`, so the type decides that too (the maintainer's
+# decision on #1836): `returning = T` refuses, before any write, a call that can leave a row unwritten
+# (`on_conflict` DO NOTHING) or unmatched (a key cell that is NULL), and `returning = Union{Missing, T}` returns a
+# `Vector{Union{Missing, T}}` with `missing` for each such row, the rows the name list returns.
+#
+# The pipeline is the name list's, so the SQL, the parameters and every shared refusal are the same: `T` only
+# changes the entry (`_normalize_bulk_returning`) and the tail (`_typed_returning_rows`). `_bulk_insert_frame`
+# stays compiled once for every `T`, as it is for every table kind (#1814: each specialization cost seconds).
+struct _TypedReturning{R, A} end   # `R` the row type; `A::Bool`: whether a row may be `missing`
+
+# The spec a `returning` argument stands for: a type is the typed form, anything else is the argument itself.
+# Dispatched, so the typed entry is compiled for `Type{T}` and never holds `T` as a run-time `DataType`.
+_bulk_returning_spec(returning) = returning
+_bulk_returning_spec(::Type{T}) where T = _TypedReturning{Base.nonmissingtype(T), Base.nonmissingtype(T) !== T}()
+
+# What `_bulk_insert_frame` needs to know about the typed form (it is compiled once for every `T`): the label
+# its refusals name, and whether a row may be `missing`.
+struct _TypedReturningInfo
+  label::String
+  admits_missing::Bool
+end
+_typed_returning_info(::Any) = nothing
+_typed_returning_info(::_TypedReturning{R, A}) where {R, A} = _TypedReturningInfo(_typed_returning_label(R), A)
+
+# How a refusal names `T`: `string(T)`, except that a `NamedTuple` type is spelled from its field names and types, as
+# the JIT prints it (`@NamedTuple{raceid::Int64, round::Int64}`): a trimmed image prints a `NamedTuple` type's names as
+# `?`, and the fixture compares its refusal lines with the JIT control's (#1836).
+function _typed_returning_label(::Type{R})::String where R
+  R <: NamedTuple || return string(R)
+  return "@NamedTuple{" * join([string(fieldname(R, k), "::", fieldtype(R, k)) for k in 1:fieldcount(R)], ", ") * "}"
+end
+
+function _normalize_bulk_returning(::_TypedReturning{R, A}, model::PormGModel) where {R, A}
+  R === Union{} && throw(QueryBuildError(
+    "Error in bulk_insert, returning = Missing names no row type; declare returning = T, or Union{Missing, T}, " *
+    "with T a struct or NamedTuple type whose field names are the fields to return."))
+  R <: PormGRow && throw(QueryBuildError(
+    "Error in bulk_insert, returning = T builds its own rows into T; PormGRow is not one. For a table of your " *
+    "table's kind, pass the field names: returning = [\"id\", …]."))
+  R <: AbstractDict && throw(QueryBuildError(
+    "Error in bulk_insert, returning = T needs a struct or NamedTuple type, not a dictionary type. For a table " *
+    "of your table's kind, pass the field names: returning = [\"id\", …]."))
+  _check_typed_row_type(R, "bulk_insert(returning = T)")
+  return _normalize_bulk_returning(String[String(name) for name in fieldnames(R)], model)
+end
+
+# `on_conflict` DO NOTHING skips a row that conflicts, and `returning = T` has no place for it. Decided by the call,
+# not the rows: refused before the table is read, whatever it holds (an empty one included).
+_refuse_typed_skip(::Any, on_conflict) = nothing
+function _refuse_typed_skip(::_TypedReturning{R, false}, on_conflict) where R
+  skips = on_conflict === :nothing ||
+    (on_conflict isa NamedTuple && haskey(on_conflict, :action) && on_conflict.action === :nothing)
+  label = _typed_returning_label(R)
+  skips && throw(QueryBuildError(
+    "Error in bulk_insert, on_conflict DO NOTHING can skip a row, and returning = $(label) has no place for a row " *
+    "the call did not write. Declare returning = Union{Missing, $(label)}: each skipped row is then `missing`."))
+  return nothing
+end
+
+# A key cell that is NULL cannot be looked up, so its row is written but not matched (#671). Refused for
+# `returning = T` before any write; `Union{Missing, T}` makes that row `missing`, as the name list does. The key
+# is the `on_conflict` target or a supplied primary key (an allocated one is never NULL).
+function _refuse_typed_null_key(info::_TypedReturningInfo, key::Vector{String}, fields_df::Vector{String},
+                                sources::Vector{AbstractVector}, nrows::Int)
+  info.admits_missing && return nothing
+  for field in key
+    j = something(findfirst(==(field), fields_df), 0)
+    j == 0 && continue
+    column = sources[j]
+    for i in 1:nrows
+      v = _bulk_cell(column, i)
+      (v === nothing || v === missing) && throw(QueryBuildError(
+        "Error in bulk_insert, row $(i) has no value for $(field), part of the key returning matches written " *
+        "rows by, so its row could not be matched, and returning = $(info.label) has no place for it. Supply " *
+        "the key, or declare returning = Union{Missing, $(info.label)}: that row is then `missing`."))
+    end
+  end
+  return nothing
+end
+
+# What `_bulk_insert_frame` hands the typed form back: one `Any` column per field of `T`, in field order, and
+# which input rows the call wrote and matched. A row it did not is `missing` in every column, which cannot tell
+# it from a written row of NULLs, hence `written`.
+struct _BulkReturned
+  columns::Vector{Vector{Any}}
+  written::Vector{Bool}
+end
+
+# The rows as `T`, one per input row (#1836). A written row's cells take `T`'s field types by the typed read's
+# cell rules, through `_typed_cell_any`, the reader the driver walks use (one compiled instance per field type).
+function _typed_returning_rows(::_TypedReturning{R, A}, returned::_BulkReturned, model::PormGModel) where {R, A}
+  site = _TypedReadSite("bulk_insert", model.name)
+  n = length(returned.written)
+  out = Vector{A ? Union{Missing, R} : R}(undef, n)
+  for i in 1:n
+    if returned.written[i]
+      out[i] = _typed_returning_row(R, returned.columns, i, site)
+    else
+      # `returning = T` refused every call that can leave a row unwritten, so this is a PormG defect.
+      A || throw(QueryBuildError("Error in bulk_insert, row $(i) was not written or not matched, and " *
+        "returning = $(_typed_returning_label(R)) has no place for it. This is a PormG bug; please report it."))
+      out[i] = missing
+    end
+  end
+  return out
+end
+
+# One row: one `_typed_cell_any` per field, written out, then the constructor. GENERATED for `_typed_row`'s
+# reason (typed_read.jl): each call is typed by its own field.
+@generated function _typed_returning_row(::Type{R}, columns::Vector{Vector{Any}}, i::Int,
+                                         site::_TypedReadSite)::R where R
+  cells = [:(_typed_cell_any($(fieldtype(R, k)), columns[$k][i], $(QuoteNode(fieldname(R, k))), i, site))
+           for k in 1:fieldcount(R)]
+  return R <: NamedTuple ? :(R(($(cells...),))) : :(R($(cells...)))
+end
+
 # The correlation key (see the block above) and, when the ids must be pre-allocated, the pk field
 # to allocate for. `fields_df` is the participating insert column list from `_prepare_bulk_df!`.
 function _bulk_returning_key(model::PormGModel, on_conflict, fields_df::Vector{String}, connection)
@@ -1750,7 +1924,7 @@ function _bulk_private_column(df::_BulkFrame, field::String)
   return name
 end
 
-# One key as a hashable tuple, or `nothing` when any part is NULL. Both sides — the input cell and
+# One key as a hashable vector of texts, or `nothing` when any part is NULL. Both sides — the input cell and
 # the value the database hands back — go through the field's own formatter and then to text, which
 # is what makes them comparable: the formatter is what the INSERT bound, but it is not canonical on
 # its own (`format_number_sql` keeps the TEXT of `"42"` and the `Int` of `42`, so a key column loaded
@@ -1763,13 +1937,21 @@ end
 # column keeps 42 for "042" or "+42", and a DECIMAL returns 1.50 for 1.5. Those two kinds are
 # compared by value (the integer, the normalized decimal) instead. A normalization this does not
 # model — a case-insensitive collation, say — still fails loudly, never as a wrong match.
-function _bulk_returning_key_value(key_metas, key::Vector{String}, values)
+#
+# Typed (#1836, #1599 layer 7): the key is the `Vector{String}` of its parts, not a `Tuple` whose length is known at
+# run time only, so the sets and the lookup below hash it statically; each cell is read at its column's type
+# (`_bulk_cell`), never through a closure over an `AbstractVector`; and whether a part compares as a number is decided
+# once per key column (`_bulk_key_numeric`), not by a call on the field union for each cell. The same text, so the
+# same matches.
+function _bulk_returning_key_value(numeric::Vector{Bool}, key_metas::Vector{Models.AnyField}, key::Vector{String},
+                                   columns::Vector{AbstractVector}, i::Int)::Union{Nothing, Vector{String}}
   parts = String[]
-  for (meta, field, value) in zip(key_metas, key, values)
-    (value === nothing || ismissing(value)) && return nothing
-    push!(parts, _bulk_returning_key_text(meta, _format_single(meta, field, value, "bulk_insert")))
+  for j in eachindex(key)
+    value = _bulk_cell(columns[j], i)
+    (value === nothing || value === missing) && return nothing
+    push!(parts, _bulk_returning_key_text(numeric[j], _format_single(key_metas[j], key[j], value, "bulk_insert")))
   end
-  return Tuple(parts)
+  return parts
 end
 
 # A returned key's text as a decimal, or `nothing` when it is not one. Any parse failure is swallowed into
@@ -1786,24 +1968,45 @@ end
 
 # A numeric column is one whose formatter is `format_number_sql` — integer, float, decimal and
 # foreign-key fields alike — and `field_canonical_kind` cannot say so (it knows the temporal kinds and
-# DECIMAL only). Its key is compared as the integer when the text is integral, else as a normalized
-# decimal, so "042", 42 and 42.0 agree, and so do 1.5 and 1.50.
-function _bulk_returning_key_text(meta, formatted)
-  meta.formatter === Models.format_number_sql || return string(formatted)
-  formatted isa Integer && return string(formatted)
-  text = strip(string(formatted))
+# DECIMAL only). Read once per key column (#1836).
+_bulk_key_numeric(key_metas::Vector{Models.AnyField})::Vector{Bool} =
+  Bool[meta.formatter === Models.format_number_sql for meta in key_metas]
+
+# A numeric column's key is compared as the integer when the text is integral, else as a normalized
+# decimal, so "042", 42 and 42.0 agree, and so do 1.5 and 1.50. Any other column compares by its text.
+@noinline function _bulk_returning_key_text(numeric::Bool, @nospecialize(formatted))::String
+  numeric || return _bulk_key_cell_text(formatted)
+  formatted isa Integer && return _bulk_key_cell_text(formatted)
+  text = strip(_bulk_key_cell_text(formatted))
   n = tryparse(Int128, text)
   n === nothing || return string(n)
   # A parse failure means a non-numeric key, which compares as its text; a Ctrl-C is not one (#1866).
-  d = formatted isa Decimals.Decimal ? formatted : _parsed_key_decimal(text)
-  d === nothing && return string(formatted)
+  d = formatted isa Decimals.Decimal ? formatted::Decimals.Decimal : _parsed_key_decimal(text)
+  d === nothing && return _bulk_key_cell_text(formatted)
   d = Decimals.normalize(d)
   # An integral decimal (42.0 from a float column) is the integer, so it meets the Int arm above.
   return d.q >= 0 ? string(Int128(d.s == 1 ? -d.c : d.c) * Int128(10)^d.q) : string(d)
 end
 
+# `string(formatted)`, at the formatted value's type (#1836): a formatter returns its value untyped, and `string` of an
+# untyped value is a run-time call. One arm per type a key's formatter returns; any other value takes one dynamic call.
+@noinline function _bulk_key_cell_text(@nospecialize(x))::String
+  x isa String && return x
+  x isa Int64 && return string(x)
+  x isa Int32 && return string(x)
+  x isa Float64 && return string(x)
+  x isa Bool && return string(x)
+  x isa Decimals.Decimal && return string(x)
+  x isa UUIDs.UUID && return string(x)
+  x isa SubString{String} && return String(x)
+  return _bulk_key_cell_text_other(x)
+end
+@noinline _bulk_key_cell_text_other(@nospecialize(x))::String = string(x)
+
 # Write one chunk's returned rows into `rows` (one `Vector{Any}` per `returning` field) at the input
-# indices `range`. `returned` has a column per key and `returning` field, named by field.
+# indices `range`, and mark each input row written and matched in `written` (#1836: the typed form tells a
+# skipped row from a written row of NULLs by it). `returned` has a column per key and `returning` field,
+# named by field.
 # `first_only`: under DO NOTHING a key repeated inside the input was written once, by its first
 # occurrence, and the later ones were skipped. Which occurrence gets the credit rests on the engine
 # inserting the row source in order — as the returned VALUES do not depend on it, only the index
@@ -1814,49 +2017,52 @@ end
 # Two checks make a matching failure loud instead of a silent `missing`: every returned row must
 # belong to some input row of the chunk (it can only have come from one), and outside DO NOTHING
 # every input row with a non-NULL key must have come back (nothing was skipped).
-function _bulk_returning_fill!(rows::Vector{Vector{Any}}, returning::Vector{String},
-    returned::_BulkFrame, key::Vector{String}, key_metas, key_sources, range,
-    first_only::Bool, existing = Set{Any}())
-  unmatched() = throw(QueryBuildError("Error in bulk_insert, returning could not match the rows the " *
-    "database reported to the input rows by $(join(key, ", ")): a key value in the table does not " *
-    "compare equal to what the database stored for it. That happens when the column normalizes the " *
-    "value on write in a way PormG does not model (a case-insensitive collation, for instance); " *
-    "supply the key as the database stores it"))
-  inputs = Set{Any}()
+function _bulk_returning_fill!(rows::Vector{Vector{Any}}, written::Vector{Bool}, returning::Vector{String},
+    returned::_BulkFrame, key::Vector{String}, key_metas::Vector{Models.AnyField}, key_numeric::Vector{Bool},
+    key_sources::Vector{AbstractVector}, range::UnitRange{Int}, first_only::Bool,
+    existing::Set{Vector{String}} = Set{Vector{String}}())
+  inputs = Set{Vector{String}}()
   for i in range
-    k = _bulk_returning_key_value(key_metas, key, (source[i] for source in key_sources))
+    k = _bulk_returning_key_value(key_numeric, key_metas, key, key_sources, i)
     k === nothing || push!(inputs, k)
   end
-  lookup = Dict{Any, Int}()
+  lookup = Dict{Vector{String}, Int}()
   returned_keys = _returned_columns(returned, key)
   for r in 1:returned.row_count
-    k = _bulk_returning_key_value(key_metas, key, (column[r] for column in returned_keys))
+    k = _bulk_returning_key_value(key_numeric, key_metas, key, returned_keys, r)
     k === nothing && continue
-    k in inputs || unmatched()
+    k in inputs || throw(_bulk_unmatched_error(key))
     lookup[k] = r
   end
   returned_values = _returned_columns(returned, returning)
-  seen = Set{Any}()
+  seen = Set{Vector{String}}()
   for i in range
-    k = _bulk_returning_key_value(key_metas, key, (source[i] for source in key_sources))
+    k = _bulk_returning_key_value(key_numeric, key_metas, key, key_sources, i)
     (k === nothing || k in existing) && continue
     first_only && k in seen && continue
     push!(seen, k)
     r = get(lookup, k, 0)
     if r == 0
-      first_only || unmatched()
+      first_only || throw(_bulk_unmatched_error(key))
       continue
     end
-    for (c, column) in enumerate(returned_values)
-      rows[c][i] = column[r]
+    for c in eachindex(returned_values)
+      rows[c][i] = _bulk_cell(returned_values[c], r)
     end
+    written[i] = true
   end
   return nothing
 end
 
+@noinline _bulk_unmatched_error(key::Vector{String}) = QueryBuildError("Error in bulk_insert, returning could not match the " *
+  "rows the database reported to the input rows by $(join(key, ", ")): a key value in the table does not " *
+  "compare equal to what the database stored for it. That happens when the column normalizes the " *
+  "value on write in a way PormG does not model (a case-insensitive collation, for instance); " *
+  "supply the key as the database stores it")
+
 # The columns `fields` of a returned frame, looked up once rather than per cell. A frame with no rows
 # may name no columns (a driver's zero-row result), and nothing reads them then.
-_returned_columns(frame::_BulkFrame, fields::Vector{String}) =
+_returned_columns(frame::_BulkFrame, fields::Vector{String})::Vector{AbstractVector} =
   frame.row_count == 0 ? AbstractVector[] : AbstractVector[_bulk_column(frame, field) for field in fields]
 
 # #1344 phase 4: a result PormG reads itself — a driver's RETURNING rows, or a read-back query — as a
@@ -1918,26 +2124,59 @@ const _LOCKED_READ_BACK_BATCH = 1000
 # #1267): under REPEATABLE READ a plain read sees the transaction's snapshot, which misses a row another
 # session committed after it that an upsert met unchanged; the statement already holds those rows' locks.
 function _bulk_read_back(objct::SQLObjectHandler, model::PormGModel, key::Vector{String},
-    keys::Vector, fields::Vector{String}; lock::Bool = false)::_BulkFrame
+    keys::Vector{Vector{Any}}, fields::Vector{String}; lock::Bool = false, typed::Bool = false)::_BulkFrame
   isempty(keys) && return _BulkFrame(copy(fields), Dict{String, AbstractVector}(field => Any[] for field in fields), 0)
   # A locking read is batched for a one-column key too: a long `IN (…)` can lose MySQL's range access
   # (`range_optimizer_max_mem_size`), and a scan under `FOR UPDATE` would lock every row it reads.
   per = length(key) > 1 ? _SQLITE_READ_BACK_BATCH : lock ? _LOCKED_READ_BACK_BATCH : typemax(Int)
   if length(keys) > per
     batches = Iterators.partition(keys, per)
-    return _vcat_frames(_BulkFrame[_bulk_read_back(objct, model, key, collect(batch), fields; lock = lock)
+    return _vcat_frames(_BulkFrame[_bulk_read_back(objct, model, key, collect(batch), fields; lock = lock, typed = typed)
                                    for batch in batches], fields)
   end
   q = object(model)
   q.object.connect_key = objct.object.connect_key
   if length(key) == 1
-    q.filter("$(key[1])__@in" => [k[1] for k in keys])
+    _bulk_read_back_in!(q, "$(key[1])__@in", Any[k[1] for k in keys])
   else
     q.filter(Qor([Q((key[j] => k[j] for j in eachindex(key))...) for k in keys]...))
   end
   lock && q.select_for_update()
-  q.values(fields...)
-  return _returned_frame(q)   # the query's own Tables.jl columns, parsed as `list()` parses them (#1344)
+  _values!(q.object, copy(fields))   # a `String` list (#1695), not `values(fields...)`'s splat (#1836)
+  # The typed form reads the untyped read's rows, parsed as `list()` parses them, each keyed by its field (#1836: the
+  # query's Tables.jl columns are read through calls on a source typed at run time, which a trimmed image has no code
+  # for). The name list reads those columns, as it did (#1344): the same values.
+  typed || return _returned_frame(q)
+  return _dict_rows_frame(_list_raw(q), fields)
+end
+
+# The read-back's key list at its element type (#1836): a key column is integers or text in practice, and an `@in`
+# list of either is the typed lookup a trimmed image runs. Any other list goes as it is.
+function _bulk_read_back_in!(q::SQLObjectHandler, lookup::String, values::Vector{Any})
+  if all(v -> v isa Int64, values)
+    q.filter(lookup => Int64[v::Int64 for v in values])
+  elseif all(v -> v isa String, values)
+    q.filter(lookup => String[v::String for v in values])
+  else
+    q.filter(lookup => values)
+  end
+  return nothing
+end
+
+# Rows keyed by field — the untyped read's, or PostgreSQL's RETURNING rows decoded by `_FieldRowDecoder` — as a
+# frame of the columns `fields` (#1836). Each column is a `Vector{Any}` of the cells as read: the rows the frame
+# feeds are `Vector{Any}` too (`_bulk_returning_fill!`), and the name list's table narrows them (`_returning_table`).
+function _dict_rows_frame(rows::Vector{Dict{Symbol, Any}}, fields::Vector{String})::_BulkFrame
+  columns = Dict{String, AbstractVector}()
+  for field in fields
+    key = Symbol(field)
+    column = Vector{Any}(undef, length(rows))
+    for i in eachindex(rows)
+      column[i] = rows[i][key]
+    end
+    columns[field] = column
+  end
+  return _BulkFrame(copy(fields), columns, length(rows))
 end
 
 # PostgreSQL: RETURNING names its columns by `db_column`; key them by field instead and apply the read
@@ -2001,6 +2240,13 @@ Inserts multiple rows into the database in bulk from any Tables.jl table (#1344)
     reads them back on the same transaction connection, since PormG never uses SQLite's
     `RETURNING`; MySQL, which has none, does the same. MySQL cannot pre-allocate an
     `AUTO_INCREMENT` pk, so there that case raises `BackendCapabilityError` (#1266).
+    A struct or `NamedTuple` type `T` instead (#1836) returns the rows built into `T`, by the typed
+    read's rules (`list(T)`, #1352): the fields are `fieldnames(T)`, validated as names are; a value
+    converts only as the two types allow (integer widths, an integer into a float or `Decimal` when
+    exact, a wider float); NULL reads as the field's declared `nothing`/`missing`. `returning = T`
+    refuses, before any write, a call that can leave a row unwritten or unmatched (`on_conflict`
+    DO NOTHING, a key cell that is NULL), with `QueryBuildError`; `returning = Union{Missing, T}`
+    returns `missing` for such a row instead.
 
   The caller's table is never mutated (and a column table is never copied — the pipeline reads its
   column vectors in place; a row table is copied into columns once), so there is no `copy=` knob.
@@ -2017,6 +2263,9 @@ Inserts multiple rows into the database in bulk from any Tables.jl table (#1344)
     not write (skipped by `on_conflict = :nothing`, or a later duplicate of a key within the frame)
     is `missing` — as is a row whose key contains a NULL, which cannot be looked up. A row the
     database reports that matches no input key raises `QueryBuildError` instead of going missing.
+    With `returning = T` (#1836), `rows` is a `Vector{T}` instead, whatever `table`'s kind
+    (`Vector{Union{Missing, T}}` for `returning = Union{Missing, T}`), and a caller that names `T`
+    infers `(count::Int, rows::Vector{T})`.
 
   An empty table returns `(count = 0, rows = nothing)` — `rows` is an empty table of the same kind,
   with the requested columns, when `returning` is given — and `nothing` under a dry-run `show_query`, since
@@ -2045,15 +2294,40 @@ Inserts multiple rows into the database in bulk from any Tables.jl table (#1344)
   # Generated ids, one per input row
   r = bulk_insert(query, df; returning = ["id"])
   df.id = r.rows.id
+
+  # The same, typed (#1836): r.rows is a Vector{@NamedTuple{id::Int64}}
+  r = bulk_insert(query, df; returning = @NamedTuple{id::Int64})
   ```
 """
-function bulk_insert(objct::SQLObjectHandler, src;
+Base.@constprop :aggressive function bulk_insert(objct::SQLObjectHandler, src;
     columns = nothing,
     chunk_size::Integer = 1000,
     show_query::Symbol = :execute,
     on_conflict = nothing,
     returning = nothing
   )
+  # `@constprop :aggressive` (#1836): with `returning = T` the result's type follows `T`, and a caller that names
+  # `T` infers `(count::Int, rows::Vector{T})` only when the type, and the default `show_query = :execute`, are
+  # propagated into the entry, as the typed read's terminals are (`typed_read.jl`). The body is one call.
+  return _bulk_insert_entry(objct, src, _bulk_returning_spec(returning), columns, chunk_size, show_query, on_conflict)
+end
+
+# The name list, no `returning`, and every dry run: the call as it was.
+_bulk_insert_entry(objct::SQLObjectHandler, src, returning, columns, chunk_size::Integer, show_query::Symbol,
+                   on_conflict) =
+  _bulk_insert_run(objct, src, returning, columns, chunk_size, show_query, on_conflict)
+
+# The typed form (#1836): the same run, its rows built into `T` inside the write's transaction. A dry run returns the
+# statement, as the name list's does.
+Base.@constprop :aggressive function _bulk_insert_entry(objct::SQLObjectHandler, src, spec::_TypedReturning{R, A},
+    columns, chunk_size::Integer, show_query::Symbol, on_conflict) where {R, A}
+  show_query === :execute || return _bulk_insert_run(objct, src, spec, columns, chunk_size, show_query, on_conflict)
+  return _bulk_insert_run(objct, src, spec, columns, chunk_size, show_query,
+                          on_conflict)::NamedTuple{(:count, :rows), Tuple{Int, Vector{A ? Union{Missing, R} : R}}}
+end
+
+function _bulk_insert_run(objct::SQLObjectHandler, src, returning, columns, chunk_size::Integer,
+                          show_query::Symbol, on_conflict)
   model = objct.object.model
 
   # #1599 layer 7: the source is read here, at its own type, so a trimmed build compiles the frame it
@@ -2071,9 +2345,38 @@ function bulk_insert(objct::SQLObjectHandler, src;
     _returning = _normalize_bulk_returning(returning, model)
 
     df = _bulk_frame(src, "bulk_insert")   # #1344, #132: zero-copy, never mutates `src` (see `_BulkFrame`)
-    return _bulk_insert_frame(objct, model, settings, connection, src, df, _returning,
-                              columns, chunk_size, show_query, on_conflict)
+    _refuse_typed_skip(returning, on_conflict)   # #1836: decided by the call, whatever the table holds
+    return _bulk_insert_rows(objct, model, settings, connection, src, df, _returning, returning, columns,
+                             chunk_size, show_query, on_conflict)
   end
+end
+
+# The name list, no `returning`, a dry run: the pipeline, as it was.
+_bulk_insert_rows(objct::SQLObjectHandler, model, settings, connection, src, df::_BulkFrame, _returning, returning,
+                  columns, chunk_size::Integer, show_query::Symbol, on_conflict) =
+  _bulk_insert_frame(objct, model, settings, connection, src, df, _returning, nothing, columns, chunk_size,
+                     show_query, on_conflict)
+
+# The typed form, executed (#1836): the rows are built into `T` inside the write's transaction, so a cell `T`'s rules
+# refuse (a NULL into a field that admits none, a value out of a narrower integer's range) rolls the write back
+# instead of reaching the caller after the rows are committed. Without a transaction of the caller's, one is opened
+# here, and the pipeline runs inside it (`transaction_connection_for`); inside the caller's, the refusal reaches the
+# caller's block, as any raise there does.
+function _bulk_insert_rows(objct::SQLObjectHandler, model, settings, connection, src, df::_BulkFrame, _returning,
+                           spec::_TypedReturning, columns, chunk_size::Integer, show_query::Symbol, on_conflict)
+  show_query === :execute || return _bulk_insert_frame(objct, model, settings, connection, src, df, _returning,
+    _typed_returning_info(spec), columns, chunk_size, show_query, on_conflict)
+  write_typed() = _typed_bulk_result(spec, _bulk_insert_frame(objct, model, settings, connection, src, df, _returning,
+    _typed_returning_info(spec), columns, chunk_size, show_query, on_conflict), model)
+  transaction_connection_for(settings) === nothing || return write_typed()
+  return run_in_transaction(write_typed, settings)
+end
+
+# The pipeline's result for the typed form, its rows built into `T`. The pipeline is compiled once for every `T`, so its
+# result arrives untyped and is asserted here.
+function _typed_bulk_result(spec::_TypedReturning{R, A}, @nospecialize(result), model) where {R, A}
+  r = result::NamedTuple{(:count, :rows), Tuple{Int, _BulkReturned}}
+  return (count = r.count, rows = _typed_returning_rows(spec, r.rows, model))
 end
 
 # `bulk_insert` after its frame (#1599 layer 7): the body it had, unchanged. `src` is read only to build an
@@ -2081,13 +2384,15 @@ end
 # inference from specializing on it too: `@nospecialize` alone only shares the native code, so each new table
 # type re-inferred this whole body once per pool type, about 4 s on a first `bulk_insert` call (measured).
 Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, model, settings, connection, @nospecialize(src),
-                            df::_BulkFrame, _returning, columns, chunk_size::Integer, show_query::Symbol,
-                            on_conflict)
+                            df::_BulkFrame, _returning, typed::Union{Nothing, _TypedReturningInfo}, columns,
+                            chunk_size::Integer, show_query::Symbol, on_conflict)
     # If no rows then nothing to do
     if df.row_count == 0
       @warn("Warning in bulk_insert, the table is empty")
       # Executed: zero rows, in the executed shape (#670). A dry run has no statement to return, as before.
       show_query === :execute || return nothing
+      # The typed form (#1836) builds its own empty `Vector{T}` from no rows.
+      typed === nothing || return _bulk_result(0, _BulkReturned(Vector{Any}[Any[] for _ in _returning], Bool[]))
       empty_rows = _returning === nothing ? nothing : _returning_table(src, _returning, [Any[] for _ in _returning])
       return _bulk_result(0, empty_rows)
     end
@@ -2110,14 +2415,18 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
     # returning= (#671): the correlation key, and the pk to pre-allocate when the key is an auto pk
     # the frame does not carry. Allocation is a write (it draws the sequence), so a dry run skips it
     # and shows the statement without the pk column.
-    returning_key, allocate_pk = _returning === nothing ? (String[], nothing) :
+    returning_key, drawn_pk = _returning === nothing ? (String[], nothing) :
       _bulk_returning_key(model, on_conflict, fields_df, connection)
-    allocate_pk = show_query === :execute ? allocate_pk : nothing
+    # One assignment, at its type (#1836, #1599 layer 7): assigned twice, and captured by `insert_loop`, it was boxed and
+    # untyped, so `model.fields[allocate_pk]` had no compiled target in a trimmed image (the Postgres.jl entry's
+    # `MissingCodeError` on the field dict's `getindex`).
+    allocate_pk = (show_query === :execute ? drawn_pk : nothing)::Union{Nothing, String}
     do_nothing = _on_conflict !== nothing && _on_conflict.action === :nothing
     # One assignment (#1599 layer 7): assigned twice and captured by the chunk's closure, it was boxed, and the
     # chunk statement's keyword call took it untyped, a call with no compiled target in a trimmed image.
+    # The fields a chunk reports back (#671): the key, then the requested ones.
+    returned_fields = _returning === nothing ? String[] : unique(vcat(returning_key, _returning))
     returning_sql = if _returning !== nothing && _insert_returns_rows(connection)
-      returned_fields = unique(vcat(returning_key, _returning))
       "RETURNING " * join([safe_column_identifier(Models.model_column(model, field), connection)
         for field in returned_fields], ", ")
     else
@@ -2133,9 +2442,12 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
     # A pre-allocated pk joins the column list here, like any field the frame carries, backed by a
     # private working-frame column (a whole-column addition, so the #132 invariant holds). The ids
     # themselves are drawn inside the transaction, in `insert_loop` — SQLite's allocator requires one.
+    # `id_values` is that column, held at its type (#1836, #1599 layer 7): read back through the frame it was an
+    # `AbstractVector`, and the `copyto!` of the drawn ids into it had no compiled target in a trimmed image.
+    id_values = Vector{Int64}(undef, allocate_pk === nothing ? 0 : df.row_count)
     if allocate_pk !== nothing
       id_column = _bulk_private_column(df, allocate_pk)
-      _add_bulk_column!(df, id_column, Vector{Int64}(undef, df.row_count))
+      _add_bulk_column!(df, id_column, id_values)
       mapping[allocate_pk] = id_column
       push!(fields_df, allocate_pk)
     end
@@ -2146,6 +2458,9 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
     # array per field (#672), so a positive chunk_size is not capped (see `_bulk_chunk_rows`).
     # The SQLite read-back of `returning=` binds one parameter per key cell, never more than the
     # chunk's own INSERT did.
+    # #1836: only the typed form takes the typed reads of what a chunk wrote (PostgreSQL's RETURNING decoded as it is
+    # read, the read-back through the untyped read); the name list keeps the reads it had, which no trimmed image runs.
+    typed_reads = typed !== nothing
     effective_chunk = _bulk_chunk_rows(connection, chunk_size, length(fields_df), 0, :bulk_insert)
     effective_chunk < chunk_size &&
       @debug "bulk_insert: capped chunk_size $chunk_size → $effective_chunk to respect the backend bind-parameter limit" model = model.name
@@ -2173,20 +2488,34 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
     results = []
     total_rows = df.row_count
     # returning= (#671): one column per requested field, filled at the input row's index.
-    returned_rows = _returning === nothing ? Vector{Any}[] : [Vector{Any}(missing, total_rows) for _ in _returning]
+    returned_rows = _returning === nothing ? Vector{Any}[] : Vector{Any}[Vector{Any}(missing, total_rows) for _ in _returning]
+    # Which input rows were written and matched (#1836: the typed form's `missing` rows).
+    written_rows = _returning === nothing ? Bool[] : fill(false, total_rows)
+    # #1836: `returning = T` refuses a NULL key cell before any write (an allocated key is never NULL).
+    typed === nothing || show_query !== :execute || allocate_pk !== nothing ||
+      _refuse_typed_null_key(typed, returning_key, fields_df, sources, total_rows)
     insert_loop = () -> begin
       # Draw the pre-allocated ids inside the transaction, into the PormG-owned column set up above
       # (never a caller vector). No sequence resync follows: the ids came from the sequence itself,
       # so it is already past them.
       if allocate_pk !== nothing
-        ids = _allocate_ids(model, connection, allocate_pk, total_rows, settings)
-        copyto!(_bulk_column(df, mapping[allocate_pk]), ids)
+        ids = _allocate_ids(model, connection, allocate_pk, total_rows, settings)::Vector{Int64}
+        copyto!(id_values, ids)
       end
       # The key's cells, for matching. Only an executed call matches: a dry run allocated nothing, so
-      # an allocated pk key is not in its column list.
-      key_positions = show_query === :execute ? [findfirst(==(field), fields_df) for field in returning_key] : Int[]
-      key_metas = [metas[j] for j in key_positions]
-      key_sources = [sources[j] for j in key_positions]
+      # an allocated pk key is not in its column list. Typed vectors filled by a loop (#1836, #1599 layer 7): the
+      # comprehensions over `findfirst`'s `Union{Nothing, Int}` widened their element types as they went, through
+      # code a trimmed image does not have.
+      key_metas = Models.AnyField[]
+      key_sources = AbstractVector[]
+      if show_query === :execute
+        for field in returning_key
+          j = something(findfirst(==(field), fields_df))
+          push!(key_metas, metas[j])
+          push!(key_sources, sources[j])
+        end
+      end
+      key_numeric = _bulk_key_numeric(key_metas)
 
       rows = String[]
       chunk_columns = new_columns()
@@ -2244,14 +2573,15 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
           run_chunk(params) = _bulk_insert(model, connection, fields_df, source_sql, pk_field, settings, show_query, params;
             on_conflict_sql = on_conflict_sql, returning_sql = returning_sql, overriding = overriding,
             resync_retry = allocate_pk === nothing,
-            conflict = _on_conflict === nothing ? nothing : _on_conflict.action, rows = length(chunk_range))
+            conflict = _on_conflict === nothing ? nothing : _on_conflict.action, rows = length(chunk_range),
+            returned_fields = returned_fields, typed_reads = typed_reads)
           res = if _returning === nothing || show_query !== :execute
             run_chunk(parameters)
           elseif _insert_returns_rows(connection)
-            # `RETURNING` reports what the chunk wrote, named by db column; renamed to fields here.
-            returned = _pg_bulk_returned(run_chunk(parameters), model, unique(vcat(returning_key, _returning)), connection)
-            _bulk_returning_fill!(returned_rows, _returning, returned, returning_key, key_metas, key_sources,
-              chunk_range, do_nothing)
+            # `RETURNING` reports what the chunk wrote, keyed by field and parsed by `_run_bulk_insert` (#1836).
+            returned = run_chunk(parameters)::_BulkFrame
+            _bulk_returning_fill!(returned_rows, written_rows, _returning, returned, returning_key, key_metas, key_numeric,
+              key_sources, chunk_range, do_nothing)
             returned.row_count
           else
             # No RETURNING (SQLite, MySQL; see the #671 block above `_normalize_bulk_returning`). Under DO
@@ -2263,22 +2593,31 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
             # read-back sees it as written by this call; a row it deletes in between is written by this
             # call and reported `missing`, under either level. The count stays exact. Outside DO NOTHING
             # the read-back locks (`_locks_rows`), to see every row the statement wrote or met (#1267).
-            chunk_keys = unique([Tuple(source[i] for source in key_sources) for i in chunk_range
-              if !any(source -> source[i] === nothing || ismissing(source[i]), key_sources)])
-            existing = Set{Any}()
+            # The chunk's keys, each once, a NULL key left out (#1836: deduplicated by the key's text, the
+            # comparison the matching makes, rather than by a `Tuple` of the raw cells, whose length is known
+            # at run time only). The values are the raw cells, which the lookup binds.
+            chunk_keys = Vector{Any}[]
+            chunk_seen = Set{Vector{String}}()
+            for i in chunk_range
+              k = _bulk_returning_key_value(key_numeric, key_metas, returning_key, key_sources, i)
+              (k === nothing || k in chunk_seen) && continue
+              push!(chunk_seen, k)
+              push!(chunk_keys, Any[_bulk_cell(source, i) for source in key_sources])
+            end
+            existing = Set{Vector{String}}()
             if do_nothing
-              before = _bulk_read_back(objct, model, returning_key, chunk_keys, returning_key)
+              before = _bulk_read_back(objct, model, returning_key, chunk_keys, returning_key; typed = typed_reads)
               before_keys = _returned_columns(before, returning_key)
               for r in 1:before.row_count
-                k = _bulk_returning_key_value(key_metas, returning_key, (column[r] for column in before_keys))
+                k = _bulk_returning_key_value(key_numeric, key_metas, returning_key, before_keys, r)
                 k === nothing || push!(existing, k)
               end
             end
             written = run_chunk(parameters)   # counted before the read-back, which would overwrite changes()
             returned = _bulk_read_back(objct, model, returning_key, chunk_keys,
-              unique(vcat(returning_key, _returning)); lock = !do_nothing && _locks_rows(connection))
-            _bulk_returning_fill!(returned_rows, _returning, returned, returning_key, key_metas, key_sources,
-              chunk_range, do_nothing, existing)
+              returned_fields; lock = !do_nothing && _locks_rows(connection), typed = typed_reads)
+            _bulk_returning_fill!(returned_rows, written_rows, _returning, returned, returning_key, key_metas, key_numeric,
+              key_sources, chunk_range, do_nothing, existing)
             written
           end
           push!(results, res)
@@ -2318,6 +2657,8 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
     # #1614): `_bulk_count_total`'s open arm makes its result untyped, so `_bulk_result` on it was a dynamic call, which a
     # trimmed MySQL binary had no target for (`MethodError(_bulk_result, (Int64,))`).
     _returning === nothing && return _bulk_result_at(_bulk_count_total(results), nothing)
+    # The typed form's columns (#1836), built into `T` by `_typed_returning_rows`.
+    typed === nothing || return _bulk_result_at(_bulk_count_total(results), _BulkReturned(returned_rows, written_rows))
     # A table of the caller's kind (#1344 phase 4), one row per input row.
     return _bulk_result_at(_bulk_count_total(results), _returning_table(src, _returning, returned_rows))
 end
@@ -3028,7 +3369,9 @@ function _bulk_insert(model::PormGModel, connection::_SQLEngine,
   overriding::Bool = false,
   resync_retry::Bool = true,
   conflict::Union{Nothing, Symbol} = nothing,
-  rows::Integer = 0)
+  rows::Integer = 0,
+  returned_fields::Vector{String} = String[],
+  typed_reads::Bool = false)
 
   # Security: Quote table name and physical column names (db_column when set, #50).
   # The row source is positional and built in `fields` order — `VALUES` tuples on SQLite and MySQL,
@@ -3064,14 +3407,15 @@ function _bulk_insert(model::PormGModel, connection::_SQLEngine,
     return _show_query_result(show_query, sql, connection, model, :insert, parameters=parameters)
   return _run_bulk_insert(connection, model, sql, parameters, settings, pk_field;
     has_clause = on_conflict_sql !== nothing, returning = returning_sql !== nothing,
-    resync_retry = resync_retry, conflict = conflict, rows = rows, skip_by_error = skip_by_error)
+    resync_retry = resync_retry, conflict = conflict, rows = rows, skip_by_error = skip_by_error,
+    returned_fields = returned_fields, typed_reads = typed_reads)
 end
 
 # Run one bulk INSERT and return what the caller counts: the rows it wrote, or with RETURNING (#671)
 # the written rows themselves. One method per engine.
 function _run_bulk_insert(connection::PormGPostgres, model::PormGModel, sql::String, parameters,
     settings::PormGSettings, pk_field::Vector{String}; has_clause::Bool, returning::Bool,
-    resync_retry::Bool, kwargs...)
+    resync_retry::Bool, returned_fields::Vector{String} = String[], typed_reads::Bool = false, kwargs...)
   # Use a savepoint when inside an active transaction and the model has a PK field.
   # This lets the sequence-sync retry stay on the same TX connection. With on_conflict
   # active there is no retry (see below), so the savepoint is skipped too. Nor is there one
@@ -3080,14 +3424,22 @@ function _run_bulk_insert(connection::PormGPostgres, model::PormGModel, sql::Str
   # `resync_sequences` is the fix — the error propagates rather than failing a second time.
   retry_on_duplicate = !has_clause && resync_retry
   use_savepoint = !isempty(pk_field) && retry_on_duplicate
+  # With RETURNING for the typed form (#1836, #1599 layer 7), on a pool whose result its extension decodes at its
+  # concrete type (Postgres.jl's, `_decodes_concrete_rows`), the rows are decoded as they are read, as `create`'s
+  # RETURNING row is: keyed by field, each field's read parser applied (`_FieldRowDecoder`). Read into a frame through
+  # calls on the driver's result, typed at run time, they have no code in a trimmed image. The name list, LibPQ (whose
+  # rows the decoder would walk one cell at a time, and which no trimmed image runs) and any other pool read them as
+  # before.
+  decoder = returning && typed_reads && _decodes_concrete_rows(connection) ? _FieldRowDecoder(model, connection) : nothing
+  statement() = decoder === nothing ? fetch(settings, sql, parameters) : fetch(settings, sql, parameters; _decode = decoder)
   # `result` is whichever INSERT actually landed: the first attempt, or the retry below.
   result = try
     if use_savepoint
       with_savepoint(settings, "pormg_bulk_insert_retry") do
-        fetch(settings, sql, parameters)
+        statement()
       end
     else
-      fetch(settings, sql, parameters)
+      statement()
     end
   catch e
     # With ON CONFLICT active a surviving duplicate-key error means a DIFFERENT constraint
@@ -3105,7 +3457,7 @@ function _run_bulk_insert(connection::PormGPostgres, model::PormGModel, sql::Str
         # with_savepoint already rolled back and released the savepoint; the outer
         # transaction is still usable. Fix the sequence and retry without a savepoint.
         _update_sequence(model, connection, pk_field, settings)
-        fetch(settings, sql, parameters)
+        statement()
       else
         # #197: keep the original driver exception (it carries the constraint detail and is a
         # real Exception type); the String throw this replaces destroyed both. The diagnostic
@@ -3120,8 +3472,11 @@ function _run_bulk_insert(connection::PormGPostgres, model::PormGModel, sql::Str
       rethrow()
     end
   end
-  # With RETURNING (#671) the written rows themselves; the caller counts them.
-  returning && return _returned_frame(result)
+  # With RETURNING (#671) the written rows themselves, keyed by field (#1836); the caller counts them.
+  if returning
+    decoder === nothing || return _dict_rows_frame(result::Vector{Dict{Symbol, Any}}, returned_fields)
+    return _pg_bulk_returned(_returned_frame(result), model, returned_fields, connection)
+  end
   # Rows `ON CONFLICT DO NOTHING` skipped are not counted; a `DO UPDATE` upsert counts each row it
   # inserted or updated.
   return _affected_row_count(connection, result, transaction_connection_for(settings))

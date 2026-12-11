@@ -68,6 +68,7 @@ function (@main)(args::Vector{String})::Cint
     self_cascade_step() || return Cint(29)
     bulk_refusals_step(1) || return Cint(30)
     bulk_conflict_step(1) || return Cint(31)        # bulk_insert's on_conflict= (`tools/writes.jl`, #1694)
+    bulk_returning_step(1, true) || return Cint(59)   # bulk_insert's typed returning= (`tools/writes.jl`, #1836)
     # The writes applications use most (`tools/writes.jl`, #1694, #1599 layer 7): bulk writes from a column table, and the
     # delete rules beyond CASCADE.
     bulk_table_step(1) || return Cint(47)

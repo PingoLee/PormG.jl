@@ -36,14 +36,22 @@ function _check_typed_read_target(::Type{T}) where T
     "A typed read builds its own rows; for PormGRow rows call list(), first() or get() without a type."))
   T <: AbstractDict && throw(QueryBuildError(
     "A typed read needs a struct or NamedTuple type, not a dictionary type; for Dict rows call list(:dict)."))
+  _check_typed_row_type(T, "A typed read")
+  return nothing
+end
+
+# What every typed row type must be, whoever builds the rows: the typed read, and `bulk_insert(returning = T)`
+# (#1836), which builds its returned rows by the same rules. `subject` opens each message ("A typed read",
+# "bulk_insert(returning = T)"), so the read's texts are what they were.
+function _check_typed_row_type(::Type{T}, subject::String) where T
   (T <: Tuple || T <: AbstractArray || T <: AbstractString || T <: Number || T <: Symbol) && throw(QueryBuildError(
-    "A typed read needs a struct or NamedTuple type whose field names are the columns; $(T) has none. " *
+    "$(subject) needs a struct or NamedTuple type whose field names are the columns; $(T) has none. " *
     "Declare a struct, e.g. `struct DriverRow; driverid::Int64; surname::String; end`."))
   (isconcretetype(T) && isstructtype(T)) || throw(QueryBuildError(
-    "A typed read needs a concrete struct or NamedTuple type; $(T) is not one. Declare the row as a " *
+    "$(subject) needs a concrete struct or NamedTuple type; $(T) is not one. Declare the row as a " *
     "struct with concrete field types, or as `NamedTuple{(:a, :b), Tuple{A, B}}`."))
   fieldcount(T) > 0 || throw(QueryBuildError(
-    "A typed read needs a type with at least one field; $(T) has none."))
+    "$(subject) needs a type with at least one field; $(T) has none."))
   # Every field holds a CONCRETE type once NULL is set aside. An abstract field (`::Integer`, `::Real`,
   # `::Any`) would take whatever `isa` admits — a `Bool` into `::Integer`, a `Float64` or a `Decimal`
   # into `::Real` — past the conversion rules, and its row would not be concretely typed, which is the
@@ -51,13 +59,13 @@ function _check_typed_read_target(::Type{T}) where T
   for k in 1:fieldcount(T)
     held = _typed_held(fieldtype(T, k))
     isconcretetype(held) || throw(QueryBuildError(
-      "A typed read needs a concrete type for every field, and field $(fieldname(T, k)) of $(T) is " *
+      "$(subject) needs a concrete type for every field, and field $(fieldname(T, k)) of $(T) is " *
       "declared $(fieldtype(T, k)). Declare it as the concrete type it holds (`Int64`, `String`, " *
       "`Union{Nothing, Date}`, …): an abstract field would take values the conversion rules refuse."))
   end
   if !(T <: NamedTuple)
     hasmethod(T, Tuple{fieldtypes(T)...}) || throw(QueryBuildError(
-      "A typed read builds each row as `$(T)(field1, field2, …)`, one argument per field in declaration " *
+      "$(subject) builds each row as `$(T)(field1, field2, …)`, one argument per field in declaration " *
       "order, and $(T) has no such constructor (an inner constructor replaced it). Add one, or read into " *
       "a separate struct."))
   end

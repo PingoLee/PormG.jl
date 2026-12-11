@@ -4,7 +4,8 @@ A TimeField filter value binds the text a write stores, on every engine (#1904).
 The integration twin of `test/unit/test_time_filter_1904.jl`, on the seeded F1 `Race.time` (a TIME column; race 1,
 the 2009 Australian Grand Prix, starts at `06:00:00`) and `Pit_stops` → `raceid__time`. Read only: it changes no row.
 
-Since #1908 an `F` comparison with the column takes the same rule, with the literal on either side.
+Since #1908 an `F` comparison with the column takes the same rule, with the literal on either side, and so does a
+literal on the left of a `Joined`, `CTE` or function expression.
 
 Before #1904 the filter value reached the server as typed. SQLite keeps a time as text and compares text, so
 `"time" => "6:00"` matched nothing (the stored text is `06:00:00`) and `"time__@gt" => "6:00"` compared `'6:00'` with
@@ -80,6 +81,47 @@ _tf_ids(q) = Set(Int(r[:raceid]) for r in q.values("raceid").list(:dict))
     e = try; M.Race.objects.filter(F("time") > DateTime(2009, 3, 29, 6)).list(); nothing; catch err; err; end
     @test e isa PormG.InvalidValueError
     e isa PormG.InvalidValueError && @test occursin("`time`", sprint(showerror, e))
+  end
+
+  # What: a literal on the LEFT of a joined copy's column, a CTE column and a function (#1908 follow-up): `"6:00" <
+  #   Joined("r", "time")` from `Pit_stops` with the race joined as `r`; `"6:00" < CTE("rt", "t")` over a CTE projecting
+  #   the race's time; `"senna" == Lower("surname")` on `Driver`; `5 < Abs("number")` on `Driver`.
+  # Expected: each returns exactly the rows of its right-hand form (`Joined("r", "time") > "6:00"`, …), which for the
+  #   two time cases are the rows of the pair `"raceid__time__@gt" => "6:00"`, and for `Lower` the drivers whose surname
+  #   lowercases to "senna"; none is empty.
+  # Why: before, `"6:00" < Joined(…)` raised `MethodError` and `"senna" == Lower(…)` was Julia's `false`, which `filter`
+  #   refused; now the left-hand form is the right-hand form, run on the server.
+  @testset "a literal on the left of Joined, CTE and a function returns the right-hand rows (#1908 follow-up)" begin
+    pit_ids(q) = Set((Int(r[:raceid]), Int(r[:driverid]), Int(r[:stop])) for r in q.values("raceid", "driverid", "stop").list(:dict))
+    function pits(cond)
+      q = M.Pit_stops.objects
+      q.cjoin_on(M.Race, alias = "r", on = [Joined("r", "raceid") == F("raceid")])
+      q.filter(cond)
+      return pit_ids(q)
+    end
+    pair = pit_ids(M.Pit_stops.objects.filter("raceid__time__@gt" => "6:00"))
+    @test !isempty(pair)
+    @test pits("6:00" < Joined("r", "time")) == pits(Joined("r", "time") > "6:00") == pair
+    @test pits(Time(6) >= Joined("r", "time")) == pits(Joined("r", "time") <= Time(6))
+    function races_cte(cond)
+      body = M.Race.objects
+      body.values("raceid", "t" => "time")
+      q = M.Race.objects
+      q.with("rt" => body, join_field = "raceid" => "raceid", join_type = "INNER")
+      q.filter(cond)
+      return _tf_ids(q)
+    end
+    after6 = where(>(Time(6)))
+    @test races_cte("6:00" < CTE("rt", "t")) == races_cte(CTE("rt", "t") > "6:00") == after6
+    driver_ids(q) = Set(Int(r[:driverid]) for r in q.values("driverid").list(:dict))
+    sennas = Set(Int(r[:driverid]) for r in M.Driver.objects.values("driverid", "surname").list(:dict)
+                 if lowercase(r[:surname]) == "senna")
+    @test !isempty(sennas)
+    @test driver_ids(M.Driver.objects.filter("senna" == Lower("surname"))) ==
+          driver_ids(M.Driver.objects.filter(Lower("surname") == "senna")) == sennas
+    numbered = driver_ids(M.Driver.objects.filter(Abs("number") > 5))
+    @test !isempty(numbered)
+    @test driver_ids(M.Driver.objects.filter(5 < Abs("number"))) == numbered
   end
 
   # What: a malformed time, a number and a `Bool` on `Race.time`.

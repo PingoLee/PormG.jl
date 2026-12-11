@@ -248,10 +248,14 @@ silently evaluates to a `Bool`. To test for `NULL`, filter with `"col__@isnull" 
 
 The literal may also sit on the **left**: `x op F("col")` is `F("col") op′ x` with the operator mirrored, so
 `"9:30" < F("time")` is `F("time") > "9:30"` and `1.5 == F("points")` is `F("points") == 1.5`, with the same SQL
-and the same bound value. Only these literal types mirror: anything else on the left of an `F` (a `Symbol`,
-`nothing`) is Julia's own comparison, where `==` answers `false` and an ordering raises `MethodError`. Since a
-comparison is an expression, not a `Bool`, so is `F("code") in [1, 2]`, which compares each element with the `F`
-and raises; ask `isequal` (which stays `false` for a literal and an `F`) or `===` to compare handles.
+and the same bound value. The same holds for every expression that takes a comparison on its left: a joined copy's
+column (`5 < Joined("d", "number")`), a CTE column (`1.5 <= CTE("g", "avg_points")`) and a function
+(`"senna" == Lower("surname")`). Each is the right-hand form, run as written there, so a handle with
+`desc = true` is refused and an aggregate or a window function in `filter` is refused as on the right. Only these
+literal types mirror: anything else on the left (a `Symbol`, `nothing`) is Julia's own comparison, where `==`
+answers `false` and an ordering raises `MethodError`. Since a comparison is an expression, not a `Bool`, so is
+`F("code") in [1, 2]`, which compares each element with the `F` and raises; ask `isequal` (which stays `false` for
+a literal and any of these expressions) or `===` to compare handles.
 
 Against a **time** (a `TimeField`, a relation path to one, a CTE column projecting one, a `Cast(…, "time")`, any
 expression the type walk names a time) a literal follows the rule a filter value on a `TimeField` follows: a `Time`

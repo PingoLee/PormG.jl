@@ -96,6 +96,21 @@ A backend whose operator computes something else gets a different rendering, not
 
 MySQL 8.4 or newer is supported through MySQL.jl 2.2.2 or newer. The tables above have its column. What it means for a query, a write and a migration, from its collation to its non-transactional DDL, is on the [MySQL Guide](mysql.md).
 
+## Loading more than one driver
+
+**Load one driver package per process.** Each driver extension precompiles PormG's common queries and writes, so with one driver loaded their first calls in a fresh process take about a second or less. Loading a second driver into the same process invalidates part of that compiled code, because the second driver and its dependencies add methods to functions PormG's compiled code calls. The first calls then compile again at run time, and take about 20 seconds ([#1853](https://github.com/PingoLee/PormG.jl/issues/1853)).
+
+First call in a fresh process, in seconds (median of 3, measured on 2026-12-11 with `test/performance/first_call.jl`: Julia 1.13.4, SQLite.jl 1.11.0, Postgres.jl 2.6.0, PostgreSQL 19.0, PormG at commit e23f553fd; with both drivers, loaded as `using SQLite, Postgres, PormG`, the queries run on SQLite):
+
+| First call | SQLite alone | Postgres.jl alone | SQLite and Postgres.jl |
+|---|--:|--:|--:|
+| A typed read, `list(T)` | 1.39 | 1.30 | 19.6 |
+| A bulk update, `bulk_update` | 0.05 | 0.28 | 22.1 |
+
+Only first calls pay this, once per process: in the same measurement, the second call of each query took about a millisecond in every column. It matters most for short-lived processes, such as test runs, scripts and command-line tools, and for the first requests a server answers after it starts. The pair measured is SQLite with Postgres.jl; the mechanism is the same for any two drivers.
+
+So load only the driver each process uses. For example, run the test suite on SQLite in its own process, and run production on PostgreSQL with one driver, LibPQ or Postgres.jl, loaded. A test environment that needs both engines can run each engine's tests in a separate process. See also [Testing](testing.md).
+
 ## What the capability table leaves out
 
 - **A version PormG does not check.** `ON CONFLICT` (`bulk_insert(on_conflict = …)`, `update_or_create`, `get_or_create`) needs SQLite 3.24, and an older library raises SQLite's own error. A query feature newer than your PostgreSQL server fails with PostgreSQL's own error ([PostgreSQL Guide](postgres.md#Server-versions)).

@@ -12,9 +12,10 @@
 #   1. each value path refuses a non-ASCII-digit string with the formatter's own `InvalidValueError`, on every
 #      engine: a filter, a write, a bulk write, `Interval`, an array literal;
 #   2. a guard: every regex in the reviewed list of value-path parsers spells digits `[0-9]`;
-#   3. (the follow-up, at the end) the SQLite and MySQL readers of stored text, and the same guard over them;
-#   4. a guard over the driver extensions (`ext/`): a regex spelling a digit as UCP reads it is one of the reviewed
-#      readers of the server's own text (#1909).
+#   3. (the follow-up, at the end) the readers of stored text (SQLite, MySQL) and of the server's own text
+#      (PostgreSQL, MySQL), and the same guard over them;
+#   4. a guard over the driver extensions (`ext/`): no regex spells a digit as UCP reads it, the server's readers
+#      included (#1909, #1916), and those readers refuse a non-ASCII digit as text they do not read.
 #
 # No database: mock connections, `inspect_query` and `show_query`.
 #
@@ -247,14 +248,56 @@ end
     @test e isa ArgumentError && occursin("no Decimals.Decimal representation", e.msg)
   end
 
+  # What: the readers of the server's own text (Postgres.jl's `NUMERIC`, `TIMESTAMP` and `TIMESTAMPTZ` texts, LibPQ's
+  #   ISO interval) with the server's ASCII text, and with the same text holding an Arabic-Indic digit.
+  # Expected: the ASCII text parses as before. The other no longer matches the reader's pattern, so it takes the
+  #   reader's non-match branch: Postgres.jl's readers raise their own `ArgumentError` ("… has no … representation"),
+  #   and the interval goes to `LibPQ.pqparse`. For the interval only the non-match pins #1916: `LibPQ.pqparse` raises
+  #   the same `ArgumentError` the old path raised from `parse(Int, …)`, so its answer is the same either way.
+  # Why: #1916, one rule for every reader of text. Under `\d` such a digit matched and then failed inside `parse` or a
+  #   byte slice (`_ms` cut a two-byte digit: `StringIndexError`), a different error from the one the reader states.
+  #   The server writes ASCII, so nothing it sends reads differently.
+  @testset "the readers of the server's text refuse a non-ASCII digit as text they do not read (#1916)" begin
+    PG = Base.get_extension(PormG, :PormGPostgresExt)
+    LQ = Base.get_extension(PormG, :PormGLibPQExt)
+    outcome(f, x) = try; f(x); catch e; e; end
+    @test PG._pg_numeric("-12.50") == PormG.Decimals.Decimal(1, 125, -1)
+    @test PG._pg_timestamp("2024-01-01 09:30:00.12") == DateTime(2024, 1, 1, 9, 30, 0, 120)
+    @test PG._pg_timestamptz("2024-01-01 09:30:00+01") ==
+          TimeZones.ZonedDateTime(DateTime(2024, 1, 1, 8, 30), TimeZones.tz"UTC")
+    @test Dates.canonicalize(LQ._parse_iso_interval("PT1.5S")) == Dates.canonicalize(Second(1) + Millisecond(500))
+    refusals = (
+      # (reader, its pattern, the text, what its own refusal says)
+      (PG._pg_numeric, PG._NUMERIC_TEXT, "١٢.٥", "has no Decimals.Decimal representation"),
+      (PG._pg_numeric, PG._NUMERIC_TEXT, "12.٥", "has no Decimals.Decimal representation"),
+      (PG._pg_timestamp, PG._TIMESTAMP_TEXT, "٢٠٢٤-01-01 09:30:00", "has no DateTime representation"),
+      (PG._pg_timestamp, PG._TIMESTAMP_TEXT, "2024-01-01 09:30:00.١٢٣", "has no DateTime representation"),
+      (PG._pg_timestamptz, PG._TIMESTAMPTZ_TEXT, "2024-01-01 09:30:00.٥+00", "has no ZonedDateTime representation"),
+      (PG._pg_timestamptz, PG._TIMESTAMPTZ_TEXT, "2024-01-01 09:30:00+٠١", "has no ZonedDateTime representation"),
+    )
+    for (reader, pattern, text, says) in refusals
+      @test (nameof(reader), text, match(pattern, text)) == (nameof(reader), text, nothing)
+      e = outcome(reader, text)
+      @test (nameof(reader), text, e isa ArgumentError && occursin(says, e.msg)) == (nameof(reader), text, true)
+    end
+    for text in ("PT١S", "PT1.٥S", "P١D")
+      @test (text, match(LQ._ISO_INTERVAL, text)) == (text, nothing)
+      # What the reader answers is LibPQ's parser's answer (the same text as before #1916: see the header above).
+      got = outcome(LQ._parse_iso_interval, text)
+      want = outcome(t -> LQ.LibPQ.pqparse(Dates.CompoundPeriod, t), text)
+      shown(x) = x isa Exception ? (typeof(x), sprint(showerror, x)) : x
+      @test (text, shown(got)) == (text, shown(want))
+    end
+  end
+
   # What: every regex literal in the reviewed readers of stored text.
   # Expected: none spells a digit `\d`; each listed definition is found exactly once and holds a regex.
   # Why: the value-path guard above stops at the readers on purpose (#1900); these fail open, so `\d` there is a wrong
   #   value or a bare `ArgumentError`, and a reader added with `\d` brings it back. A renamed definition would make the
-  #   scan vacuous, so a missing one fails too. Not listed, with the reason: the PostgreSQL readers (`_pg_numeric`,
-  #   `_pg_timestamp(tz)`, LibPQ's `_parse_iso_interval`), whose input is the server's ASCII and whose non-match raises
-  #   (or, for the interval, falls back to `LibPQ.pqparse`), are the reviewed exceptions of the `ext/` guard below
-  #   (#1909); introspection, migration headers and the Django importer read no stored value.
+  #   scan vacuous, so a missing one fails too. The readers of the server's own text (Postgres.jl's `NUMERIC` and
+  #   timestamp texts, LibPQ's ISO interval, MySQL's `VERSION()`) are listed since #1916: one rule for every reader of
+  #   text, where #1909 had listed them as exceptions. Introspection, migration headers and the Django importer read no
+  #   stored value.
   @testset "guard: the readers of stored text spell digits [0-9]" begin
     # `_parse_sqlite_time` holds no regex of its own since #1910: it reads the text with `Models._time_of_text`,
     # so the regex it reads by, `_TIME_TEXT`, is listed here too, under this guard's wider digit check.
@@ -262,7 +305,10 @@ end
       "src/Dialect.jl" => ("const _SQLITE_NAIVE_TS", "function _parse_sqlite_date(",
                            "const _MYSQL_DATETIME_TEXT", "const _MYSQL_TIME_TEXT", "const _SQLITE_INTERVAL"),
       "src/Models.jl" => ("const _TIME_TEXT",),
-      "ext/PormGMySQLExt.jl" => ("const _DECIMAL_TEXT",),
+      "ext/PormGMySQLExt.jl" => ("const _DECIMAL_TEXT", "function PormG.backend_mysql_version("),
+      # #1916: the readers of the server's own text, `\d` until then (#1909 listed them as exceptions).
+      "ext/PormGPostgresExt.jl" => ("const _NUMERIC_TEXT", "const _TIMESTAMP_TEXT", "const _TIMESTAMPTZ_TEXT"),
+      "ext/PormGLibPQExt.jl" => ("const _ISO_INTERVAL",),
     )
     regex_literal = r"\br\"(?:[^\"\\]|\\.)*\""
     offenders = String[]
@@ -284,39 +330,32 @@ end
         end
       end
     end
-    @test nregex == 7
+    @test nregex == 12
     @test isempty(offenders)
   end
 
-  # What: every regex literal in a driver extension (`ext/*.jl`) that spells a digit as UCP reads it (`\d`,
-  #   `[[:digit:]]`, `\p{N…}`), each named by the top-level definition it sits in.
-  # Expected: exactly the reviewed exceptions below, each found once: the PostgreSQL readers of the server's own text
-  #   (Postgres.jl's `NUMERIC` and timestamp texts, LibPQ's ISO interval) and MySQL's `VERSION()` parse.
-  # Why: these read text the SERVER writes, which is ASCII, and a text they do not match raises (or, for the interval,
-  #   falls back to LibPQ's own parser); none of them reads a caller's value, so `\d` there is not #1898's defect, and
-  #   their byte-indexed fraction slicing (`_ms`) is exact for ASCII. But they were the only value readers outside the
-  #   guards (#1909): a copy of one into a path that reads a caller's text would bring `\d` back unseen. A new `\d`
-  #   regex in `ext/` fails here until it is reviewed and listed; a listed one that moves to `[0-9]` fails until it is
-  #   taken off the list.
-  @testset "guard: a digit regex in ext/ is a reviewed reader of server text (#1909)" begin
-    reviewed = (
-      ("ext/PormGPostgresExt.jl", "const _NUMERIC_TEXT =",
-       "Postgres.jl's NUMERIC text, as the server writes it; a non-match raises"),
-      ("ext/PormGPostgresExt.jl", "const _TIMESTAMP_TEXT =",
-       "the server's TIMESTAMP text; a non-match raises"),
-      ("ext/PormGPostgresExt.jl", "const _TIMESTAMPTZ_TEXT =",
-       "the server's TIMESTAMPTZ text; a non-match raises"),
-      ("ext/PormGLibPQExt.jl", "const _ISO_INTERVAL =",
-       "the server's ISO 8601 interval (IntervalStyle iso_8601); a non-match falls back to LibPQ.pqparse"),
-      ("ext/PormGMySQLExt.jl", "function PormG.backend_mysql_version(",
-       "the server's VERSION() text; a non-match raises InvalidConfigurationError"),
+  # What: every regex literal in a driver extension (`ext/*.jl`), each named by the top-level definition it sits in.
+  # Expected: none spells a digit as UCP reads it (`\d`, `[[:digit:]]`, `\p{N…}`); the scan does read the readers of the
+  #   server's own text (Postgres.jl's `NUMERIC` and timestamp texts, LibPQ's ISO interval, MySQL's `VERSION()`).
+  # Why: those readers were this guard's reviewed exceptions (#1909), because the server writes ASCII. #1916 moved them
+  #   to `[0-9]`: one rule for every reader of text, so no exception is left to justify, and a copy of one into a path
+  #   that reads a caller's text cannot bring `\d` back. A new `\d` regex anywhere in `ext/` fails here.
+  @testset "guard: no regex in ext/ spells a digit as UCP reads it (#1909, #1916)" begin
+    # The readers of server text, each of which the scan must find (so it is not vacuous): (file, definition).
+    server_readers = (
+      ("ext/PormGPostgresExt.jl", "const _NUMERIC_TEXT ="),
+      ("ext/PormGPostgresExt.jl", "const _TIMESTAMP_TEXT ="),
+      ("ext/PormGPostgresExt.jl", "const _TIMESTAMPTZ_TEXT ="),
+      ("ext/PormGLibPQExt.jl", "const _ISO_INTERVAL ="),
+      ("ext/PormGMySQLExt.jl", "function PormG.backend_mysql_version("),
     )
     # A regex as the source spells it: a triple-quoted `r"""…"""` (first, or `r""` would match its opening), an
     # `r"…"` literal, or a `Regex("…")` constructor, which compiles under the same UCP flags. One line each.
     regex_literal = r"\br\"\"\".*?\"\"\"|\br\"(?:[^\"\\]|\\.)*\"|\bRegex\(\"(?:[^\"\\]|\\.)*\""
     digit_spelling = r"\\d|\[:digit:\]|\\p\{N"
     ext = joinpath(pkgdir(PormG), "ext")
-    found = Tuple{String,String}[]
+    scanned = Tuple{String,String}[]   # every regex: (file, its definition)
+    found = Tuple{String,String,String}[]   # the ones spelling a digit as UCP reads it, with the regex
     sources = sort([joinpath(root, f) for (root, _, files) in walkdir(ext) for f in files if endswith(f, ".jl")])
     for path in sources
       file = "ext/" * replace(relpath(path, ext), '\\' => '/')
@@ -324,7 +363,6 @@ end
       for (i, line) in enumerate(lines)
         startswith(lstrip(line), "#") && continue
         for m in eachmatch(regex_literal, line)
-          occursin(digit_spelling, m.match) || continue
           # The top-level definition the regex sits in: the nearest line at or above it that starts at column 0 and
           # is not a comment or an `end`.
           j = i
@@ -332,21 +370,18 @@ end
                           occursin(r"^end\b", lines[j]))
             j -= 1
           end
-          push!(found, (file, lines[j]))
+          push!(scanned, (file, lines[j]))
+          occursin(digit_spelling, m.match) && push!(found, (file, lines[j], m.match))
         end
       end
     end
-    # Every digit regex is a reviewed one, and every reviewed one is found exactly once.
-    unreviewed = [f for f in found if !any(r -> r[1] == f[1] && startswith(f[2], r[2]), reviewed)]
-    @test isempty(unreviewed)
-    for (file, anchor, reason) in reviewed
-      # The reason travels with the count, so a failure says why the exception was granted.
-      n = count(f -> f[1] == file && startswith(f[2], anchor), found)
-      @test (file, anchor, reason, n) == (file, anchor, reason, 1)
+    # No exception: a failure lists each offending regex with the definition it sits in.
+    @test found == Tuple{String,String,String}[]
+    # Not vacuous: the scan reads each reader of server text, and its patterns see each spelling of a `\d` regex.
+    for (file, anchor) in server_readers
+      n = count(f -> f[1] == file && startswith(f[2], anchor), scanned)
+      @test (file, anchor, n) == (file, anchor, 1)
     end
-    @test length(found) == length(reviewed)
-    # Not vacuous: the scan reads the extensions, and its patterns see each spelling of a `\d` regex.
-    @test any(f -> f[1] == "ext/PormGPostgresExt.jl", found)
     for spelled in ("r\"^(\\d+)\"", "r\"\"\"^(\\d+)\"\"\"", "Regex(\"^(\\\\d+)\")")
       m = match(regex_literal, spelled)
       @test (spelled, m !== nothing && occursin(digit_spelling, m.match)) == (spelled, true)

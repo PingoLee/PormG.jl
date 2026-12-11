@@ -2,7 +2,9 @@
 # Provision a fresh PormG worktree with the untracked local state it needs to run tests: the
 # gitignored integration fixtures (connection.yml, db_sl/migrations/, the integration env's
 # Manifest, and optionally f1.sqlite), then instantiate both test environments. Safe to
-# re-run. The ROOT Manifest.toml is deliberately not copied — see step 1 (#624).
+# re-run. The ROOT Manifest.toml is deliberately not copied — see step 1 (#624). The integration
+# Manifest is copied only into a worktree that has none, and it is always resolved for this
+# worktree's own commit — see step 5.
 #
 # If the repo has a `.worktreeinclude`, EnterWorktree already copies the small gitignored
 # files at creation time — then this script is only needed for `Pkg.instantiate()` and the
@@ -83,10 +85,17 @@ echo "provisioning gitignored local state (idempotent; .worktreeinclude may have
 for f in test/integration/db_sl/connection.yml \
          test/integration/db_2/connection.yml \
          test/integration/db_my/connection.yml \
-         test/integration/Manifest.toml \
          test/integration/db_sl/migrations; do
   copy "$MAIN/$f" "$WT/$f"
 done
+# The integration Manifest only when the worktree has none: a re-run keeps the one there (an update
+# made here, the resolve step 5 did, or the copy `.worktreeinclude` made when the worktree was
+# created) instead of putting the main checkout's back. Step 5 resolves whichever it is.
+if [[ -e "$WT/test/integration/Manifest.toml" ]]; then
+  echo "  = test/integration/Manifest.toml (already present, kept)"
+else
+  copy "$MAIN/test/integration/Manifest.toml" "$WT/test/integration/Manifest.toml"
+fi
 
 # 3) f1.sqlite — guarded. Skip if the source was written in the last 30s (likely an active
 #    parallel run), or if a non-empty -wal is present (an unpumped in-progress transaction).
@@ -130,12 +139,43 @@ echo "instantiating (julia --project=.) ..."
 julia --project="$WT" -e 'import Pkg; Pkg.instantiate()'
 STEP="instantiate the integration environment"
 echo "instantiating (julia --project=test/integration) ..."
+# The Manifest from step 2 (or from `.worktreeinclude`) was resolved for the MAIN checkout's
+# commit. When that checkout is behind (or ahead of) this worktree, the copy does not fit:
+# `Pkg.instantiate()` refuses ("X is a direct dependency, but does not appear in the manifest"),
+# or — when the drift is in PormG's own
+# Project.toml (a raised [compat] floor, a dependency added or dropped), which the integration
+# Project reaches only through its [sources] path — instantiates the old versions without a word,
+# because `Pkg.is_manifest_current` hashes the integration Project alone. So the env is always
+# resolved for THIS worktree's Project files: `Pkg.resolve()` keeps the copy's versions where they
+# fit, and takes seconds against a populated depot (Pkg prints "No packages added…" when nothing
+# moves). When a pinned version no longer fits (resolve never relaxes a pin: `ResolverError`), the
+# Manifest is removed and `Pkg.instantiate()` resolves the env afresh, updating the registry first,
+# loudly. Any other error is left to raise, and the guidance below prints.
+#
 # Not fatal: this env is the heavier one (LibPQ needs a working system libpq) and `set -e`
 # would abort provisioning after the copies but before the cleanup and the guidance below,
 # for a failure that leaves the package env, the fixtures and f1.sqlite perfectly usable.
-julia --project="$WT/test/integration" -e 'import Pkg; Pkg.instantiate()' || {
+julia --project="$WT/test/integration" -e '
+  import Pkg
+  project = dirname(Base.active_project())
+  manifest = joinpath(project, "Manifest.toml")
+  if isfile(manifest) && Pkg.is_manifest_current(project) !== true
+    println(stderr, "  ! the test/integration Manifest was resolved for other Project files (copied from a main")
+    println(stderr, "    checkout on another commit?) — resolving it for this worktree")
+  end
+  try
+    Pkg.resolve()
+  catch err
+    err isa Pkg.Resolve.ResolverError || rethrow()
+    println(stderr, "  ! the test/integration Manifest pins versions this worktree'"'"'s Project files no longer allow")
+    println(stderr, "    (copied from a main checkout on another commit?): ", first(sprint(showerror, err), 400))
+    println(stderr, "    removing it and resolving afresh (the main checkout'"'"'s copy is untouched)")
+    rm(manifest; force = true)
+  end
+  Pkg.instantiate()' || {
   echo "  ! test/integration instantiate FAILED — single-file test runs will not work until"
-  echo "    you fix it: julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'"
+  echo "    you fix it: julia --project=test/integration -e 'using Pkg; Pkg.resolve(); Pkg.instantiate()'"
+  echo "    (if resolve refuses a pinned version, delete test/integration/Manifest.toml first)"
 }
 # Instantiating rewrites test/integration/Project.toml with the platform's line endings and
 # nothing else, which then shows up as a hunk-less "modified" for the rest of the session.

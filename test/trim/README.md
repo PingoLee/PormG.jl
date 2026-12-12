@@ -393,8 +393,8 @@ step	delete_rules	SET_NULL: deleted 1, 2031 previous none
 
 ## The write residue (#1694)
 
-Every write entry runs five more steps after the cascading delete (`tools/writes.jl`), six on MySQL, each deleting
-what it wrote (`bulk_conflict` also moves the race table's sequence past its explicit ids):
+Every write entry runs six more steps after the cascading delete (`tools/writes.jl`), seven on MySQL, each deleting
+what it wrote (`bulk_conflict` and `bulk_returning` also move the race table's sequence past their explicit ids):
 
 - `bulk_update_more` (exit code 27): two bulk-inserted races updated through `filters = ["year" => 2010]`
   (only the 2010 row matches) and then through two `match_on=` keys, `year` and `round`, read back typed and
@@ -415,10 +415,17 @@ what it wrote (`bulk_conflict` also moves the race table's sequence past its exp
   inserts the third (`nothing 1 rows; rounds 7, 6, 6`). Each is read back typed, and the three races are
   deleted. A write with explicit keys resyncs the table's sequence, so this step also runs SQLite's
   `sqlite_sequence` reads and PostgreSQL's catalog reads and `setval`.
-- `preallocated_keys_refusal_step` (exit code 32, the MySQL entry only; its line is tagged `bulk_refusal`): a
-  `bulk_insert` with `returning = ["raceid"]` and no id,
-  whose key MySQL cannot draw before the INSERT, refused with the `BackendCapabilityError` the JIT raises. A
-  `returning=` that executes does not run trimmed on any engine yet (`docs/src/static_compilation.md`).
+- `bulk_returning` (exit code 59, #1836): `bulk_insert` with a typed `returning = T`, whose rows are a `Vector{T}`
+  the program declares. On SQLite and PostgreSQL, two races with no id and `returning = RaceReturned` (a struct whose
+  `round::Int32` takes SQLite's `Int64` by the integer-width rule): their ids are the rows a typed read finds. On every
+  engine, over races with explicit ids: an upsert with `returning = @NamedTuple{raceid::Int64, round::Int64}`
+  (`update: 0:7, 1:6`, ids relative to the first), a skip with `returning = Union{Missing, …}` whose skipped row is
+  `missing` (`nothing 1 rows: missing, 2:6`), the refusal of `returning = T` under DO NOTHING (a `bulk_refusal`
+  line), and a driver with no debut race read back as `nothing`. Everything it wrote is deleted.
+- `preallocated_keys_refusal_step` (exit code 32, the MySQL entry only; its lines are tagged `bulk_refusal`): a
+  `bulk_insert` with `returning = ["raceid"]` and no id, and the same with the typed `returning = RaceReturned`,
+  whose key MySQL cannot draw before the INSERT, refused with the `BackendCapabilityError` the JIT raises. The name
+  list's executed rows do not run trimmed on any engine (`docs/src/static_compilation.md`); the typed form's do.
 
 ## How an application starts
 

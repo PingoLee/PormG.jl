@@ -440,19 +440,95 @@ end
 
 # `returning=` (exit code 32), MySQL only: a race with no id and `returning = ["raceid"]` needs its key drawn before the
 # INSERT, which MySQL's `AUTO_INCREMENT` cannot do, so PormG refuses it before any SQL with a `BackendCapabilityError`,
-# the line the JIT control prints. A `returning=` that executes does not run trimmed on any engine yet: its rows are a
-# table whose type follows the requested names, the values and the caller's table kind (`_returning_table`), which a
-# trimmed image has no code for (#1599 residue). No row is written.
+# the line the JIT control prints; the typed `returning = T` (#1836) meets the same refusal. The name list's executed
+# rows do not run trimmed on any engine: they are a table whose type follows the requested names, the values and the
+# caller's table kind (`_returning_table`), which a trimmed image has no code for (#1599 residue); the typed form's do
+# (`bulk_returning_step`). No row is written.
 function preallocated_keys_refusal_step(circuitid::Int)::Bool
     ok = refusal_case("an allocated key", () -> PormG.bulk_insert(M.Race.objects,
         [(year = 2022, round = 6, circuitid = circuitid, name = "Monaco Grand Prix", date = Date(2022, 5, 29))];
         returning = ["raceid"]))
+    ok &= refusal_case("an allocated key, typed", () -> PormG.bulk_insert(M.Race.objects,
+        [(year = 2022, round = 6, circuitid = circuitid, name = "Monaco Grand Prix", date = Date(2022, 5, 29))];
+        returning = RaceReturned))
     try
         left = M.Race.objects.filter("year" => 2022).list(RaceRow)
         say("bulk_refusal", string(length(left), " races written"))
         return ok && isempty(left)
     catch e
         failed("bulk_refusal", e); return false
+    end
+end
+
+# ── bulk_insert's typed returning= (#1836, #1599 layer 7) ───────────────────────────────────────────────────────────
+#
+# `returning = T` builds the written rows into a type the program declares, so they are concrete after the call. The
+# step writes races with explicit ids far above any id a sequence gives in the fixture (as `bulk_conflict_step` does) and
+# one driver with no debut race, and deletes every row it wrote. The lines print ids relative to the first explicit id,
+# never an allocated id, which differs between the JIT control and the binary on a server database.
+const BULK_RETURNING_IDS = (9_000_020, 9_000_021, 9_000_022)
+const BULK_RETURNING_DRIVERID = 9_000_023
+
+# A struct: `round` is an `IntegerField`, read as `Int64` on SQLite and `Int32` on PostgreSQL and MySQL, and declared
+# `Int32` here, so SQLite's value goes through the typed read's integer-width rule.
+struct RaceReturned
+    raceid::Int64
+    round::Int32
+    name::String
+end
+const RaceRoundReturned = NamedTuple{(:raceid, :round), Tuple{Int64, Int64}}
+const DriverDebutReturned = NamedTuple{(:driverid, :debut_raceid), Tuple{Int64, Union{Nothing, Int64}}}
+
+# Exit code 59: (1) where the engine can draw keys ahead of the INSERT (`allocated`: SQLite, PostgreSQL), two races with
+# no id and `returning = RaceReturned`, whose ids must be the rows a typed read finds; (2) on every engine, an upsert
+# (`action = :update`, target `raceid`) with `returning = RaceRoundReturned`, then a skip (`action = :nothing`) with
+# `returning = Union{Missing, RaceRoundReturned}`, whose skipped row is `missing`; (3) the refusal of `returning = T`
+# under DO NOTHING, before any write; (4) a driver with a NULL debut race, read back as `nothing`. Each result is
+# asserted at the type the JIT infers.
+function bulk_returning_step(circuitid::Int, allocated::Bool)::Bool
+    try
+        ok = true
+        a, b, c = BULK_RETURNING_IDS
+        race_new(year, round) = (year = year, round = round, circuitid = circuitid,
+                                 name = "Monaco Grand Prix", date = Date(year, 5, 20))
+        race_at(id, year, round) = (raceid = id, year = year, round = round, circuitid = circuitid,
+                                    name = "Monaco Grand Prix", date = Date(year, 5, 20))
+        if allocated
+            r = PormG.bulk_insert(M.Race.objects, [race_new(2040, 6), race_new(2041, 7)];
+                returning = RaceReturned)::NamedTuple{(:count, :rows), Tuple{Int, Vector{RaceReturned}}}
+            back = M.Race.objects.filter("year__@gte" => 2040).filter("year__@lte" => 2041).order_by("year").list(RaceRow)
+            same = length(back) == 2 && Int64[x.raceid for x in r.rows] == Int64[x.raceid for x in back]
+            say("bulk_returning", string("allocated ", r.count, " rows; rounds ", join([x.round for x in r.rows], ", "),
+                "; ids are the rows read back: ", same))
+            removed = first(M.Race.objects.filter("year__@gte" => 2040).filter("year__@lte" => 2041).delete()::Tuple{Int, Dict{String, Integer}})
+            ok &= r.count == 2 && same && Int32[x.round for x in r.rows] == Int32[6, 7] &&
+                  all(x -> x.name == "Monaco Grand Prix", r.rows) && removed == 2
+        end
+        PormG.bulk_insert(M.Race.objects, [race_at(a, 2042, 6)])
+        up = PormG.bulk_insert(M.Race.objects, [race_at(a, 2042, 7), race_at(b, 2043, 6)];
+            on_conflict = (action = :update, target = ["raceid"], set = ["round"]),
+            returning = RaceRoundReturned)::NamedTuple{(:count, :rows), Tuple{Int, Vector{RaceRoundReturned}}}
+        say("bulk_returning", string("update: ", join([string(x.raceid - a, ":", x.round) for x in up.rows], ", ")))
+        skip = PormG.bulk_insert(M.Race.objects, [race_at(b, 2043, 9), race_at(c, 2044, 6)];
+            on_conflict = (action = :nothing, target = ["raceid"]),
+            returning = Union{Missing, RaceRoundReturned})::NamedTuple{(:count, :rows), Tuple{Int, Vector{Union{Missing, RaceRoundReturned}}}}
+        say("bulk_returning", string("nothing ", skip.count, " rows: ",
+            join([x === missing ? "missing" : string(x.raceid - a, ":", x.round) for x in skip.rows], ", ")))
+        refused = refusal_case("a typed returning= under DO NOTHING", () -> PormG.bulk_insert(M.Race.objects,
+            [race_at(c, 2044, 8)]; on_conflict = :nothing, returning = RaceRoundReturned))
+        d = PormG.bulk_insert(M.Driver.objects, [(driverid = BULK_RETURNING_DRIVERID, surname = "Bandini", debut_raceid = nothing)];
+            returning = DriverDebutReturned)::NamedTuple{(:count, :rows), Tuple{Int, Vector{DriverDebutReturned}}}
+        say("bulk_returning", string("driver ", d.count, " row; debut ", d.rows[1].debut_raceid === nothing ? "nothing" : "set"))
+        removed_races = first(M.Race.objects.filter("raceid__@in" => [a, b, c]).delete()::Tuple{Int, Dict{String, Integer}})
+        removed_drivers = first(M.Driver.objects.filter("driverid" => BULK_RETURNING_DRIVERID).delete()::Tuple{Int, Dict{String, Integer}})
+        ok &= [(x.raceid - a, x.round) for x in up.rows] == [(0, 7), (1, 6)]
+        ok &= skip.count == 1 && ismissing(skip.rows[1]) && !ismissing(skip.rows[2]) &&
+              (skip.rows[2]::RaceRoundReturned).raceid == c && (skip.rows[2]::RaceRoundReturned).round == 6
+        ok &= refused && d.count == 1 && d.rows[1].driverid == BULK_RETURNING_DRIVERID && d.rows[1].debut_raceid === nothing
+        ok &= removed_races == 3 && removed_drivers == 1
+        return ok
+    catch e
+        failed("bulk_returning", e); return false
     end
 end
 

@@ -197,3 +197,119 @@ if only_on(:postgres, "db_sl/models.jl declares no UUID-pk scratch table (see it
         end
     end
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The typed `returning = T` (#1836) against each engine: PostgreSQL's RETURNING (LibPQ and Postgres.jl decode it
+# differently), SQLite's and MySQL's read-back. The oracle is the same independent read of the table by label.
+# ─────────────────────────────────────────────────────────────────────────────
+struct BR1836Scratch
+    id::Int64
+    label::String
+    event_date::Union{Nothing, Date}
+end
+const BR1836Narrow = NamedTuple{(:id, :label), Tuple{Int32, String}}
+
+# Allocated pk, three chunks, a nullable date with NULLs. Expected: `Vector{BR1836Scratch}` in input order, each id
+# the one the table stores for its label, NULL dates read as `nothing`; a `NamedTuple` whose `id::Int32` takes the
+# engine's integer by the width rule. Why: the allocated-key path, a nullable column and a width conversion are the
+# typed form's three per-engine rules, and only a real driver delivers each engine's own cell types.
+BR_PREALLOCATES && @testset "returning = T: allocated pk, a nullable date, an integer width (#1836)" begin
+    labels = ["br1836-auto-$(i)" for i in 1:5]
+    purge() = (q = M.Django_contract_scratch.objects; q.filter("label__@in" => labels); q.exists() && q.delete())
+    purge()
+    try
+        order = [3, 1, 5, 2, 4]
+        dates = Union{Missing, Date}[Date(1988, 5, 15), missing, Date(1988, 7, 10), missing, Date(1988, 9, 11)]
+        df = DataFrames.DataFrame(label = labels[order], event_date = dates[order])
+        r = bulk_insert(M.Django_contract_scratch.objects, df; returning = BR1836Scratch, chunk_size = 2)
+        @test r isa NamedTuple{(:count, :rows), Tuple{Int, Vector{BR1836Scratch}}}
+        @test r.count == 5
+        stored = _br671_by_label(M.Django_contract_scratch.objects, labels, ["id", "event_date"])
+        @test [row.id for row in r.rows] == [stored[l].id for l in df.label]
+        @test [row.label for row in r.rows] == df.label
+        @test isequal([row.event_date for row in r.rows], [ismissing(d) ? nothing : d for d in df.event_date])
+
+        purge()
+        n = bulk_insert(M.Django_contract_scratch.objects, df[1:2, :]; returning = BR1836Narrow)
+        stored = _br671_by_label(M.Django_contract_scratch.objects, labels, ["id"])
+        @test n.rows isa Vector{BR1836Narrow}
+        @test [row.id for row in n.rows] == Int32[stored[l].id for l in df.label[1:2]]
+    finally
+        purge()
+    end
+end
+
+# On every engine, keyed by the UNIQUE `label` (so MySQL needs no pre-allocation): DO UPDATE with T returns the row's
+# existing id and the new label row; DO NOTHING with `Union{Missing, T}` returns `missing` for the skipped row; T with
+# DO NOTHING is refused before any write; and the typed call infers. Why: the maintainer's decision on #1836 — the
+# declared type decides whether a skipped row is allowed — checked where the database really skips the row.
+@testset "returning = T: on_conflict by target, the type decides a skipped row (#1836)" begin
+    labels = ["br1836-oc-a", "br1836-oc-b", "br1836-oc-c", "br1836-oc-x"]
+    purge() = (q = M.Django_contract_scratch.objects; q.filter("label__@in" => labels); q.exists() && q.delete())
+    purge()
+    try
+        existing_id = M.Django_contract_scratch.objects.create("label" => "br1836-oc-a", "price" => 1.0).id
+        up = [(label = "br1836-oc-a", event_date = Date(1991, 3, 10)), (label = "br1836-oc-b", event_date = Date(1991, 3, 24))]
+        r = bulk_insert(M.Django_contract_scratch.objects, up; returning = BR1836Scratch,
+            on_conflict = (action = :update, target = ["label"], set = ["event_date"]))
+        stored = _br671_by_label(M.Django_contract_scratch.objects, labels, ["id"])
+        @test r.rows isa Vector{BR1836Scratch}
+        @test [row.id for row in r.rows] == [existing_id, stored["br1836-oc-b"].id]
+        @test [row.event_date for row in r.rows] == [Date(1991, 3, 10), Date(1991, 3, 24)]
+
+        skip = [(label = "br1836-oc-b", event_date = Date(1991, 4, 28)), (label = "br1836-oc-c", event_date = Date(1991, 5, 12))]
+        q = M.Django_contract_scratch.objects
+        conflict = (action = :nothing, target = ["label"])
+        s = @inferred (() -> bulk_insert(q, skip; returning = Union{Missing, BR1836Scratch}, on_conflict = conflict))()
+        stored = _br671_by_label(M.Django_contract_scratch.objects, labels, ["id"])
+        @test s.count == 1
+        @test ismissing(s.rows[1])
+        @test s.rows[2].id == stored["br1836-oc-c"].id && s.rows[2].event_date == Date(1991, 5, 12)
+
+        err = try
+            bulk_insert(M.Django_contract_scratch.objects, [(label = "br1836-oc-x", event_date = Date(1991, 6, 2))];
+                        returning = BR1836Scratch, on_conflict = conflict)
+            nothing
+        catch e
+            e
+        end
+        @test err isa PormG.QueryBuildError && occursin("Union{Missing, $(BR1836Scratch)}", err.msg)
+        q2 = M.Django_contract_scratch.objects
+        q2.filter("label" => "br1836-oc-x")
+        @test !q2.exists()
+    finally
+        purge()
+    end
+end
+
+# A `db_column` field under `returning` (#1836): `sku` is stored as `product_sku`, so PostgreSQL's RETURNING names the
+# physical column and the row must come back keyed by the field (on Postgres.jl the typed form decodes RETURNING as it is
+# read). Explicit ids far above any id a sequence gives (so MySQL needs no pre-allocation), then an allocated pk where the
+# engine can draw one. Expected: the names and `T` return the same values, each the table's own for its row, and `name`
+# NULL reads as `nothing` for `T`. Why: a wrong rename or field list on a real pool would otherwise pass every mock.
+@testset "returning: a db_column field, by name and typed (#1836)" begin
+    skus = ["br1836-dbc-$(i)" for i in 1:4]
+    purge() = (q = M.Db_column_scratch.objects; q.filter("sku__@in" => skus); q.exists() && q.delete())
+    purge()
+    try
+        T = NamedTuple{(:id, :sku, :name), Tuple{Int64, String, Union{Nothing, String}}}
+        rows = [(id = 9_100_001, sku = skus[1], name = "Lotus"), (id = 9_100_002, sku = skus[2], name = nothing)]
+        typed = bulk_insert(M.Db_column_scratch.objects, rows; returning = T)
+        @test typed.rows isa Vector{T}
+        @test [r.sku for r in typed.rows] == skus[1:2]
+        @test [r.id for r in typed.rows] == [9_100_001, 9_100_002]
+        @test typed.rows[1].name == "Lotus" && typed.rows[2].name === nothing
+        more = [(id = 9_100_003, sku = skus[3], name = "Brabham")]
+        named = bulk_insert(M.Db_column_scratch.objects, more; returning = ["id", "sku", "name"])
+        @test getproperty.(named.rows, :sku) == [skus[3]] && getproperty.(named.rows, :id) == [9_100_003]
+        if BR_PREALLOCATES
+            alloc = bulk_insert(M.Db_column_scratch.objects, [(sku = skus[4], name = "Tyrrell")]; returning = T)
+            q = M.Db_column_scratch.objects
+            q.filter("sku" => skus[4])
+            q.values("id")
+            @test alloc.rows[1].id == only(q.list()).id && alloc.rows[1].sku == skus[4]
+        end
+    finally
+        purge()
+    end
+end

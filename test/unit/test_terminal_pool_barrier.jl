@@ -172,7 +172,7 @@ const _TPB_REVIEWED_BOXES = Dict(
   # `columns`, its collector `parameters` is no closure's capture, and `returning_sql` is assigned once.
   # #1599 layer 7 (#1694) removed _bulk_update's three: the chunk loop's `columns`/`rows` are its own locals now, and
   # the collector it forks from is a `RefValue{ParamCollector}`.
-  "execution_bulk.jl" => 1,    # _bulk_insert_frame (1: `allocate_pk`)
+  # #1836 removed _bulk_insert_frame's last (`allocate_pk`, now assigned once at its type), so `execution_bulk.jl` has none.
   "execution_read.jl" => 1,    # a closure in _filters_name_alias (`mkey`); #1698 removed the `hit` box (a RefValue now)
   "execution_write.jl" => 3,   # _run_update_or_create (2); _refuse_update_non_number
                                # (insert's body: 6 → 5 with #1697, its thunk's `result` renamed; #1599 layer 6

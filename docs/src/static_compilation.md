@@ -106,11 +106,21 @@ else is untested in a trimmed binary, even where it compiles.
   `sqlite_sequence`, PostgreSQL's `setval`). On MySQL the target must be the one unique key the rows can conflict
   on, as under the JIT (#1267).
 
+  **A typed `returning = T`** (#1836) has run on the three drivers: the rows the call wrote, built into a struct or
+  `NamedTuple` type the program declares, so `rows` is a `Vector{T}` the binary has code for. On SQLite and PostgreSQL
+  over two races with no id, whose keys are drawn before the INSERT and come back as the rows a typed read finds; on all
+  three over races with explicit keys, with `on_conflict = (action = :update, …)` and `returning = T`, and with
+  `on_conflict = (action = :nothing, …)` and `returning = Union{Missing, T}`, whose skipped row is `missing`; and a
+  driver whose nullable foreign key reads back as `nothing`. `returning = T` under DO NOTHING is refused before any SQL, as
+  under the JIT, and on MySQL a `returning = T` that needs keys drawn before the INSERT meets the same
+  `BackendCapabilityError` as the name list.
+
   No trimmed binary has run any other input: not a `DataFrame`, a `NamedTuple` of vectors or the other keyword
-  options. **`returning=` does not work yet:** its rows are a table whose type follows the field names you pass,
-  the values read and your table's kind, and a trimmed binary has no code for a type it cannot know when it is
-  built. On MySQL, a `returning=` that needs keys drawn before the INSERT is refused before any SQL, with the
-  `BackendCapabilityError` the JIT raises, and that refusal has run trimmed.
+  options. **`returning = [names]` does not work trimmed:** its rows are a table whose type follows the field names you
+  pass, the values read and your table's kind, and a trimmed binary has no code for a type it cannot know when it is
+  built; use `returning = T`. Matching rows by a key of more than one column (an `on_conflict` target of two columns)
+  has not run trimmed on SQLite or MySQL either: their read-back builds an `OR` of one condition per key at run time;
+  nor has a key of a type other than an integer or text there.
 - **A user transaction** (#1599 layer 2), on the three drivers: a `run_in_transaction(key) do … end`
   block that commits, and an `atomic(key) do … end` block that rolls back when the block raises its own
   error, which reaches the caller unchanged. A typed read after each shows the outcome.
@@ -180,7 +190,7 @@ tasks. The SQLite refused statement is checked by hand.
     in a column, an SQL expression for a value, a formatter that raises something other than an
     `InvalidValueError`, or a value PormG fills itself. The pass that names the cell is built to run
     trimmed in each case, but no trimmed binary has refused one;
-  - `bulk_insert(…; returning = …)` (see above), an upsert without a `target` (`on_conflict = :nothing`), and
+  - `bulk_insert(…; returning = [names])` and a multi-column `returning` key (see above), an upsert without a `target` (`on_conflict = :nothing`), and
     deleting one row through `delete(row)`.
 - **A list compared with an aggregate alias** (`"n__@in" => [1, 2]`, `"n__@range" => [1, 10]`) has not run trimmed: the
   list is checked element by element through one call made at run time. An alias over a whole JSON document and an alias

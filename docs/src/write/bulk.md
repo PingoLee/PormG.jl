@@ -257,6 +257,32 @@ r = bulk_insert(M.Driver.objects, rookies; returning = ["driverid"])
 r.rows[1].driverid      # r.rows is a Vector of NamedTuples, r.rows[i] belongs to rookies[i]
 ```
 
+**Typed rows: `returning = T`** ([#1836](https://github.com/PingoLee/PormG.jl/issues/1836)). Pass a struct or `NamedTuple` type instead of names, and `r.rows` is a `Vector{T}`, whatever your table's kind, so the code after the call is type-stable (and a [trimmed build](../static_compilation.md) can run it). The rules are those of the [typed read](../read/index.md), `list(T)`:
+
+```julia
+struct NewDriver
+    driverid::Int64
+    code::String
+end
+
+r = bulk_insert(M.Driver.objects, rookies; returning = NewDriver)
+r.rows                  # Vector{NewDriver}, r.rows[i] belongs to rookies[i]
+r.count                 # Int, as without returning=
+```
+
+- **The fields are `fieldnames(T)`**, validated as names are: a field the model lacks raises the same `UnknownFieldError`, before any SQL. Every field holds a concrete type (`Int64`, `String`, `Union{Nothing, Date}`); `T` needs a constructor taking one argument per field, as a struct's default one does.
+- **Conversions are decided by the types, never the values:** an integer converts to another width (a value outside the target's range raises `InvalidValueError`), an integer to a float or `Decimal` when exact, a float to a wider float; anything else must already be the field's type. So `round::Int32` reads the same from PostgreSQL's `integer` (an `Int32`) and SQLite's (an `Int64`). The rows are built into `T` inside the write's transaction, so a refusal here rolls the write back (inside a transaction of your own, it reaches your block, as any error there does).
+- **NULL** reads as `nothing` for a `Union{Nothing, X}` field and `missing` for a `Union{Missing, X}` one; a field that admits neither raises `InvalidValueError` naming the row and field, and the write is rolled back.
+- **A row the call did not write has no place in a `Vector{T}`**, so the type decides it too. `returning = T` raises `QueryBuildError` before any write for a call that can leave a row unwritten or unmatched: `on_conflict = :nothing` or `action = :nothing`, or a key cell that is `NULL`. Declare `returning = Union{Missing, T}` for those calls: `r.rows` is then a `Vector{Union{Missing, T}}`, with `missing` exactly where the name list has it.
+
+```julia
+r = bulk_insert(M.Status.objects, statuses_df; returning = Union{Missing, @NamedTuple{statusid::Int64}},
+                on_conflict = :nothing)
+skipped = findall(ismissing, r.rows)
+```
+
+Everything else is the name list's: the statement, its parameters, the matching rules below and every refusal. `show_query` returns the same statement for `T` as for its field names. An empty table returns `(count = 0, rows = T[])` (`Union{Missing, T}[]` for `returning = Union{Missing, T}`).
+
 **How rows are matched to your input.** No engine promises that a multi-row `INSERT` reports its rows in input order, so PormG matches them **by key value, never by position**:
 
 1. With an `on_conflict` `target`, by the target columns. Under `DO UPDATE` the row keeps the primary key it already had, so the target is the only key that finds it — and the returned row carries that existing id and the values just written.

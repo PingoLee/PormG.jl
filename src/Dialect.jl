@@ -806,9 +806,13 @@ value means a float (#1121).
 function _parse_computed_float(v::Any)
     v isa Bool && return v
     if v isa Decimals.Decimal
-        text = string(v)
+        # The text from the coefficient and the exponent read at their types (`_pg_decimal_text`), not `string(v)`:
+        # Decimals 0.4 declares the sign `s::Integer`, so its `print` adds to an abstract integer, a call other
+        # packages' loads invalidate (SentinelArrays' `+(::Integer, ::ChainedVectorIndex)`, #1802), and with it
+        # every precompiled reader that holds this parser. The text differs only in a zero's sign, restored below.
+        text = Models._pg_decimal_text(v)
         x = tryparse(Float64, text)
-        x === nothing || return x
+        x === nothing || return (iszero(x) && Models._decimal_negative(v)) ? -x : x
         # Out of the double's range: `tryparse` declines, `BigFloat` rounds it to ±Inf or ±0.0.
         big = tryparse(BigFloat, text)
         return big === nothing ? v : Float64(big)

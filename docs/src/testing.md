@@ -61,7 +61,8 @@ PormG.Configuration.register_offline("db"; adapter = :sqlite, server_version = 3
 The SQL needs no driver, but the first calls are faster with one. Since #1732 the PostgreSQL
 terminals are precompiled in the driver extensions, so an offline `:postgres` key with no driver
 loaded runs its first calls on run-time inference; load `LibPQ` or `Postgres` in the test
-environment to get the precompiled path.
+environment to get the precompiled path. Load only that one driver: a second driver in the same
+process can make the first calls much slower ([Loading more than one driver](backends.md#Loading-more-than-one-driver)).
 
 ### Load the model files after it
 

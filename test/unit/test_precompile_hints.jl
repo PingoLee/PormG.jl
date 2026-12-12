@@ -571,6 +571,72 @@ println("_bulk_update on the pool\t", native_at(QB._bulk_update, 4, Pool))
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# What: in a fresh process that has loaded PormG and one driver and called nothing, the code `bulk_insert(…; returning
+#   = …)` runs past its entry. The insert's frame on the driver's pool, for a name list (`_returning` a
+#   `Vector{String}`, no typed info) and for a row type (`_TypedReturningInfo`), compiled once for every model, row
+#   type and `T` (#1814, #1836), and on PostgreSQL the key allocator on the pool: these carry the signal, because an
+#   application's own call reaches them. The keyword calls for a name list and for a type (`Core.kwcall` with
+#   `returning` a `Vector{String}` or a `DataType`, over the workload's own `Vector` of `NamedTuple`s) only show that
+#   the workload ran: an application's call on another row type compiles its own.
+# Expected: each instance holds a code instance valid in this world with native code, on SQLite, Postgres.jl, LibPQ
+#   and MySQL. Against the workloads before #1924 none of them exists in such a process.
+# Why: no workload passed `returning`, so a session's first such call compiled the frame, the allocator, the
+#   read-back and the typed tail at run time: about 6 s for a name list and 7.9–9.2 s for a type with one driver
+#   loaded (#1924, first_call.jl). `PormGSQLiteExt`'s workload now executes both forms on an allocated key, and the
+#   server engines' offline workload compiles them by signature. Skipped under code coverage, as above.
+# ─────────────────────────────────────────────────────────────────────────────
+const _BULK_RETURNING_IMAGE_1924 = raw"""
+const DRIVER = ARGS[1]
+@eval using PormG, $(Symbol(DRIVER))
+const QB = PormG.QueryBuilder
+const CP = PormG.ConnectionPool
+valid(mi) = isdefined(mi, :cache) && mi.cache.max_world == typemax(UInt) && mi.cache.invoke != C_NULL
+# An instance of `f` whose argument at each position (1 is the function) is the type given, with native code valid now.
+function native_at(f, at::Pair{Int}...)
+  for m in methods(f), mi in Base.specializations(m)
+    mi isa Core.MethodInstance || continue
+    st = Base.unwrap_unionall(mi.specTypes)
+    st isa DataType || continue
+    params = st.parameters
+    all(((pos, T),) -> length(params) >= pos && params[pos] === T, at) && valid(mi) && return true
+  end
+  return false
+end
+const Pool = DRIVER == "SQLite" ? CP.SQLiteConnectionPool : DRIVER == "MySQL" ? CP.MySQLConnectionPool :
+             CP.PostgresConnectionPool{DRIVER == "LibPQ" ? :libpq : :postgres}
+const Rows = Vector{NamedTuple{(:forename, :surname), Tuple{String, String}}}
+println(DRIVER, " extension loaded\t", Base.get_extension(PormG, Symbol("PormG", DRIVER, "Ext")) !== nothing)
+println("kwcall returning = names\t", native_at(Core.kwcall, 2 => NamedTuple{(:returning,), Tuple{Vector{String}}},
+                                                3 => typeof(QB.bulk_insert), 4 => QB.ObjectHandler, 5 => Rows))
+println("kwcall returning = T\t", native_at(Core.kwcall, 2 => NamedTuple{(:returning,), Tuple{DataType}},
+                                            3 => typeof(QB.bulk_insert), 4 => QB.ObjectHandler, 5 => Rows))
+println("_bulk_insert_frame, names, on the pool\t",
+        native_at(QB._bulk_insert_frame, 5 => Pool, 8 => Vector{String}, 9 => Nothing))
+println("_bulk_insert_frame, T, on the pool\t",
+        native_at(QB._bulk_insert_frame, 5 => Pool, 8 => Vector{String}, 9 => QB._TypedReturningInfo))
+Pool <: CP.PostgresConnectionPool && println("_allocate_pg_ids on the pool\t", native_at(QB._allocate_pg_ids, 3 => Pool))
+"""
+
+@testset "bulk_insert(returning = …): the name list and the type are in each extension's image (#1924)" for (driver, n) in
+    (("SQLite", 5), ("Postgres", 6), ("LibPQ", 6), ("MySQL", 5))
+  if Base.JLOptions().code_coverage != 0
+    @test_skip "the check needs the package images' native code, which coverage turns off"
+  else
+    script = tempname() * ".jl"
+    write(script, _BULK_RETURNING_IMAGE_1924)
+    out, err = IOBuffer(), IOBuffer()
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script $driver`
+    ok = success(pipeline(cmd; stdout = out, stderr = err))
+    rm(script; force = true)
+    @test ok || (@info "the image check's process failed" driver stderr = String(take!(err)); false)
+    lines = filter(!isempty, split(String(take!(out)), '\n'))
+    @test (driver, length(lines)) == (driver, n)
+    # Printed on a failure, so the red run names each instance the image does not carry, and on which driver.
+    @test (driver, filter(l -> !endswith(l, "\ttrue"), lines)) == (driver, String[])
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # What: in a fresh process that has loaded MySQL and PormG and called nothing, the code instances of the render chain
 #   every MySQL read runs: `_render_filter_oper(::OperObject, ::InstructionObject)` and `_render_order_terms`.
 # Expected: each holds a code instance valid in this world, with native code (supplied by `PormGMySQLExt`'s image).

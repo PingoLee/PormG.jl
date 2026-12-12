@@ -963,6 +963,25 @@ end
           Driver.objects.update_or_create("driverid" => 4;
             defaults = Pair{String, Any}["forename" => "Nigel", "surname" => "Mansell", "dob" => PormG.Dates.Date(1953, 8, 8)])
         end
+        # `returning`, as a name list and as a row type (#1924), on a key the call allocates (no `driverid` in the
+        # rows), the path #1835 and #1836 built: the ids are drawn ahead, the rows written, then read back through
+        # the ORM on the same connection. After `update_or_create` above, so that its first call still misses.
+        # Nothing else here passes `returning`, so a session's first such call compiled all of it at run time. What
+        # an application's own call shares is `_bulk_insert_frame` and what it calls (the allocator, the write, the
+        # read-back), compiled once for every model, row type and `T` (#1814, #1836); the entry, the closures over
+        # the rows and the typed tail are compiled for the types at hand and are left to its first call. Measured
+        # with SQLite the only driver, each first call in a fresh process, on another model, row type and `T` than
+        # these (first_call.jl): the name list 6.4 → 0.3 s, the type 7.6 → 1.4 s; PormG's precompile with every
+        # driver +32 s, this extension's image +1.5 MB. Checked, not just called (#348): a call that read nothing
+        # back warmed nothing.
+        named = QB.bulk_insert(Driver.objects, [(forename = "Jim", surname = "Clark"), (forename = "Graham", surname = "Hill")];
+                               returning = ["driverid", "surname"])
+        typed = QB.bulk_insert(Driver.objects, [(forename = "Jackie", surname = "Stewart"), (forename = "Niki", surname = "Lauda")];
+                               returning = @NamedTuple{driverid::Int64, surname::String})
+        (named.count == 2 && length(named.rows) == 2 && named.rows[2].surname == "Hill" && named.rows[1].driverid isa Integer &&
+         typed.count == 2 && length(typed.rows) == 2 && typed.rows[2].surname == "Lauda" && typed.rows[1].driverid > 0) ||
+          throw(AssertionError("PormG precompile workload: bulk_insert(returning = …) did not read back its rows " *
+                               "($(named.count), $(typed.count))"))
 
         # ── Reads: every list() format, over a plain and a joined projection ──
         Driver.objects.filter("surname" => "Senna").list()

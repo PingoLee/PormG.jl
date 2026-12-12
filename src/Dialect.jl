@@ -81,7 +81,7 @@ import PormG.Models: Migration, get_model_pk_field, format_model_name, field_db_
 # #564: the read side of the canonical timestamp text, now that its PARSER lives here beside the
 # mask it inverts. `normalize_sqlite_datetime_string` stays in `Models` because it is also on the
 # WRITE path (`validate_timezone`) — this module only consumes it.
-import PormG.Models: normalize_sqlite_datetime_string, parse_zoned_timestamp
+import PormG.Models: normalize_sqlite_datetime_string, read_zoned_timestamp
 import PormG.Models: _time_of_text   # #1910: the one reading of a time string, the write's and this reader's
 import PormG: Models   # #1130: the duration readers MySQL's BIGINT-of-microseconds formatter shares
 # #742: declared table CHECKs, and the ownership marker rendered beside each one.
@@ -358,12 +358,10 @@ function _parse_sqlite_timestamp(v::Any)
     v isa AbstractString || return v
     normalized = normalize_sqlite_datetime_string(v)
     # Timezone-aware form first (e.g. "2026-04-07T18:30:23.741-03:00") — the canonical one.
-    try
-      # `parse_zoned_timestamp`: this format's text at concrete types, TimeZones' parse for any other (#1599 layer 7).
-      return parse_zoned_timestamp(normalized)
-    catch e
-      (e isa InterruptException || e isa StackOverflowError) && rethrow()
-    end
+    # `read_zoned_timestamp`: every text TimeZones' parse takes for this format, at concrete types, and `nothing` for
+    # the rest (#1599 layer 7). No TimeZones parse behind it: a stored text has no error to keep (#1802, #1853).
+    zoned = read_zoned_timestamp(normalized)
+    zoned === nothing || return zoned
     # Fall back to a naive datetime. MATCH FIRST, then parse.
     #
     # This used to slice the RAW `v` by byte — `v[1:min(19, length(v))]` — which assumes an ASCII,

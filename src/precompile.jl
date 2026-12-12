@@ -288,6 +288,20 @@ function _offline_terminal_workload(mod::Module, key::String,
     _workload_precompile(Core.kwcall, (NamedTuple{(:columns, :match_on), Tuple{Vector{String}, Vector{String}}},
                                        typeof(QueryBuilder.bulk_update), QueryBuilder.ObjectHandler,
                                        Vector{NamedTuple{(:driverid, :forename), Tuple{Int64, String}}}))
+    # `bulk_insert(…; returning = …)` (#1924): the name list, and a row type. `returning = T` reaches the kwcall as a
+    # `DataType`, and the kwcall picks its typed entry by `T` at run time (`_bulk_returning_spec`), so compiling the
+    # kwcall stops there: the typed entry is compiled here for one `T` this workload declares. What an application's
+    # own call reuses is `_bulk_insert_frame` and what it calls (the allocator, the write, `RETURNING` or the
+    # read-back), compiled once for every model, row type and `T` (#1814, #1836); the entry, the closures over the
+    # rows and the typed tail are compiled for the types at hand, and stay for its first call.
+    returning_rows = Vector{NamedTuple{(:forename, :surname), Tuple{String, String}}}
+    _workload_precompile(Core.kwcall, (NamedTuple{(:returning,), Tuple{Vector{String}}},
+                                       typeof(QueryBuilder.bulk_insert), QueryBuilder.ObjectHandler, returning_rows))
+    _workload_precompile(Core.kwcall, (NamedTuple{(:returning,), Tuple{DataType}},
+                                       typeof(QueryBuilder.bulk_insert), QueryBuilder.ObjectHandler, returning_rows))
+    _workload_precompile(QueryBuilder._bulk_insert_entry, (QueryBuilder.ObjectHandler, returning_rows,
+                         QueryBuilder._TypedReturning{NamedTuple{(:driverid, :surname), Tuple{Int64, String}}, false},
+                         Nothing, Int, Symbol, Nothing))
   finally
     Core.eval(mod, :(Driver = Constructor = Race = Result = nothing))
     record = Base.invokelatest(Models._model_set, mod)

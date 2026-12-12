@@ -42,8 +42,8 @@ _tsp_same(a, b) = a[1] === b[1] && a[2] === b[2] && (a[1] === :err ? a[3] == b[3
 #   refuses (no milliseconds, two or four digits of them, a five-digit year, `±hhmm`, `±hh`, a lowercase `z`,
 #   a space for `T`, trailing text, full-width digits, the empty string).
 # Expected: the same value and zones, or the same error type and text, for every one.
-# Why: the write path validates and the SQLite read path parses every timestamp through this; under the JIT it
-#   must change nothing.
+# Why: the write path validates every timestamp through this; under the JIT it must change nothing. (The SQLite
+#   read has its own parser, `read_zoned_timestamp`, in the next testset.)
 @testset "parse_zoned_timestamp returns what TimeZones' parse returns (#1599 layer 7)" begin
   df = _TSP_M._DATETIME_DATEFORMAT
   dates = String[]
@@ -241,7 +241,7 @@ end
     got = try; _TSP_M.format_timezone_sql(t); catch e; e; end
     @test (t, got) == (t, want)
     # Where TimeZones parses the normalized text, the read returns exactly that value; where it refuses it, so does
-    # `parse_zoned_timestamp` (the testset above), and the read's fallback after it is unchanged.
+    # `read_zoned_timestamp` (its testset above), and the read's fallback after it is unchanged.
     oracle = _tsp_outcome(() -> _TSP_ZDT(_TSP_M.normalize_sqlite_datetime_string(t), df))
     oracle[1] === :ok && @test _tsp_same(_tsp_outcome(() -> PormG.Dialect._parse_sqlite_timestamp(t)), oracle)
   end

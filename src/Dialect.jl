@@ -809,10 +809,12 @@ function _parse_computed_float(v::Any)
         # The text from the coefficient and the exponent read at their types (`_pg_decimal_text`), not `string(v)`:
         # Decimals 0.4 declares the sign `s::Integer`, so its `print` adds to an abstract integer, a call other
         # packages' loads invalidate (SentinelArrays' `+(::Integer, ::ChainedVectorIndex)`, #1802), and with it
-        # every precompiled reader that holds this parser. The text differs only in a zero's sign, restored below.
+        # every precompiled reader that holds this parser. The text differs only for a negative zero (`"0"`, where
+        # `string` writes `"-0"`), which is answered first.
+        (iszero(v.c) && Models._decimal_negative(v)) && return -0.0
         text = Models._pg_decimal_text(v)
         x = tryparse(Float64, text)
-        x === nothing || return (iszero(x) && Models._decimal_negative(v)) ? -x : x
+        x === nothing || return x
         # Out of the double's range: `tryparse` declines, `BigFloat` rounds it to ±Inf or ±0.0.
         big = tryparse(BigFloat, text)
         return big === nothing ? v : Float64(big)

@@ -411,9 +411,10 @@ end
 # What: `Dialect._parse_computed_float(::Decimal)`, which builds the decimal's text from its coefficient and
 #   exponent (`_pg_decimal_text`) where it called `string(v)`, and the cell rule for an integer read into a
 #   `Decimal` field, which is a plain `convert` where it also compared the result with the integer.
-# Expected: the same `Float64` bit for bit (a negative zero, a value past the double's range and one below
-#   its smallest included) as `tryparse(Float64, string(v))` with its `BigFloat` fallback gives; and the same
-#   `Decimal` as `convert` gives, for every integer type and width. No SQL: both are value conversions.
+# Expected: the same `Float64` bit for bit (a negative zero of any exponent, a value past the double's range and
+#   one below its smallest included) as `tryparse(Float64, string(v))` with its `BigFloat` fallback gives; and the
+#   same `Decimal` as `convert` gives, holding the integer's digits, for every integer type and width. No SQL:
+#   both are value conversions.
 # Why: `string(::Decimal)` and `Decimal == Integer` add to the abstract `s::Integer` Decimals 0.4 declares, calls
 #   that DataFrames' load invalidates, and through them 20 of the MySQL image's precompiled readers. The
 #   replacement must not move a value.
@@ -439,6 +440,8 @@ end
     @test n == 2 * length(coefficients) * (18 + 121 + 19)
     # The cases the grid is there for, by name.
     @test D._parse_computed_float(_TR_D.Decimal(1, 0, 0)) === -0.0
+    @test D._parse_computed_float(_TR_D.Decimal(1, 0, 5)) === -0.0
+    @test D._parse_computed_float(_TR_D.Decimal(1, 0, -5)) === -0.0
     @test D._parse_computed_float(_TR_D.Decimal(0, 0, 3)) === 0.0
     @test D._parse_computed_float(_TR_D.Decimal(0, 1, 400)) === Inf
     @test D._parse_computed_float(_TR_D.Decimal(1, 1, 400)) === -Inf
@@ -450,7 +453,9 @@ end
     for v in (0, 1, -1, 41, typemax(Int64), typemin(Int64), Int32(7), Int16(-3), UInt8(200), big(10)^30, -big(10)^30)
         got = QB._typed_int_to_float(_TR_D.Decimal, _TR_D.Decimal, v, :wins, 1, site)
         @test got isa _TR_D.Decimal
-        @test got == convert(_TR_D.Decimal, v) && got == v
+        @test got == convert(_TR_D.Decimal, v)
+        # Its digits are the integer's: a check that does not go through the conversion it tests.
+        @test PormG.Models._pg_decimal_text(got) == string(v)
         @test QB._typed_coerce_any(_TR_D.Decimal, Union{Nothing,_TR_D.Decimal}, v, :wins, 1, site) == v
     end
     # A float target keeps its exactness check: past 2^53 a `Float64` rounds, and that is refused.

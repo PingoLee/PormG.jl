@@ -3385,7 +3385,7 @@ else
   #   loaded, a second driver's `assert_havelock`). While the read reached it through the open arm, one `ReadParser`
   #   arm carried that invalidation into every precompiled cell reader, on every engine: 29 of the 54 instances the
   #   MySQL image check counts were recompiled at the first typed read. A stored text has no error to keep, so the
-  #   read needs no open arm; an inference barrier there instead is a run-time call a trimmed image has no code for.
+  #   read needs no open arm; an inference barrier in `_parse_zoned_other` instead breaks #1844's element-path pin.
   @testset "the SQLite timestamp read reaches no TimeZones parse (#1802)" begin
     M = PormG.Models
     reached = String[]
@@ -3409,6 +3409,11 @@ else
     @test filter(t -> occursin("ZonedDateTime}", t) && occursin("DateFormat", t), reached) == String[]
     # Over the `String` a text cell is, the parser itself makes no dynamic call either.
     @test _dynamic_calls(PormG.Dialect._parse_sqlite_timestamp, (String,)) == String[]
+    # The MySQL open arm's run-time call goes through `_call_latest`, which `juliac --trim` makes direct (#1609), and
+    # not through an inference barrier, which a trimmed image has no code for.
+    my_src = read(joinpath(pkgdir(PormG), "ext", "PormGMySQLExt.jl"), String)
+    @test occursin("PormG.ConnectionPool._call_latest(PormG.QueryBuilder._typed_parse, parser, col[i])", my_src)
+    @test !occursin("inferencebarrier(PormG.QueryBuilder._typed_parse)", my_src)
   end
 
   # What: the timestamp parser for the text PormG writes (`Models.parse_zoned_timestamp`), on the write path's

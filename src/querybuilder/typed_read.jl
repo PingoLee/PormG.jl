@@ -447,9 +447,10 @@ end
   return f
 end
 
-# An integer into a `Decimal` is always exact, so there is nothing to check, and no `==`: Decimals compares through
-# `normalize`, which adds to the abstract `s::Integer` Decimals 0.4 declares, a call other packages' loads invalidate
-# (#1802).
+# An integer into a `Decimal`: the conversion alone. The generic method's `f == v` checked nothing here, because `==`
+# promotes the integer through the same `convert` and so compared the conversion with itself; and Decimals compares
+# through `normalize`, which adds to the abstract `s::Integer` Decimals 0.4 declares, a call other packages' loads
+# invalidate (#1802).
 @inline _typed_int_to_float(::Type{X}, ::Type{FT}, v::Integer, name::Symbol, i::Int, site::_TypedReadSite) where {X<:Decimals.Decimal,FT} =
   convert(X, v)::X
 

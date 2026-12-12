@@ -317,8 +317,8 @@ end
 # A first typed MySQL read compiled the parse walk over every stored cell type (`_mysql_parsed`) and,
 # per field type, the generated reader and the cell rules on an untyped cell (`_typed_cell_any`): about
 # 4 s on a 7-field read, before #1614's workload compiled them into the image. The process loads only
-# PormG and MySQL: a package that invalidates a callee (DataFrames does, through Decimals, #1802) discards part
-# of the image's code, and the first read compiles it again. None of them is a root a
+# PormG and MySQL: a package that invalidates a callee discards part of the image's code, and the first read
+# compiles it again (the check after this one loads DataFrames, which did, #1802). None of them is a root a
 # `--trace-compile` run would print (they compile inside the read's row walk), so this asks the method
 # table instead: in a fresh process that has only loaded PormG and MySQL, called nothing, each instance
 # must hold a code instance valid in this world with native code (`invoke`). Without the workload none of
@@ -369,6 +369,38 @@ println("_mysql_cell_at Int64 Vector{Int32}\t",
     # 1 walk + 26 field types × (reader, cell rules) + 1 typed arm.
     @test length(lines) == 54
     # Printed on a failure, so the red run names each instance the image does not carry.
+    @test filter(l -> !endswith(l, "\ttrue"), lines) == String[]
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MySQL typed read: the image's readers stay valid with DataFrames loaded (#1802)
+# The same 54 instances as the check above, in a process that also loads DataFrames, after PormG and MySQL
+# and before them. DataFrames brings SentinelArrays, whose `+(::Integer, ::ChainedVectorIndex)` and `splice!`
+# methods invalidate Base and TimeZones code; the readers reached that code at three sites, and 29 of the 54
+# were recompiled at the first typed read (about 0.8 s on a 7-field row): TimeZones' parse behind the SQLite
+# timestamp reader's open arm (now `Models.read_zoned_timestamp`, no open arm), Decimals 0.4's `s::Integer`
+# arithmetic behind `string(::Decimal)` and `Decimal == Integer` (now `_pg_decimal_text` and a plain `convert`),
+# and every read parser over `Any` behind the MySQL open arm (now a run-time call). Each of the three alone
+# leaves 27 to 29 invalid; this fails when any one comes back. Skipped under code coverage, as above.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "MySQL typed read: DataFrames' load invalidates none of the image's readers (#1802), DataFrames $order" for order in ("after", "before")
+  if Base.JLOptions().code_coverage != 0
+    @test_skip "the check needs the package images' native code, which coverage turns off"
+  else
+    body = order == "after" ? replace(_MYSQL_IMAGE_1614, "using PormG, MySQL\n" => "using PormG, MySQL\nusing DataFrames\n"; count = 1) :
+                              "using DataFrames\n" * _MYSQL_IMAGE_1614
+    @test occursin("using DataFrames", body)
+    script = tempname() * ".jl"
+    write(script, body)
+    out, err = IOBuffer(), IOBuffer()
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`
+    ok = success(pipeline(cmd; stdout = out, stderr = err))
+    rm(script; force = true)
+    @test ok || (@info "the image check's process failed" stderr = String(take!(err)); false)
+    lines = filter(!isempty, split(String(take!(out)), '\n'))
+    @test length(lines) == 54
+    # Printed on a failure, so the red run names each instance DataFrames' load invalidated.
     @test filter(l -> !endswith(l, "\ttrue"), lines) == String[]
   end
 end

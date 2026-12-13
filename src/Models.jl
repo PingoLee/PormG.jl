@@ -5332,6 +5332,98 @@ function _canonical_zoned(s::String)::Union{Nothing, ZonedDateTime}
   return ZonedDateTime(DateTime(y, m, d, H, M, S, ms), tz)
 end
 
+# The READ side's parser (#1802, #1853): every text TimeZones' parse takes for `DATETIME_FORMAT`, read at concrete
+# types, or `nothing` for a text it refuses. `parse_zoned_timestamp` above keeps TimeZones' parse as its open arm
+# because a caller's string must keep its error; a stored text has no error to keep (`Dialect._parse_sqlite_timestamp`
+# fails open), so the read needs no open arm, and with none it reaches no TimeZones parse: a package that invalidates
+# that parse (SentinelArrays' `splice!`, with DataFrames loaded) no longer invalidates the precompiled readers.
+#
+# The texts, as `Dates.parse` and TimeZones' `z` token read them (`test/unit/test_timestamp_parser.jl` compares the
+# two, text by text):
+# - a year of one or more ASCII digits, with an optional sign; month, day, hour, minute and second of one or more
+#   digits each, between the format's delimiters (`-`, `-`, `T`, `:`, `:`, `.`); exactly three digits of milliseconds;
+# - a digit run is summed as `Dates.tryparsenext_base10` sums it, in `Int64` arithmetic that wraps;
+# - the offset: `Z`, `±hh`, `±hh:mm`, `±hhmm`, `hh:mm` or `hhmm`, with nothing after it. Its hours and minutes are
+#   not range-checked (`+99:99` is 99 h 99 min), as in `FixedTimeZone(::AbstractString)`;
+# - the zone is the one `_canonical_zoned` builds: `tz"UTC"` for a zero offset, `FixedTimeZone("Z", 0)` for `Z`,
+#   `FixedTimeZone("UTC±hh:mm", offset)` otherwise (`+` when the text has no sign);
+# - the fields are then checked as `DateTime`'s constructor checks them.
+function read_zoned_timestamp(s::String)::Union{Nothing, ZonedDateTime}
+  cu = codeunits(s)
+  n = length(cu)
+  n == 0 && return nothing
+  i = 1
+  negative = cu[1] == UInt8('-')
+  (negative || cu[1] == UInt8('+')) && (i = 2)
+  y, i = _digit_run(cu, i, n)
+  i = _after_delim(cu, i, n, UInt8('-')); i == 0 && return nothing
+  m, i = _digit_run(cu, i, n)
+  i = _after_delim(cu, i, n, UInt8('-')); i == 0 && return nothing
+  d, i = _digit_run(cu, i, n)
+  i = _after_delim(cu, i, n, UInt8('T')); i == 0 && return nothing
+  H, i = _digit_run(cu, i, n)
+  i = _after_delim(cu, i, n, UInt8(':')); i == 0 && return nothing
+  M, i = _digit_run(cu, i, n)
+  i = _after_delim(cu, i, n, UInt8(':')); i == 0 && return nothing
+  S, i = _digit_run(cu, i, n)
+  i = _after_delim(cu, i, n, UInt8('.')); i == 0 && return nothing
+  (i + 2 <= n && _is_ascii_digit(cu[i]) && _is_ascii_digit(cu[i + 1]) && _is_ascii_digit(cu[i + 2])) || return nothing
+  ms = _ascii_number(cu, i, 3)
+  i += 3
+  i <= n || return nothing
+  negative && (y = -y)
+  Dates.validargs(DateTime, y, m, d, H, M, S, Int64(ms)) === nothing || return nothing
+  tz = _read_offset_zone(cu, i, n)
+  tz === nothing && return nothing
+  return ZonedDateTime(DateTime(y, m, d, H, M, S, ms), tz)
+end
+
+# A run of ASCII digits from `i`: its value and the index after it, or `(0, 0)` when `i` is not a digit. The index
+# `0` then fails `_after_delim`, so a caller checks once per field.
+function _digit_run(cu, i::Int, n::Int)::Tuple{Int64, Int}
+  (1 <= i <= n && _is_ascii_digit(cu[i])) || return (Int64(0), 0)
+  v = Int64(0)
+  while i <= n && _is_ascii_digit(cu[i])
+    v = v * 10 + Int64(cu[i] - 0x30)   # wraps, as `Dates.tryparsenext_base10` does
+    i += 1
+  end
+  return (v, i)
+end
+
+# The index after the delimiter `c` at `i`, or `0` when it is not there (or the field before it had no digit).
+_after_delim(cu, i::Int, n::Int, c::UInt8)::Int = (1 <= i <= n && cu[i] == c) ? i + 1 : 0
+
+# The zone of the offset text from `i` to the end, or `nothing` for a text that is no offset.
+function _read_offset_zone(cu, i::Int, n::Int)::Union{Nothing, FixedTimeZone}
+  cu[i] == UInt8('Z') && return i == n ? FixedTimeZone("Z", 0) : nothing
+  signed = cu[i] == UInt8('+') || cu[i] == UInt8('-')
+  negative = cu[i] == UInt8('-')
+  signed && (i += 1)
+  (i + 1 <= n && _is_ascii_digit(cu[i]) && _is_ascii_digit(cu[i + 1])) || return nothing
+  h1, h2 = cu[i], cu[i + 1]
+  rest = n - (i + 1)
+  m1 = m2 = UInt8('0')
+  if rest == 0
+    signed || return nothing   # two digits alone are no offset
+  elseif rest == 2
+    (_is_ascii_digit(cu[i + 2]) && _is_ascii_digit(cu[i + 3])) || return nothing
+    m1, m2 = cu[i + 2], cu[i + 3]
+  elseif rest == 3
+    (cu[i + 2] == UInt8(':') && _is_ascii_digit(cu[i + 3]) && _is_ascii_digit(cu[i + 4])) || return nothing
+    m1, m2 = cu[i + 3], cu[i + 4]
+  else
+    return nothing
+  end
+  hours = 10 * Int(h1 - 0x30) + Int(h2 - 0x30)
+  minutes = 10 * Int(m1 - 0x30) + Int(m2 - 0x30)
+  (hours == 0 && minutes == 0) && return _DATETIME_UTC_TZ
+  name = Vector{UInt8}(undef, 9)
+  name[1], name[2], name[3] = UInt8('U'), UInt8('T'), UInt8('C')
+  name[4] = negative ? UInt8('-') : UInt8('+')
+  name[5], name[6], name[7], name[8], name[9] = h1, h2, UInt8(':'), m1, m2
+  return FixedTimeZone(String(name), (hours * 3600 + minutes * 60) * (negative ? -1 : 1))
+end
+
 # Canonical UTC ISO-8601 form for DateTimeField values (issue #79): every equivalent
 # instant collapses to ONE string (`yyyy-mm-ddTHH:MM:SS.sss+00:00`, = DATETIME_FORMAT),
 # so SQLite's lexicographic TEXT comparison agrees with PostgreSQL's timestamptz instant

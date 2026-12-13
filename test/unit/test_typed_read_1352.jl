@@ -405,3 +405,60 @@ end
     @test small == large            # does not grow with the rows (it was ~10 a row)
     @test large <= 5                # the output vector, nothing per cell
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The two `Decimal` conversions on the read path keep their values (#1802)
+# What: `Dialect._parse_computed_float(::Decimal)`, which builds the decimal's text from its coefficient and
+#   exponent (`_pg_decimal_text`) where it called `string(v)`, and the cell rule for an integer read into a
+#   `Decimal` field, which is a plain `convert` where it also compared the result with the integer.
+# Expected: the same `Float64` bit for bit (a negative zero of any exponent, a value past the double's range and
+#   one below its smallest included) as `tryparse(Float64, string(v))` with its `BigFloat` fallback gives; and the
+#   same `Decimal` as `convert` gives, holding the integer's digits, for every integer type and width. No SQL:
+#   both are value conversions.
+# Why: `string(::Decimal)` and `Decimal == Integer` add to the abstract `s::Integer` Decimals 0.4 declares, calls
+#   that DataFrames' load invalidates, and through them 20 of the MySQL image's precompiled readers. The
+#   replacement must not move a value.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "the Decimal conversions on the read path keep their values (#1802)" begin
+    D = PormG.Dialect
+    before(v) = begin
+        text = string(v)
+        x = tryparse(Float64, text)
+        x === nothing || return x
+        big = tryparse(BigFloat, text)
+        return big === nothing ? v : Float64(big)
+    end
+    coefficients = BigInt[0, 1, 5, 10, 25, 100, 123456789, 9007199254740993, big(10)^20 + 1, big(2)^70, big(10)^40 - 1]
+    differing = Tuple{Int,BigInt,Int}[]
+    n = 0
+    for s in (0, 1), c in coefficients, q in vcat(-420:7:-300, -60:60, 290:7:420)
+        d = _TR_D.Decimal(s, c, q)
+        n += 1
+        D._parse_computed_float(d) === before(d) || push!(differing, (s, c, q))
+    end
+    @test differing == Tuple{Int,BigInt,Int}[]
+    @test n == 2 * length(coefficients) * (18 + 121 + 19)
+    # The cases the grid is there for, by name.
+    @test D._parse_computed_float(_TR_D.Decimal(1, 0, 0)) === -0.0
+    @test D._parse_computed_float(_TR_D.Decimal(1, 0, 5)) === -0.0
+    @test D._parse_computed_float(_TR_D.Decimal(1, 0, -5)) === -0.0
+    @test D._parse_computed_float(_TR_D.Decimal(0, 0, 3)) === 0.0
+    @test D._parse_computed_float(_TR_D.Decimal(0, 1, 400)) === Inf
+    @test D._parse_computed_float(_TR_D.Decimal(1, 1, 400)) === -Inf
+    @test D._parse_computed_float(_TR_D.Decimal(1, 1, -400)) === -0.0
+    @test D._parse_computed_float(_TR_D.Decimal(0, 15, -1)) === 1.5
+
+    QB = PormG.QueryBuilder
+    site = QB._TypedReadSite("list", "probe")
+    for v in (0, 1, -1, 41, typemax(Int64), typemin(Int64), Int32(7), Int16(-3), UInt8(200), big(10)^30, -big(10)^30)
+        got = QB._typed_int_to_float(_TR_D.Decimal, _TR_D.Decimal, v, :wins, 1, site)
+        @test got isa _TR_D.Decimal
+        @test got == convert(_TR_D.Decimal, v)
+        # Its digits are the integer's: a check that does not go through the conversion it tests.
+        @test PormG.Models._pg_decimal_text(got) == string(v)
+        @test QB._typed_coerce_any(_TR_D.Decimal, Union{Nothing,_TR_D.Decimal}, v, :wins, 1, site) == v
+    end
+    # A float target keeps its exactness check: past 2^53 a `Float64` rounds, and that is refused.
+    e = _tr_caught(() -> QB._typed_int_to_float(Float64, Float64, 2^53 + 1, :wins, 1, site))
+    @test e isa InvalidValueError && e.kind === :range
+end

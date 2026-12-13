@@ -603,7 +603,14 @@ end
                   for R in _CELL_TYPES for V in (Vector{R}, Vector{Union{Missing, R}}))...))
   return _mysql_parsed_open(col, i, parser)
 end
-@noinline _mysql_parsed_open(@nospecialize(col), i::Int, parser) = PormG.QueryBuilder._typed_parse(parser, col[i])
+# The open arm's parse is a run-time call under the JIT (#1802): inferred over `Any`, `_typed_parse` is every read
+# parser over an abstract string (`parse(Int, ::AbstractString)` in the interval readers, …), code other packages'
+# loads invalidate, and through this one call the invalidation reached `_mysql_parsed` and every precompiled reader
+# above it. Only a column of no cell type reaches the arm (`_store_other!`'s). Through `_call_latest`, not an
+# inference barrier: `juliac --trim` makes that call direct (#1609), so a trimmed image compiles the parse over
+# `Any` as it did, where a barrier would leave it a call with no code.
+@noinline _mysql_parsed_open(@nospecialize(col), i::Int, parser) =
+  PormG.ConnectionPool._call_latest(PormG.QueryBuilder._typed_parse, parser, col[i])
 
 # The field-keyed rows of a write's read-back (`create`, #1599 layer 7, #1614): each cell read at its column's type,
 # as the typed read reads it (`_mysql_parsed`), through its field's read parser, under its field's key. The decoder's

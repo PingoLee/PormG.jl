@@ -209,8 +209,8 @@ PormG's convention, `format_timezone_sql`). `nothing` when the string is not tha
 caller can fall back to the constructor's own ladder.
 
 PostgreSQL's `pg_get_expr` deparses a `timestamptz` default as `'2024-05-06 07:08:09+00'::timestamp
-with time zone` — space separator, a two-digit offset, no milliseconds — which is not a spelling
-`normalize_datetime_default` accepts (it knows PormG's own `…T…+00:00` form). The old reader fed the
+with time zone` — space separator, a two-digit offset, no milliseconds — which was not a spelling
+`normalize_datetime_default` accepted until #1927 (it knew PormG's own `…T…+00:00` form). The old reader fed the
 same string to the same converter, so a declared `DateTimeField(default = …)` never converged on
 PostgreSQL: every run planned `SET DEFAULT`. Found in review; pinned by a unit test.
 """

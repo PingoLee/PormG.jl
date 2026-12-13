@@ -2192,7 +2192,8 @@ Base.String(::InterruptOnRead) = throw(InterruptException())
 @testset "no field converter disguises a cancelled import as a bad default (#472)" begin
   # An interrupt raised while the CONVERTER runs must reach the caller as an interrupt. Each of
   # these reaches a different converter with its own internal try/catch:
-  #   DateTimeField -> normalize_datetime_default (two nested bare catches)
+  #   DateTimeField -> normalize_datetime_default (two nested bare catches until #1927; now no catch: its
+  #                    `String(value)` raises the interrupt straight to `validate_default`)
   #   DateField     -> format_date_sql
   #   JSONField     -> format_json_sql
   # `InterruptOnRead` raises the moment its contents are read, which is inside each converter's

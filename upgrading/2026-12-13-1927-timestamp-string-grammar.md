@@ -1,0 +1,88 @@
+## A `DateTimeField` string takes Django's `parse_datetime` grammar; SQLite reads stored timestamps by a fixed-width subset (#1927)
+
+- **Version**: Unreleased
+- **PormG ref**: #1927 ; `src/Models.jl` (`parse_timestamp_text`, `validate_timezone`, `read_zoned_timestamp`; `parse_zoned_timestamp`, `normalize_sqlite_datetime_string` removed), `src/models/fields.jl` (`normalize_datetime_default`), `src/Dialect.jl` (`_parse_sqlite_timestamp`)
+- **Recorded**: 2026-12-13
+- **Severity**: behavior change. A timestamp string that was refused is accepted, and some that were accepted are
+  refused with the same `InvalidValueError` as any malformed timestamp. A `DateTimeField(default = "…")` string takes
+  the same grammar. On SQLite, some stored texts read back differently. No value written from a text accepted before
+  and after changes, and no refusal message changes.
+
+### What changed
+
+A string given for a `DateTimeField` (`create`, `update`, the bulk writes, a filter value, a `default=`) was accepted
+by TimeZones.jl's parser (for a text ending in `Z` or `±hh:mm`) or by Julia's `DateTime(s)` (for the rest), and a
+`default=` string by a third ladder. It is now read by one grammar on every engine: **Django's `parse_datetime`
+regex**, with PormG's checks (ASCII digits, an offset within ±23:59, fields valid for `DateTime`). The grammar is in
+the docs, *Fields → Timestamp strings*.
+
+**Accepted now** (an `InvalidValueError` before), on a write or a filter value:
+
+| text | written as |
+|---|---|
+| one-digit fields with no three-digit fraction: `"2026-1-5T9:0:0Z"`, `"2026-1-5T9:0:0.5Z"` | `2026-01-05T09:00:00.000+00:00`, `…09:00:00.500+00:00` |
+| no seconds, with an offset: `"2026-01-05T09:00Z"`, `"2009-05-24T14:30+05:30"` | `2026-01-05T09:00:00.000+00:00`, `2009-05-24T09:00:00.000+00:00` |
+| a `±hhmm` or `±hh` offset: `"2009-05-24T14:00:00+0300"`, `"…:00.000-03"`, `"…:00.000+00"` | the instant in UTC: `2009-05-24T11:00:00.000+00:00`, … |
+| a comma before the fraction: `"2009-05-24T14:00:00,5Z"`, `"2009-05-24T14:00:00,5"` | `2009-05-24T14:00:00.500+00:00` |
+| whitespace before the offset: `"2009-05-24T14:00:00 +03:00"`, `"….000 Z"`, a tab | the instant in UTC |
+
+**Refused now** (accepted before) with `InvalidValueError("Invalid timezone format. Expected format: …")`:
+
+| text | written before as |
+|---|---|
+| a truncated text: `"2009"`, `"2009-05"`, `"2009-05-24T14"`, `"2009-05-24T"`, `"2009-05-24T14:"`, `"…T14:30:05."` | `2009-01-01T00:00:00.000+00:00`, `2009-05-01…`, `2009-05-24T14:00…`, … |
+| a year of fewer or more than four digits: `"209-05-24"`, `"00002009-05-24T14:00:00.000Z"` | `0209-05-24…`, `2009-05-24…` |
+| a five-digit or signed year: `"12009-05-24T14:00:00.000Z"`, `"-2009-05-24T14:00:00"`, `"+2009-05-24"` | **`2009-05-24…`**: the year's last four digits, a wrong instant |
+| a field of three digits: `"2009-005-24T14:00:00.000Z"`, `"2009-05-24T014:00:00.000Z"`, `"…T14:00:005.000+00:00"` | `2009-05-24…` |
+| more than 12 fraction digits: `"2009-05-24T14:00:00.1234567890123"` | `2009-05-24T14:00:00.123+00:00` |
+
+A date alone (`"2009-05-24"`, `"2009-5-4"`) is still midnight UTC, `T24:00:00` is still the next day's midnight,
+and surrounding whitespace is still ignored.
+
+**`DateTimeField(default = "…")`** takes the same grammar, and is refused with the field's `FieldValidationError` as
+before. Beyond the two lists above, its old ladder refused most offset texts, so these are accepted now:
+`"2009-05-24T14:00:00Z"`, `"…+00:00"` and any offset without exactly three fraction digits, a space separator
+(`"2009-05-24 14:00:00"`), and surrounding whitespace. It also accepted an offset out of range, unchecked:
+`"…:00.000+25:00"` and `"…+05:60"` are refused now, as a write of them always was. One value moves:
+`"2009-05-24T14:00:00.1230130"` was read as `14:00:00.123` at UTC+01:30, its last four digits taken for an offset; it
+is now `DateTime(2009, 5, 24, 14, 0, 0, 123)`, the value a write of it has always stored. The `FieldValidationError`
+that refuses a literal `db_default` (#1033) suggests such a text as `default = "…"` when the field now takes it:
+`db_default = (postgres = "'2024-01-01 00:00:00'::timestamp",)` was told to "declare the value as `default`" and is now
+told `default = "2024-01-01 00:00:00"`, as the `T` spelling always was.
+
+**SQLite reads** of a stored text take a fixed-width grammar: `yyyy-mm-dd`, `T` or a space, `HH:MM:SS`, an optional
+`.` and 1 to 12 digits, then `Z`, `±hh:mm`, `±hhmm` or `±hh` in range. PormG's own text and Django's stored naive
+text are read as before. Texts no PormG version writes read differently:
+
+| stored text | read before | read now |
+|---|---|---|
+| an impossible offset: `"2009-05-24T14:00:00.123+25:00"`, `"…+99:99"`, `"…+05:60"`, `"…+2400"` | a `ZonedDateTime` shifted by the offset | the text |
+| a one-digit or three-digit field, a year of other than four digits, a signed year: `"9-5-4T1:2:3.123Z"`, `"2009-5-24T14:00:00.123+00:00"`, `"12009-05-24T14:00:00.123+00:00"` | a `ZonedDateTime` | the text |
+| an unsigned `hh:mm` offset: `"2009-05-24T14:00:00.12301:30"` | a `ZonedDateTime` at UTC+01:30 | the text |
+| an offset after more than 12 fraction digits: `"2009-05-24T14:00:00.1234567890123Z"` | a `ZonedDateTime` | the text |
+| an unsigned `hhmm` after three fraction digits: `"2009-05-24T14:00:00.1230130"` | a `ZonedDateTime` at UTC+01:30 | `DateTime(2009, 5, 24, 14, 0, 0, 123)`, a naive timestamp with seven fraction digits |
+| a space separator with an offset: `"2009-05-24 14:00:00+00:00"`, `"2009-05-24 14:00:00.5-03:00"` | the text | a `ZonedDateTime` |
+| a `±hhmm` or `±hh` offset without three fraction digits: `"2009-05-24T14:00:00+0130"`, `"…:00.12+05"` | the text | a `ZonedDateTime` |
+
+A typed read (`list(T)`) into a timestamp field refuses a cell read as text, as it refused any unreadable stored text.
+PostgreSQL and MySQL read the server's own timestamp types and are not affected.
+
+### How to find the calls to migrate
+
+Look for timestamp strings built by hand and passed to a `DateTimeField` (a write, a filter, a `default=`), and for
+SQLite tables written by another program:
+
+```
+grep -rnE '"[0-9]{1,5}-[0-9]{1,3}(-[0-9]{1,3})?(T[0-9]*:?)?"|DateTimeField\(.*default *= *"' --include=*.jl .
+```
+
+### Migrate your app
+
+```julia
+# ✗ before: a truncated text was accepted and read as the start of its period
+M.Race.objects.filter("start_at__@gte" => "2009-05").count()
+
+# ✓ after: spell the instant, or pass a Julia value
+M.Race.objects.filter("start_at__@gte" => "2009-05-01").count()
+M.Race.objects.filter("start_at__@gte" => DateTime(2009, 5, 1)).count()
+```

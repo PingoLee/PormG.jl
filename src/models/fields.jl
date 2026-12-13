@@ -2463,8 +2463,11 @@ _one_line_date_error(e)::String = replace(sprint(showerror, e), r"\s*\n\s*" => "
 """
     normalize_datetime_default(value)
 
-The converter every `DateTimeField` default goes through: a `DateTime` or `ZonedDateTime` as it is, a
-string parsed as `DATETIME_FORMAT` with an offset, then without, then as a plain ISO datetime.
+The converter every `DateTimeField` default goes through: a `DateTime` or `ZonedDateTime` as it is, and a
+string read by the write grammar (`parse_timestamp_text`, #1927: Django's `parse_datetime` regex with PormG's
+checks), the one `create`, `update` and a filter read a timestamp string with. A text with an offset becomes a
+`ZonedDateTime` in that offset's zone (`tz"UTC"` for a zero offset, `FixedTimeZone("Z", 0)` for `Z`,
+`FixedTimeZone("UTC±hh:mm", …)` otherwise), a naive text a `DateTime`, and any other text is refused.
 
 Module-level since #522 rather than a closure inside the constructor, because the introspection
 readers coerce a live column's default with the SAME converter (`Migrations._coerce_default`) so the
@@ -2477,21 +2480,14 @@ function normalize_datetime_default(value)
   elseif value isa Union{ZonedDateTime, DateTime}
     value
   elseif value isa AbstractString
-    try
-      ZonedDateTime(value, DATETIME_FORMAT)
-    catch e
-      # #472: these were bare `catch`es, so an interrupt raised mid-parse was absorbed here and
-      # the next attempt simply ran — `validate_default`'s carve-out never saw it. This is the
-      # converter EVERY DateTimeField default goes through, i.e. the `DEFAULT now()` path that
-      # introspection's warn-and-drop guard depends on not disguising a cancelled import.
-      (e isa InterruptException || e isa StackOverflowError) && rethrow()
-      try
-        DateTime(value, DATETIME_FORMAT)
-      catch e2
-        (e2 isa InterruptException || e2 isa StackOverflowError) && rethrow()
-        DateTime(value)
-      end
-    end
+    # No TimeZones parse (#1927): the ladder this replaced tried `ZonedDateTime(value, DATETIME_FORMAT)`, then
+    # `DateTime(value, DATETIME_FORMAT)`, then `DateTime(value)`, so a default took a different set of spellings from
+    # a write of the same field. The parser throws nothing, so an interrupt is never absorbed here (#472).
+    # `validate_default` rewraps these refusals in its own message; they show in introspection's warn-and-drop reason.
+    t = parse_timestamp_text(String(strip(String(value))))
+    t.status == _TS_RANGE && throw(_fielderr("Invalid default value for DateTimeField: its UTC offset is out of range (hours run 0-23, minutes 0-59)."))
+    t.status == _TS_OK || throw(_fielderr("Invalid default value for DateTimeField: the string is not a timestamp (e.g. \"2024-03-02T14:00:00Z\" or \"2024-03-02 14:00:00+05:30\")."))
+    t.zone == _TS_NAIVE ? t.local_time : _zoned_of(t)
   else
     throw(_fielderr("Invalid default value for DateTimeField. Expected a DateTime, ZonedDateTime, or parseable datetime string."))
   end

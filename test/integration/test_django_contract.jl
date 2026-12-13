@@ -63,17 +63,11 @@ function _to_utc_datetime(raw)
     raw isa ZonedDateTime && return DateTime(astimezone(raw, TimeZone("UTC")))
     raw isa DateTime && return raw
     # Defensive fallback — should not be reached for DateTimeField columns returned by list().
-    s = string(raw)
-    try
-        normalized = PormG.Models.normalize_sqlite_datetime_string(s)
-        return DateTime(astimezone(ZonedDateTime(normalized, dateformat"yyyy-mm-ddTHH:MM:SS.ssszzzz"), TimeZone("UTC")))
-    catch
-        try
-            return DateTime(astimezone(ZonedDateTime(s), TimeZone("UTC")))
-        catch
-            return DateTime(s[1:min(19, length(s))], dateformat"yyyy-mm-ddTHH:MM:SS")
-        end
-    end
+    # The SQLite read parser itself (#1927: the zoned grammar, then Django's naive text), else the text unread.
+    v = PormG.Dialect._parse_sqlite_timestamp(string(raw))
+    v isa ZonedDateTime && return DateTime(astimezone(v, TimeZone("UTC")))
+    v isa DateTime && return v
+    error("not a timestamp PormG reads: $(repr(raw))")
 end
 
 """Normalize a date value from DB to a Julia Date."""

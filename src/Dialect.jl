@@ -79,9 +79,9 @@ import PormG: get_constraints_pk, get_constraints_unique, get_constraints_checks
 import PormG: _column_attributes
 import PormG.Models: Migration, get_model_pk_field, format_model_name, field_db_column, fk_target_column, format_timezone_sql, model_table_name, fk_target_table
 # #564: the read side of the canonical timestamp text, now that its PARSER lives here beside the
-# mask it inverts. `normalize_sqlite_datetime_string` stays in `Models` because it is also on the
-# WRITE path (`validate_timezone`) — this module only consumes it.
-import PormG.Models: normalize_sqlite_datetime_string, read_zoned_timestamp
+# mask it inverts. `read_zoned_timestamp` stays in `Models` beside the write grammar it is a subset of
+# (`parse_timestamp_text`, #1927) — this module only consumes it.
+import PormG.Models: read_zoned_timestamp
 import PormG.Models: _time_of_text   # #1910: the one reading of a time string, the write's and this reader's
 import PormG: Models   # #1130: the duration readers MySQL's BIGINT-of-microseconds formatter shares
 # #742: declared table CHECKs, and the ownership marker rendered beside each one.
@@ -320,9 +320,9 @@ function _sqlite_canonical_datetime(expr::AbstractString, modifiers::Vector{Stri
 end
 
 
-# A naive timestamp, with or without the `T`, with an optional fraction. Used only by the fallback
-# arm of `_parse_sqlite_timestamp` below — the canonical form with its offset is handled by
-# `normalize_sqlite_datetime_string`.
+# A naive timestamp, with or without the `T`, with an optional fraction: Django's stored SQLite text
+# (`YYYY-MM-DD HH:MM:SS[.ffffff]`) among others. Used only by the fallback arm of
+# `_parse_sqlite_timestamp` below — a text with an offset is read by `Models.read_zoned_timestamp`.
 #
 # #612: this const used to sit BETWEEN the docstring below and the function that docstring
 # describes, which detached it — and, worse, would have attached `_parse_sqlite_timestamp`'s
@@ -346,9 +346,11 @@ it and the parse of it are one convention, and while they sat in three files not
 
 PostgreSQL needs no equivalent: LibPQ delivers a `ZonedDateTime` natively.
 
-- a string carrying a timezone offset -> `ZonedDateTime`
-- a naive ISO 8601 string -> `DateTime`
-- a non-string, or a string in no shape it recognises -> returned **unchanged**
+- a string in the zoned read grammar (`Models.read_zoned_timestamp`, #1927: `yyyy-mm-dd[T ]HH:MM:SS`,
+  an optional `.` and 1-12 digits, then `Z`, `±hh:mm`, `±hhmm` or `±hh` in range) -> `ZonedDateTime`
+- a naive timestamp (`_SQLITE_NAIVE_TS`, which Django's stored text matches) -> `DateTime`
+- a non-string, or a string in no shape it recognises -> returned **unchanged**: an impossible offset
+  (`+25:00`), a one-digit field, a signed year
 
 That last rule is what makes a wrong caller harmless rather than lossy: handed the integer `2031`
 that `CAST(col AS DATE)` yields on SQLite, or text in a representation nothing here wrote, it hands
@@ -356,17 +358,17 @@ it straight back rather than guessing.
 """
 function _parse_sqlite_timestamp(v::Any)
     v isa AbstractString || return v
-    normalized = normalize_sqlite_datetime_string(v)
+    normalized = v isa String ? v : String(v)   # a text cell is a `String`: no call for it
     # Timezone-aware form first (e.g. "2026-04-07T18:30:23.741-03:00") — the canonical one.
-    # `read_zoned_timestamp`: every text TimeZones' parse takes for this format, at concrete types, and `nothing` for
-    # the rest (#1599 layer 7). No TimeZones parse behind it: a stored text has no error to keep (#1802, #1853).
+    # `read_zoned_timestamp`: the fixed-width zoned grammar, at concrete types, and `nothing` for the rest (#1599
+    # layer 7, #1927). No TimeZones parse behind it: a stored text has no error to keep (#1802, #1853).
     zoned = read_zoned_timestamp(normalized)
     zoned === nothing || return zoned
     # Fall back to a naive datetime. MATCH FIRST, then parse.
     #
     # This used to slice the RAW `v` by byte — `v[1:min(19, length(v))]` — which assumes an ASCII,
     # `T`-separated prefix in exactly the arm that fires for a string
-    # `normalize_sqlite_datetime_string` did NOT recognise. On a multi-byte value that is a
+    # the zoned arm did NOT recognise. On a multi-byte value that is a
     # `StringIndexError`, and the bare `catch` it sat behind swallowed it. Matching a shape before
     # parsing removes the assumption, and accepts the space-separated form as a side effect.
     m = match(_SQLITE_NAIVE_TS, normalized)

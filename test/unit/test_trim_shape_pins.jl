@@ -3416,32 +3416,36 @@ else
     @test !occursin("inferencebarrier(PormG.QueryBuilder._typed_parse)", my_src)
   end
 
-  # What: the timestamp parser for the text PormG writes (`Models.parse_zoned_timestamp`), on the write path's
-  #   validation (`validate_timezone`), and the read's (`Models.read_zoned_timestamp`), in the SQLite read parser
-  #   (`Dialect._parse_sqlite_timestamp`).
-  # Expected: the canonical text is read without a dynamic call, and each site calls its parser; on the write side any
-  #   other text takes TimeZones' parse, in the open arm, and on the read side there is no open arm
-  #   (test_timestamp_parser.jl holds both equivalences).
+  # What: the write grammar's parser (`Models.parse_timestamp_text`) on the write path's validation
+  #   (`validate_timezone`) and in the `DateTimeField` default converter (`normalize_datetime_default`), and the read's
+  #   zoned parser (`Models.read_zoned_timestamp`) in the SQLite read parser (`Dialect._parse_sqlite_timestamp`).
+  # Expected: each parser, and the zone a parsed text names (`_zoned_of`, `_offset_zone`), makes no dynamic call and
+  #   returns its concrete type, and each site calls its parser (test_timestamp_parser.jl holds the grammars; the
+  #   next testset checks that no TimeZones parse is left behind them).
   # Why: `ZonedDateTime(text, DateFormat)` is TimeZones' parser, which a trimmed image has no code for
   #   (`tryparsenext_internal(ZonedDateTime, …)`, an unresolved invoke). Measured on #1694's update/delete head:
   #   with an auto-filled `DateTimeField` in the fixture, the binary's create stopped there validating the
-  #   timestamp it had filled, before its INSERT.
-  @testset "a timestamp in PormG's text is parsed at concrete types (#1599 layer 7, #1694)" begin
+  #   timestamp it had filled, before its INSERT. Since #1927 every timestamp text is read by PormG's own two
+  #   grammars, so a dynamic call in either would stop a trimmed write or read.
+  @testset "a timestamp text is parsed at concrete types (#1599 layer 7, #1694, #1927)" begin
     M = PormG.Models
-    @test isdefined(M, :parse_zoned_timestamp) && isdefined(M, :_canonical_zoned)
-    if isdefined(M, :_canonical_zoned)
-      @test isempty(_dynamic_calls(M._canonical_zoned, (String,)))
-      for T in (String, SubString{String})
-        @test (T, _dynamic_calls(M.parse_zoned_timestamp, (T,))) == (T, String[])
-        @test only(Base.return_types(M.parse_zoned_timestamp, (T,))) === M.ZonedDateTime
-      end
+    @test isdefined(M, :parse_timestamp_text) && isdefined(M, :read_zoned_timestamp)
+    if isdefined(M, :parse_timestamp_text)
+      @test isempty(_dynamic_calls(M.parse_timestamp_text, (String,)))
+      @test only(Base.return_types(M.parse_timestamp_text, (String,))) === M.TimestampText
+      @test isempty(_dynamic_calls(M._zoned_of, (M.TimestampText,)))
+      @test only(Base.return_types(M._zoned_of, (M.TimestampText,))) === M.ZonedDateTime
+      @test isempty(_dynamic_calls(M._offset_zone, (Bool, Int, Int)))
     end
+    @test isempty(_dynamic_calls(M.read_zoned_timestamp, (String,)))
+    @test only(Base.return_types(M.read_zoned_timestamp, (String,))) == Union{Nothing, M.ZonedDateTime}
     m_src = read(joinpath(pkgdir(PormG), "src", "Models.jl"), String)
+    f_src = read(joinpath(pkgdir(PormG), "src", "models", "fields.jl"), String)
     d_src = read(joinpath(pkgdir(PormG), "src", "Dialect.jl"), String)
-    @test occursin("zdt = parse_zoned_timestamp(normalize_sqlite_datetime_string(s))", m_src)
+    @test occursin("  t = parse_timestamp_text(s)\n", m_src)
+    @test occursin("t = parse_timestamp_text(String(strip(String(value))))", f_src)
     @test occursin("zoned = read_zoned_timestamp(normalized)", d_src)
     @test !occursin("ZonedDateTime(normalized, dateformat", d_src)
-    @test isdefined(M, :read_zoned_timestamp) && isempty(_dynamic_calls(M.read_zoned_timestamp, (String,)))
     # and the text a timestamp is written as, by hand for years 0-9999: `Dates.format` padded a field through code a
     # trimmed image had no code for (`repeat(::Char, ::Int)` from `rpad`), so a filled timestamp with a field that
     # needed a leading zero raised `MissingCodeError`.
@@ -3454,13 +3458,74 @@ else
     # pinned by its text: the fields written by hand, `Dates.format` only in the open arm.
     @test occursin("function _canonicalize_datetime_utc(value::ZonedDateTime)::String\n  dt = value.utc_datetime", m_src)
     @test occursin("_print_zero_padded(io, millisecond(dt), 3)", m_src)
-    # and a non-UTC offset's zone name is built from bytes, without `print_to_string`. (Followed deeper, the
-    # parser reaches two calls inside `print_to_string`, from the error messages `Dates.validargs` and TimeZones'
-    # `FixedTimeZone` constructor build: upstream code, on their refusal branches.)
-    if isdefined(M, :_utc_offset_name)
-      @test isempty(_dynamic_calls(M._utc_offset_name, (Base.CodeUnits{UInt8, String},)))
-      @test M._utc_offset_name(codeunits("2009-05-24T14:00:00.000-03:30")) == "UTC-03:30"
+    # and a non-UTC offset's zone name is built from bytes, without `print_to_string`. The write grammar's field check
+    # is written out (`_datetime_fields_valid`): `Dates.validargs` builds its refusal message through `print_to_string`,
+    # which a trimmed image has no code for, so a text with a field out of range would abort a trimmed binary where the
+    # JIT raises `InvalidValueError`. Followed deeper, the parser's only dynamic calls are inside `print_to_string`,
+    # on the refusal branch of `DateTime`'s own constructor, which the check before it means is never taken (the trim
+    # fixture's `timestamp_text` step refuses an impossible day in the binary).
+    @test isempty(_dynamic_calls(M._datetime_fields_valid, (Int, Int, Int, Int, Int, Int, Int)))
+    @test filter(c -> !startswith(c, "Tuple{typeof(Base.print_to_string)"), _dynamic_calls_deep(M.parse_timestamp_text, (String,))) == String[]
+    @test !occursin("Dates.validargs(", m_src[findfirst("function parse_timestamp_text", m_src)[1]:findfirst("function _zoned_of", m_src)[1]])
+    @test M._offset_zone(true, 3, 30).name == "UTC-03:30" && M._offset_zone(false, 0, 0) === M._DATETIME_UTC_TZ
+  end
+
+  # What: every TimeZones parse of a timestamp's text PormG could reach: a source scan of `src/` and `ext/` for a
+  #   `ZonedDateTime(text, format)` call, `parse`/`tryparse(ZonedDateTime, …)`, a one-argument `FixedTimeZone(text)`
+  #   (an offset read from text) and `_parse_zoned_other`; and everything the write's
+  #   validation, the `DateTimeField` default converter and the SQLite read reach by resolved calls, every callee
+  #   followed.
+  # Expected: none, by either check.
+  # Why: #1927. A timestamp text is PormG's grammar to read, on the write (Django's `parse_datetime` regex with PormG's
+  #   checks) and on the SQLite read (a fixed-width subset of it). While TimeZones' parse sat behind the write, what
+  #   PormG accepted changed when TimeZones' parser did, a digit run past `Int64` wrapped into a wrong date, and the
+  #   parse carried other packages' invalidations into the precompiled write path (4,626 instances under
+  #   `_parse_zoned_other` when Postgres.jl loads after SQLite, #1853). TimeZones stays for `ZonedDateTime` and
+  #   `tz"UTC"`, and for a zone NAME (`TimeZone(settings.time_zone)`), which is no timestamp text.
+  @testset "no TimeZones text parse is left in src/ or ext/ (#1927)" begin
+    M = PormG.Models
+    patterns = (r"ZonedDateTime\([^()]*,\s*(DATETIME_FORMAT|_DATETIME_DATEFORMAT|dateformat|DateFormat|[a-z_]*fmt|[a-z_]*format)\b",
+                r"\b(try)?parse\(\s*ZonedDateTime\b", r"\bFixedTimeZone\(\s*[^,()\s][^,()]*\)",
+                r"\b_parse_zoned_other\b")
+    offenders = String[]
+    for dir in ("src", "ext"), (root, _, files) in walkdir(joinpath(pkgdir(PormG), dir)), f in files
+      endswith(f, ".jl") || continue
+      for (k, line) in enumerate(eachline(joinpath(root, f)))
+        startswith(lstrip(line), "#") && continue
+        code = replace(line, r"\s#\s.*$" => "")   # a trailing comment
+        any(p -> occursin(p, code), patterns) && push!(offenders, "$(dir)/$(f):$(k): $(strip(line))")
+      end
     end
+    @test offenders == String[]
+    reached = String[]
+    seen = Set{Any}()
+    walk(tt) = begin
+      tt in seen && return
+      push!(seen, tt)
+      push!(reached, string(tt))
+      for (ci, _) in Base.code_typed_by_type(tt; optimize = true), stmt in ci.code
+        (stmt isa Expr && stmt.head === :invoke) || continue
+        mi = stmt.args[1]; mi isa Core.CodeInstance && (mi = mi.def)
+        mi isa Core.MethodInstance && walk(mi.specTypes)
+      end
+    end
+    for T in (String, SubString{String})
+      walk(Tuple{typeof(M.validate_timezone), T, String})
+    end
+    walk(Tuple{typeof(M.normalize_datetime_default), String})
+    for T in (String, Any)
+      walk(Base.signature_type(PormG.Dialect._parse_sqlite_timestamp, (T,)))
+    end
+    @test length(reached) > 10   # the walk read something
+    @test any(t -> occursin("parse_timestamp_text", t), reached) && any(t -> occursin("read_zoned_timestamp", t), reached)
+    # A `DateFormat` beside a `ZonedDateTime` is a parse, except in `Dates.format`: the canonical writer's open arm
+    # (`_canonicalize_datetime_other`, a year outside 0-9999) formats with it, which reads no text.
+    tz_parse(t) = occursin("DateFormat", t) && occursin("ZonedDateTime", t) && !startswith(t, "Tuple{typeof(Dates.format)") ||
+                  occursin("_parse_zoned_other", t) ||
+                  occursin("tryparsenext", t) && occursin("TimeZones", t) ||
+                  occursin(r"Tuple\{Type\{TimeZones\.(FixedTimeZone|ZonedDateTime)\}, (Sub)?String\}", t) ||
+                  occursin(r"Tuple\{Type\{TimeZones\.ZonedDateTime\}, (Sub)?String, ", t)
+    @test filter(tz_parse, reached) == String[]
   end
 
   # What: `bulk_insert`'s path in the full fixture entry (#1599 layer 7, #1694), one assertion group per wall the
@@ -4214,10 +4279,10 @@ else
 
   # What: the layer-3 residue a trimmed build compiled once per literal type, or read through a boxed
   #   variable: `apply_formatter`'s open arm, the PostgreSQL array-literal parser and the SQLite
-  #   timestamp normalizer (#1599 layer 3).
+  #   timestamp normalizer (#1599 layer 3), whose work the SQLite read's zoned parser does since #1927.
   # Expected: `_apply_formatter_other` takes both the formatter and the value `@nospecialize`, and every
   #   `apply_formatter` instance invokes its one `(Any, Any, Bool)` copy; `parse_pg_array_literal` and
-  #   `normalize_sqlite_datetime_string` make no dynamic call; their answers are unchanged.
+  #   `read_zoned_timestamp` (the normalizer's successor) make no dynamic call; their answers are unchanged.
   # Why: `apply_formatter` is compiled per value type, and each instance carried its own copy of the open
   #   arm (84 verifier rows on the read-only fixture). `parse_pg_array_literal`'s `skip_ws()` closure
   #   reassigned the index it captured, which boxed it (192 rows). The timestamp normalizer joined
@@ -4249,11 +4314,14 @@ else
     @test M.parse_pg_array_literal(SubString("x{}", 2)) == Union{Nothing, String}[]
     @test_throws PormG.InvalidValueError M.parse_pg_array_literal("{1,{2}}")
 
-    @test isempty(_dynamic_calls(M.normalize_sqlite_datetime_string, (String,)))
-    @test M.normalize_sqlite_datetime_string("2009-05-24T14:00:00.1Z") == "2009-05-24T14:00:00.100Z"
-    @test M.normalize_sqlite_datetime_string("2009-05-24T14:00:00.123456+02:00") == "2009-05-24T14:00:00.123+02:00"
-    @test M.normalize_sqlite_datetime_string("2009-05-24T14:00:00-03:00") == "2009-05-24T14:00:00.000-03:00"
-    @test M.normalize_sqlite_datetime_string("2009-05-24") == "2009-05-24"
+    # The timestamp normalizer is gone (#1927): the SQLite read's zoned parser reads a fraction of 1 to 12 digits, or
+    # none, itself, at its types.
+    @test !isdefined(M, :normalize_sqlite_datetime_string)
+    @test isempty(_dynamic_calls(M.read_zoned_timestamp, (String,)))
+    @test M.read_zoned_timestamp("2009-05-24T14:00:00.1Z").utc_datetime == Dates.DateTime(2009, 5, 24, 14, 0, 0, 100)
+    @test M.read_zoned_timestamp("2009-05-24T14:00:00.123456+02:00").utc_datetime == Dates.DateTime(2009, 5, 24, 12, 0, 0, 123)
+    @test M.read_zoned_timestamp("2009-05-24T14:00:00-03:00").utc_datetime == Dates.DateTime(2009, 5, 24, 17)
+    @test M.read_zoned_timestamp("2009-05-24") === nothing
   end
 
   # What: `Models._pg_decimal_text`, the plain text of a `Decimal` that MySQL's binding sends

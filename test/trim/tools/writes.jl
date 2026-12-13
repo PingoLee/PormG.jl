@@ -17,6 +17,39 @@ function write_step(circuitid::Int)::Bool
     end
 end
 
+# Timestamp texts in Django's spellings (#1927), on the auto-filled `created_at` after the create: a filter with
+# one-digit fields and `Z`, one with a comma fraction and a `±hhmm` offset after a space, and two the grammar refuses:
+# a truncated text, and a day no month has (the field check's refusal, which `Dates.validargs` built through
+# `print_to_string`). Each text goes through the write grammar's byte parser (`Models.parse_timestamp_text`), which a
+# trimmed image must run at its types. Exit code 60 when the two counts differ, or a refusal is not the JIT's
+# `InvalidValueError` and message.
+function timestamp_text_step()::Bool
+    try
+        a = M.Race.objects.filter("created_at__@lt" => "2100-1-1 0:00Z").count()::Int
+        b = M.Race.objects.filter("created_at__@gte" => "2000-01-01 00:00:00,5 +0130").count()::Int
+        r1 = timestamp_refusal("2100-01-01T00")
+        r2 = timestamp_refusal("2100-02-30 00:00Z")
+        (r1 === nothing || r2 === nothing) && return false
+        say("timestamp_text", string("before 2100-1-1 0:00Z ", a, " rows; from 2000-01-01 00:00:00,5 +0130 ", b,
+                                     " rows; 2100-01-01T00: ", r1, "; 2100-02-30 00:00Z: ", r2))
+        return a == b && a > 0 && startswith(r1, "InvalidValueError: ") && startswith(r2, "InvalidValueError: ")
+    catch e
+        failed("timestamp_text", e); return false
+    end
+end
+
+# The refusal text of a filter on `created_at` with `text`, or `nothing` (after printing the failure) for another error.
+function timestamp_refusal(text::String)::Union{Nothing, String}
+    try
+        M.Race.objects.filter("created_at__@lt" => text).count()
+        return "not refused"
+    catch e
+        r = refusal_text(e)
+        r === nothing && failed("timestamp_text", e)
+        return r === nothing ? nothing : replace(r, '\n' => " ⏎ ")
+    end
+end
+
 # The Monaco circuit's id, by a typed read into a one-field struct (`list(show_query = :struct)` writes the
 # field). `nothing` (exit code 2) when the read raises or does not find exactly one circuit.
 struct CircuitId

@@ -2645,3 +2645,44 @@ end
   # The pre-existing contract is unchanged: no double-quoted name at all still raises (#231).
   @test_throws PormG.InvalidMigrationError convertSQLToModel("CREATE TABLE noquotes837 (x INTEGER)")
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A SQLite timestamp default the write grammar refuses is warned about and dropped (#1929)
+# What: a column default of a timestamp column, as `sqlite_master` stores a hand-written one, through the reader's
+#   default guard (`_default_or_drop`, which runs `_coerce_default`): a non-ASCII digit (in the year, in the offset),
+#   an offset out of range (`±hh:mm`, `±hhmm`, `±hh`), more than 12 fraction digits; and two the grammar takes.
+# Expected: each refused default is warned about with the converter's reason ("Not a timestamp PormG reads", "The UTC
+#   offset is out of range") and dropped (`NoDefault()`); `+03` and PormG's own text read as the instant they name.
+# Why: a timestamp default used to go through a reader of its own (`_parse_catalog_timestamp`, a `\d` regex), which
+#   read `+25:00` as an instant shifted by 25 hours and raised a bare `ArgumentError` from `parse(Int, …)` on a
+#   non-ASCII digit. SQLite stores a DEFAULT as written, so only such a table, written by hand, can hold one; the
+#   reader now takes what a `DateTimeField(default = …)` takes, and refuses the rest for the same reason.
+# ─────────────────────────────────────────────────────────────────────────────
+struct _Mock1929SL <: PormG.PormGSQLite end
+_spec1929() = PormG.ColumnSpec("time", PormG.CDateTime(true), true, false, false, PormG.NoDefault(), nothing,
+                               PormG.CheckKind[], nothing, "")
+function _drop1929(raw::String)
+  logger = Test.TestLogger(min_level = Logging.Warn)
+  got = Logging.with_logger(() -> PormG.Migrations._default_or_drop("pit_stops", _spec1929(), raw, _Mock1929SL()), logger)
+  reasons = [string(get(Dict(l.kwargs), :reason, "")) for l in logger.logs
+             if l.level == Logging.Warn && l.message == PormG.Migrations._DEFAULT_DROPPED_MESSAGE]
+  return got, reasons
+end
+
+@testset "a SQLite timestamp default the write grammar refuses is warned about and dropped (#1929)" begin
+  shape = "Not a timestamp PormG reads"
+  range = "The UTC offset is out of range"
+  for (raw, reason) in (("'٢٠٢٤-05-06 07:08:09+00:00'", shape), ("'2024-05-06 07:08:09+٠٣:٠٠'", shape),
+                        ("'2024-05-06 07:08:09+25:00'", range), ("'2024-05-06 07:08:09+2500'", range),
+                        ("'2024-05-06 07:08:09+24'", range), ("'2024-05-06 07:08:09.1234567890123+00:00'", shape))
+    got, reasons = _drop1929(raw)
+    @test (raw, got) == (raw, PormG.NoDefault())
+    @test length(reasons) == 1 && occursin(reason, only(reasons))
+  end
+  # The grammar's texts still read, as the instant they name (a `LiteralDefault` holds it in UTC).
+  for (raw, utc) in (("'2024-05-06 07:08:09+03'", PormG.Models.ZonedDateTime(2024, 5, 6, 4, 8, 9, PormG.Models.tz"UTC")),
+                     ("'2024-05-06T07:08:09.000+00:00'", PormG.Models.ZonedDateTime(2024, 5, 6, 7, 8, 9, PormG.Models.tz"UTC")))
+    got, reasons = _drop1929(raw)
+    @test got == PormG.LiteralDefault(utc) && isempty(reasons)
+  end
+end

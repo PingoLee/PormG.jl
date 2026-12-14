@@ -172,7 +172,8 @@ end
 const ASC_DURATION = "٠٠:٠٠:٠١.٥"                  # 00:00:01.5 in Arabic-Indic digits
 const ASC_OFFSET = "2024-01-01T00:00:00+٠١:٠٠"     # a non-ASCII UTC offset
 const ASC_DURATION_MSG = "The duration is invalid. Accepted formats: HH:MM:SS(.sss), M:SS(.sss), or SS(.sss)."
-const ASC_DATETIME_MSG = "Invalid timezone format. Expected format: yyyy-mm-ddTHH:MM:SS.ssszzzz"
+# The refusal of a text that is not the timestamp grammar's shape (#1929: one message per reason).
+const ASC_DATETIME_MSG = "Not a timestamp PormG reads: expected `yyyy-mm-dd`, optionally followed by `T` or a space"
 
 @testset "A caller's value is parsed with ASCII digits only (#1898)" begin
 
@@ -207,7 +208,8 @@ const ASC_DATETIME_MSG = "Invalid timezone format. Expected format: yyyy-mm-ddTH
   end
 
   # What: a datetime string whose UTC offset is in Arabic-Indic digits, in a `DateTimeField` filter and a `create`.
-  # Expected: `InvalidValueError` with the datetime formatter's message ("Invalid timezone format. …").
+  # Expected: `InvalidValueError` with the datetime formatter's message for a text that is not its grammar's shape
+  #   ("Not a timestamp PormG reads: …", #1929).
   # Why: `validate_timezone`'s offset check matched `+٠١:٠٠` and raised a bare `ArgumentError` from `parse(Int, …)`,
   #   outside its `try`.
   @testset "a non-ASCII UTC offset gets the datetime formatter's refusal" begin
@@ -258,10 +260,10 @@ const ASC_DATETIME_MSG = "Invalid timezone format. Expected format: yyyy-mm-ddTH
     value_path_parsers = (
       "src/Models.jl" => ("function _duration_string_nanoseconds(", "function format_number_sql(value::AbstractString)",
                           "const _BASE10_NUMBER", "function format_date_sql(value::AbstractString)",
-                          "function format_yyyy_mm(value::AbstractString", "function validate_timezone(",
-                          "const _TIME_TEXT"),
-      # #1927: `normalize_sqlite_datetime_string` (2 regexes) is gone and `validate_timezone` keeps 1 of its 3; the
-      # timestamp grammar itself reads bytes (`parse_timestamp_text`, `_is_ascii_digit`), with no regex to list.
+                          "function format_yyyy_mm(value::AbstractString", "const _TIME_TEXT"),
+      # #1927: `normalize_sqlite_datetime_string` (2 regexes) is gone and `validate_timezone` kept 1 of its 3; #1929
+      # removed that one (its `±hh:mm` range check), so `validate_timezone` has no regex left to list. The timestamp
+      # grammar itself reads bytes (`parse_timestamp_text`, `_is_ascii_digit`).
       # #1904: the time shape moved from `_validate_time_value` into `TimeField`'s formatter (`_TIME_TEXT`).
       "src/querybuilder/value_validation.jl" => ("function _string_uses_scientific_notation(",
                                                  "function _expand_scientific_notation(",
@@ -275,7 +277,7 @@ const ASC_DATETIME_MSG = "Invalid timezone format. Expected format: yyyy-mm-ddTH
     @test scan.missing_defs == String[]
     @test filter(p -> p.second == 0, scan.per_def) == Pair{String,Int}[]
     # The count the reader finds today; a fall means a regex left a listed parser, a rise one joined it: review both.
-    @test sum(last, scan.per_def) == 15
+    @test sum(last, scan.per_def) == 14   # 15 until #1929 removed `validate_timezone`'s offset regex
     @test scan.offenders == String[]
   end
 end

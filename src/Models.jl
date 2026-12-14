@@ -5309,12 +5309,14 @@ function _datetime_fields_valid(y::Int, m::Int, d::Int, H::Int, M::Int, S::Int, 
   return 0 <= M < 60 && 0 <= S < 60 && 0 <= ms < 1000
 end
 
-# What `parse_timestamp_text` read. `status` is `_TS_OK`, `_TS_FORMAT` (no timestamp in the grammar) or `_TS_RANGE`
-# (an offset whose hour passes 23 or whose minute passes 59); the other slots are meaningful only for `_TS_OK`.
-# `zone` is `_TS_NAIVE`, `_TS_Z` or `_TS_OFFSET`.
+# What `parse_timestamp_text` read. `status` is `_TS_OK`, `_TS_FORMAT` (not the grammar's shape), `_TS_RANGE` (an
+# offset whose hour passes 23 or whose minute passes 59) or `_TS_FIELDS` (the shape, but a date or time no `DateTime`
+# holds: `2009-02-30`, `25:00`); the other slots are meaningful only for `_TS_OK`. `zone` is `_TS_NAIVE`, `_TS_Z` or
+# `_TS_OFFSET`.
 const _TS_OK = 0x00
 const _TS_FORMAT = 0x01
 const _TS_RANGE = 0x02
+const _TS_FIELDS = 0x03
 const _TS_NAIVE = 0x00
 const _TS_Z = 0x01
 const _TS_OFFSET = 0x02
@@ -5327,6 +5329,23 @@ struct TimestampText
   minutes::Int
 end
 TimestampText(status::UInt8) = TimestampText(status, DateTime(0), _TS_NAIVE, false, 0, 0)
+
+# Why a text was refused, one sentence per status (#1929), shared by the write's `InvalidValueError`
+# (`validate_timezone`) and a `DateTimeField(default = …)`'s `FieldValidationError` (`normalize_datetime_default`).
+# None quotes the text (#971): the caller names the field, and a bound value can be a secret. Constant strings, so a
+# trimmed image prints them without formatting anything (#1599 layer 7).
+const _TS_SHAPE_MESSAGE = "Not a timestamp PormG reads: expected `yyyy-mm-dd`, optionally followed by `T` or a " *
+  "space and `HH:MM[:SS[.fraction]]`, then optionally `Z` or a UTC offset `±hh`, `±hhmm` or `±hh:mm` (Django's " *
+  "`parse_datetime`; see Timestamp strings in the Fields documentation)."
+const _TS_RANGE_MESSAGE = "The UTC offset is out of range: its hours run 0-23 and its minutes 0-59."
+const _TS_FIELDS_MESSAGE = "The date or time does not exist: the month runs 1-12, the day to the last of its month, " *
+  "the hour 0-23 (24:00:00 is the next day's midnight), the minutes and seconds 0-59."
+
+# The message and the `InvalidValueError` kind for a refused status: an offset out of range is `:range`, a text that
+# is not the shape or names no date `:format`.
+_timestamp_refusal_message(status::UInt8)::String =
+  status == _TS_RANGE ? _TS_RANGE_MESSAGE : status == _TS_FIELDS ? _TS_FIELDS_MESSAGE : _TS_SHAPE_MESSAGE
+_timestamp_refusal_kind(status::UInt8)::Symbol = status == _TS_RANGE ? :range : :format
 
 # 1 or 2 ASCII digits from `i`: their value and the index after them, or `(0, 0)` when `i` is no digit.
 function _one_or_two_digits(cu, i::Int, n::Int)::Tuple{Int, Int}
@@ -5353,7 +5372,8 @@ or a date alone, as Django's `parse_date` regex reads it (`\\d{4}-\\d{1,2}-\\d{1
 - an offset's hour runs 0-23 and its minute 0-59 (#79: `+25:00` names no instant; Django's regex takes `+99:99`),
   else `_TS_RANGE`;
 - the fields are checked by `Dates.validargs`' rules (`_datetime_fields_valid`), so `T24:00:00` is the next day's
-  midnight and year `0000` is a year, where Python's `datetime` refuses both.
+  midnight and year `0000` is a year, where Python's `datetime` refuses both; fields no `DateTime` holds are
+  `_TS_FIELDS`. The offset is checked first, so a text with both faults is `_TS_RANGE`.
 
 A text with no offset is naive: the caller reads it as UTC. Read byte by byte at concrete types, with no regex and no
 TimeZones parse, so a `juliac --trim` image runs it (#1599 layer 7) and a package that invalidates TimeZones' parse
@@ -5374,7 +5394,7 @@ function parse_timestamp_text(s::String)::TimestampText
   (i <= n && cu[i] == UInt8('-')) || return bad
   d, i = _one_or_two_digits(cu, i + 1, n); i == 0 && return bad
   if i > n   # a date alone, at midnight
-    _datetime_fields_valid(y, m, d, 0, 0, 0, 0) || return bad
+    _datetime_fields_valid(y, m, d, 0, 0, 0, 0) || return TimestampText(_TS_FIELDS)
     return TimestampText(_TS_OK, DateTime(y, m, d), _TS_NAIVE, false, 0, 0)
   end
   (cu[i] == UInt8('T') || cu[i] == UInt8(' ')) || return bad
@@ -5425,7 +5445,7 @@ function parse_timestamp_text(s::String)::TimestampText
     end
   end
   (hours > 23 || minutes > 59) && return TimestampText(_TS_RANGE)
-  _datetime_fields_valid(y, m, d, H, M, S, ms) || return bad
+  _datetime_fields_valid(y, m, d, H, M, S, ms) || return TimestampText(_TS_FIELDS)
   return TimestampText(_TS_OK, DateTime(y, m, d, H, M, S, ms), zone, negative, hours, minutes)
 end
 
@@ -6678,22 +6698,17 @@ function validate_timezone(value::AbstractString, format::AbstractString)
   # DATETIME_FORMAT (`yyyy-mm-ddTHH:MM:SS.sss+00:00`).
   #
   # `::AbstractString` and `String(…)` both matter (#598): the signature so `format_timezone_sql` can hand a
-  # `SubString` through, and the conversion so the parser and the `match` below see a `String`. Surrounding whitespace
+  # `SubString` through, and the conversion so the parser sees a `String`. Surrounding whitespace
   # is stripped, as it always was.
   s = String(strip(String(value)))
-  # Reject impossible offsets (issue #79 review) before the rest of the text: an offset hour > 23 or minute > 59
-  # cannot denote a real instant. Checked on the `±hh:mm` tail first, as before #1927, so a text refused here keeps
-  # this refusal whatever precedes the offset.
-  # `[0-9]`, not `\d` (#1898): a non-ASCII offset (`+٠١:٠٠`) matched and `parse(Int, …)` raised a bare `ArgumentError`.
-  local off = match(r"[+-]([0-9]{2}):([0-9]{2})$", s)
-  if off !== nothing && (parse(Int, something(off[1])) > 23 || parse(Int, something(off[2])) > 59)
-    throw(InvalidValueError("Invalid UTC offset (out of range) in the datetime value", :range))
-  end
-  # Any other text outside the grammar: the refusal names the expected format. That includes a `±hhmm` or `±hh`
-  # offset out of range (`_TS_RANGE`): such a text was refused with this message before #1927 (only `±hh:mm` was an
-  # offset then), and a refused text keeps its message.
+  # A refused text gets the reason its status names (#1929), and the kind that goes with it: an offset out of range
+  # (#79: an hour past 23 or a minute past 59 names no instant) is `:range` in every spelling, `±hh:mm`, `±hhmm` or
+  # `±hh`; a text that is not the grammar's shape, or names a date or time that does not exist, is `:format`. Until
+  # #1929 a `±hh:mm` tail was range-checked by a regex ahead of the parser, so `garbage+25:00` was `:range` and
+  # `…+2500` `:format`; the parser's status decides both now. `format` no longer appears in the text: it named one
+  # spelling of a grammar that takes many.
   t = parse_timestamp_text(s)
-  t.status == _TS_OK || throw(InvalidValueError("Invalid timezone format. Expected format: $format", :format))
+  t.status == _TS_OK || throw(InvalidValueError(_timestamp_refusal_message(t.status), _timestamp_refusal_kind(t.status)))
   return _canonicalize_datetime_utc(_zoned_of(t))
 end
 

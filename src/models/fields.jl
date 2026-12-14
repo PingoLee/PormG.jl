@@ -2368,7 +2368,11 @@ function DateTimeField(; kwargs...)
   #TIMESTAMPTZ
   type = get(kwargs, :type, "TIMESTAMPTZ") |> uppercase
 
-  # Validate default
+  # Validate default. A string goes to the converter directly (#1929): `validate_default` rewraps a converter's
+  # refusal as "Expected type: …, got: String", which says nothing about the text, and the converter's own
+  # `FieldValidationError` names the reason (not the shape, an offset out of range, a date that does not exist), as
+  # the write's `InvalidValueError` does. The converter throws nothing else and no interrupt passes through it.
+  default isa AbstractString && (default = normalize_datetime_default(default))
   default = validate_default(default, Union{ZonedDateTime, DateTime, Nothing}, "DateTimeField", normalize_datetime_default)
   # #603: the `!(type isa String)` guard that stood here is gone, because the two lines around it
   # already cover everything it did. `type` is piped through `uppercase` above, which returns a
@@ -2483,10 +2487,10 @@ function normalize_datetime_default(value)
     # No TimeZones parse (#1927): the ladder this replaced tried `ZonedDateTime(value, DATETIME_FORMAT)`, then
     # `DateTime(value, DATETIME_FORMAT)`, then `DateTime(value)`, so a default took a different set of spellings from
     # a write of the same field. The parser throws nothing, so an interrupt is never absorbed here (#472).
-    # `validate_default` rewraps these refusals in its own message; they show in introspection's warn-and-drop reason.
+    # A refusal names the write's reason (#1929, `_timestamp_refusal_message`): the field's constructor raises it as
+    # it is, and introspection's warn-and-drop line logs it for a catalog default.
     t = parse_timestamp_text(String(strip(String(value))))
-    t.status == _TS_RANGE && throw(_fielderr("Invalid default value for DateTimeField: its UTC offset is out of range (hours run 0-23, minutes 0-59)."))
-    t.status == _TS_OK || throw(_fielderr("Invalid default value for DateTimeField: the string is not a timestamp (e.g. \"2024-03-02T14:00:00Z\" or \"2024-03-02 14:00:00+05:30\")."))
+    t.status == _TS_OK || throw(_fielderr("Invalid default value for DateTimeField. " * _timestamp_refusal_message(t.status)))
     t.zone == _TS_NAIVE ? t.local_time : _zoned_of(t)
   else
     throw(_fielderr("Invalid default value for DateTimeField. Expected a DateTime, ZonedDateTime, or parseable datetime string."))

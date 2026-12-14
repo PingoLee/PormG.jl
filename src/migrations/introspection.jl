@@ -201,32 +201,6 @@ function _clean_default(raw, ctype::CanonicalType, ::PormGPostgres)
 end
 
 """
-    _parse_catalog_timestamp(s) -> Union{ZonedDateTime, DateTime, Nothing}
-
-`YYYY-MM-DD[ T]HH:MM:SS[.fff][±HH[:MM]]` — the shape a catalog renders a stored timestamp in — as a
-UTC `ZonedDateTime` when an offset is present and a naive `DateTime` otherwise (naive is UTC by
-PormG's convention, `format_timezone_sql`). `nothing` when the string is not that shape, so the
-caller can fall back to the constructor's own ladder.
-
-PostgreSQL's `pg_get_expr` deparses a `timestamptz` default as `'2024-05-06 07:08:09+00'::timestamp
-with time zone` — space separator, a two-digit offset, no milliseconds — which was not a spelling
-`normalize_datetime_default` accepted until #1927 (it knew PormG's own `…T…+00:00` form). The old reader fed the
-same string to the same converter, so a declared `DateTimeField(default = …)` never converged on
-PostgreSQL: every run planned `SET DEFAULT`. Found in review; pinned by a unit test.
-"""
-function _parse_catalog_timestamp(s::AbstractString)::Union{ZonedDateTime, DateTime, Nothing}
-  m = match(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(?:([+-])(\d{2})(?::?(\d{2}))?)?$", strip(s))
-  m === nothing && return nothing
-  fraction = m.captures[3]
-  millis = fraction === nothing ? 0 : parse(Int, rpad(first(fraction, 3), 3, '0'))
-  dt = DateTime(m.captures[1] * "T" * m.captures[2]) + Millisecond(millis)
-  m.captures[4] === nothing && return dt
-  offset = Hour(parse(Int, m.captures[5])) + Minute(m.captures[6] === nothing ? 0 : parse(Int, m.captures[6]))
-  utc = m.captures[4] == "+" ? dt - offset : dt + offset
-  return ZonedDateTime(utc, tz"UTC")
-end
-
-"""
     _coerce_default(value, ctype::CanonicalType)
 
 The Julia value a DECLARED field stores for this default — the coercion each field constructor's
@@ -279,11 +253,16 @@ function _coerce_default(value, ctype::CanonicalType)
     # instead of reading "Day: 29 out of range (1:28)".
     return Models.normalize_date_default(value)
   elseif ctype isa CDateTime
-    # The catalog's own rendering first (`_parse_catalog_timestamp`), then the constructor's ladder.
-    if value isa AbstractString
-      parsed = _parse_catalog_timestamp(value)
-      parsed === nothing || return parsed
-    end
+    # The constructor's converter, alone (#1929). A catalog rendering used to go through a reader of its own first
+    # (`_parse_catalog_timestamp`, a `\d` regex), because the converter did not take PostgreSQL's `pg_get_expr` text
+    # (`2024-05-06 07:08:09+00`: a space and a two-digit offset). Since #1927 it does, and #1929 checked every rendering
+    # against it, value and type under `_literal_default`'s `isequal`: PostgreSQL's `timestamptz` and `timestamp`
+    # defaults with and without a fraction, SQLite's text in PormG's form and hand-written (`±hh:mm`, `±hhmm`, `±hh`, a
+    # space, a seven-digit fraction), MySQL's `DATETIME(3)` `COLUMN_DEFAULT`. They agreed on all of them, and none
+    # renders more than six fraction digits. What the old reader took and the grammar refuses, a non-ASCII digit (a
+    # bare `ArgumentError` from `parse(Int, …)`), an offset out of range (read as a shifted instant) or more than 12
+    # fraction digits, can only be a SQLite default written by hand: it is warned about and dropped, as any default
+    # the converter refuses.
     return Models.normalize_datetime_default(value)
   elseif ctype isa CTime
     value isa Time && return value

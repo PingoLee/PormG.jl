@@ -18,12 +18,12 @@ by the formatter's located `InvalidValueError`, on every engine:
 |---|---|---|
 | `M.Result.objects.filter("fastestlaptime" => "٠٠:٠٠:٠١.٥")` (a `DurationField`; also `@in`, `@gt`, …) | `ArgumentError: invalid base 10 digit '٥'` | `InvalidValueError`: "Error in filter, field `fastestlaptime` (INTERVAL): The duration is invalid. Accepted formats: …" |
 | `PormG.QueryBuilder.Interval("٠١:٠٠")` | `ArgumentError` | `InvalidValueError`, "The duration is invalid. …" |
-| a `DateTimeField` filter with a non-ASCII UTC offset, `filter("updated__@gt" => "2024-01-01T00:00:00+٠١:٠٠")` | `ArgumentError: invalid base 10 digit '٠'` | `InvalidValueError`: "Error in filter, field `updated` (TIMESTAMPTZ): Invalid timezone format. …" |
+| a `DateTimeField` filter with a non-ASCII UTC offset, `filter("updated__@gt" => "2024-01-01T00:00:00+٠١:٠٠")` | `ArgumentError: invalid base 10 digit '٠'` | `InvalidValueError`: "Error in filter, field `updated` (TIMESTAMPTZ): Not a timestamp PormG reads: …" |
 | a PostgreSQL array literal string with such a timestamp element, `create("stamps" => "{\"2024-01-01 00:00:00.٥\"}")` | `ArgumentError` | `InvalidValueError`, "A String value is not a valid timestamptz array element." |
-| the same duration or datetime string in a `create` or `update` | `InvalidValueError`, "… the value could not be formatted (ArgumentError)" | `InvalidValueError` with the formatter's message ("The duration is invalid. …", "Invalid timezone format. …") |
+| the same duration or datetime string in a `create` or `update` | `InvalidValueError`, "… the value could not be formatted (ArgumentError)" | `InvalidValueError` with the formatter's message ("The duration is invalid. …", "Not a timestamp PormG reads: …") |
 | … in a `bulk_insert` or `bulk_update` | `InvalidValueError`, "The value from column fastestlaptime can't be formatted (ArgumentError)." | `InvalidValueError`, "… The duration is invalid. Accepted formats: … (from column fastestlaptime)." |
 | a `TimeField` write of `"٠١:٠٠"` | `InvalidValueError`, "… the value could not be formatted (ArgumentError)" | `InvalidValueError`, "… invalid time format" |
-| a datetime whose sub-millisecond digits are non-ASCII, `create("updated" => "2024-01-01T00:00:00.123٤٥")` | accepted: the digits were dropped and `2024-01-01T00:00:00.123` written | `InvalidValueError`, "Invalid timezone format. …" |
+| a datetime whose sub-millisecond digits are non-ASCII, `create("updated" => "2024-01-01T00:00:00.123٤٥")` | accepted: the digits were dropped and `2024-01-01T00:00:00.123` written | `InvalidValueError`, "Not a timestamp PormG reads: …" |
 | a PostgreSQL array literal with non-ASCII bounds, `"[٠:٢]={1,2,3}"` | accepted: the bounds were dropped and `{1,2,3}` written | `InvalidValueError`, "Invalid PostgreSQL array literal: it must start with `{`" |
 
 The writes already raised `InvalidValueError`; only their message changes. A number or date string with non-ASCII

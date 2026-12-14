@@ -427,10 +427,10 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 # Review finding: a catalog-rendered timestamp default coerces to the instant a declaration stores
 # PostgreSQL deparses a stored `timestamptz` default as `2024-05-06 07:08:09+00` — a spelling the
-# constructor's converter never parsed, so a declared `DateTimeField(default = …)` planned
-# `SET DEFAULT` on every run. `_parse_catalog_timestamp` reads that shape (and the naive one) ahead
-# of the constructor's ladder; PormG's own `T…+00:00` spelling matches the same regex and lands on
-# the same instant, and anything else falls through to the ladder.
+# constructor's converter did not parse before #1927, so a declared `DateTimeField(default = …)`
+# planned `SET DEFAULT` on every run. A reader of the catalog's own (`_parse_catalog_timestamp`) took
+# that shape until #1929; the converter (`normalize_datetime_default`) reads it now, and these rows
+# pin that the instants did not move when that reader went.
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "a catalog-rendered timestamp default coerces to the instant a declaration stores (#522)" begin
   utc = ZonedDateTime(DateTime(2024, 5, 6, 7, 8, 9), tz"UTC")

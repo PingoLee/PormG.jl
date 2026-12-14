@@ -6698,7 +6698,7 @@ function validate_timezone(value::AbstractString, format::AbstractString)
   # DATETIME_FORMAT (`yyyy-mm-ddTHH:MM:SS.sss+00:00`).
   #
   # `::AbstractString` and `String(…)` both matter (#598): the signature so `format_timezone_sql` can hand a
-  # `SubString` through, and the conversion so the parser and the `match` below see a `String`. Surrounding whitespace
+  # `SubString` through, and the conversion so the parser sees a `String`. Surrounding whitespace
   # is stripped, as it always was.
   s = String(strip(String(value)))
   # A refused text gets the reason its status names (#1929), and the kind that goes with it: an offset out of range

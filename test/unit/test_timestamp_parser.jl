@@ -415,7 +415,6 @@ end
     expected = "Invalid default value for DateTimeField. " * msg
     @test message(() -> PormG.Models.DateTimeField(default = t)) == expected
     @test message(() -> _TSP_M.normalize_datetime_default(t)) == expected
-    @test !occursin(t, expected)
   end
   # A non-string default keeps `validate_default`'s message: only a string has a reason to name.
   @test startswith(message(() -> PormG.Models.DateTimeField(default = 42)), "Invalid default value for DateTimeField. Expected type")

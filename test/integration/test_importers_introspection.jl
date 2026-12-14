@@ -1229,6 +1229,63 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# A declared timestamp default converges on every engine (#1929)
+# What: `DateTimeField(default = …)` columns, a naive value, one with milliseconds, a text with an offset and a
+#   fraction, and `Z`; on PostgreSQL also two `TIMESTAMP` (naive) columns. Plan → apply → read → replan, the #1033
+#   pattern, against the real catalog.
+# Expected: each default reads back as the `LiteralDefault` its declaration compiles to, and nothing is planned against
+#   the table just created.
+# Why: the catalog renders a stored timestamp in its own text (PostgreSQL `'2024-05-06 07:08:09+00'::timestamp with
+#   time zone`, MySQL `2024-05-06 07:08:09.000`, SQLite PormG's own text), which a reader of its own
+#   (`_parse_catalog_timestamp`) handled until #1929 removed it; the constructor's converter reads all of them now.
+#   Had one rendering read as another instant, or not at all, every `makemigrations` would plan `SET DEFAULT` (a table
+#   rebuild on SQLite). The unit twin (`test/unit/test_live_schema_reader.jl`) feeds PostgreSQL's text by hand.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "A declared DateTimeField default converges on every engine's catalog (#1929)" begin
+  pool = PormG.config[PORMG_DB_FOLDER].connections
+  M1929 = PormG.Models
+  tbl = "pormg_it_1929"
+  ddl(sql) = PormG.ConnectionPool.fetch(pool, sql)
+  drop1929!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch e; e isa InterruptException && rethrow(); end
+  cols = Pair{Symbol, Any}[
+    :race_start => M1929.DateTimeField(null = true, default = DateTime(2024, 5, 6, 7, 8, 9)),
+    :lap_logged => M1929.DateTimeField(null = true, default = DateTime(2024, 5, 6, 7, 8, 9, 123)),
+    :pit_entry  => M1929.DateTimeField(null = true, default = "2024-05-06 07:08:09.5+03:00"),
+    :pit_exit   => M1929.DateTimeField(null = true, default = "2024-05-06T07:08:09Z"),
+  ]
+  by_engine(postgres = true, sqlite = false, mysql = false) && append!(cols, [
+    :local_start => M1929.DateTimeField(type = "TIMESTAMP", null = true, default = DateTime(2024, 5, 6, 7, 8, 9)),
+    :local_lap   => M1929.DateTimeField(type = "TIMESTAMP", null = true, default = DateTime(2024, 5, 6, 7, 8, 9, 123)),
+  ])
+  model1929 = M1929.Model(tbl; id = M1929.IDField(), cols...)
+  schema1929 = Dict{Symbol, Dict{Symbol, Union{Bool, PormG.PormGModel}}}(
+    Symbol(tbl) => Dict{Symbol, Union{Bool, PormG.PormGModel}}(:model => model1929, :exist => false))
+  settings1929 = (s = PormG.Configuration.Settings(); s.change_db = true; s)
+  plan1929(live) = PormG.Migrations.get_migration_plan(live, schema1929, pool, settings1929; interactive = false)
+
+  drop1929!()
+  try
+    for (_, sql) in get(plan1929(PormG.Migrations.LiveTable[]), Symbol(tbl), [])
+      foreach(ddl, split_statements(sql))
+    end
+    live = only(PormG.Migrations.read_live_schema(pool; include_table = [tbl]))
+    utc(args...) = PormG.LiteralDefault(M1929.ZonedDateTime(DateTime(args...), PormG.Models.tz"UTC"))
+    @test live.columns["race_start"].default == utc(2024, 5, 6, 7, 8, 9)
+    @test live.columns["lap_logged"].default == utc(2024, 5, 6, 7, 8, 9, 123)
+    @test live.columns["pit_entry"].default == utc(2024, 5, 6, 4, 8, 9, 500)
+    @test live.columns["pit_exit"].default == utc(2024, 5, 6, 7, 8, 9)
+    if haskey(live.columns, "local_start")
+      @test live.columns["local_start"].default == utc(2024, 5, 6, 7, 8, 9)
+      @test live.columns["local_lap"].default == utc(2024, 5, 6, 7, 8, 9, 123)
+    end
+    # THE convergence assertion: nothing is planned against the table just created.
+    @test isempty(get(plan1929([live]), Symbol(tbl), Dict()))
+  finally
+    drop1929!()
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # An expression default the deparser re-spells converges through its ownership marker (#1037)
 # PostgreSQL prints `lower('OPEN')` back as `lower('OPEN'::text)`, so the text compare planned
 # `SET DEFAULT` on every run. PormG now stamps `pormg:default:<declared>:<live>` in the column comment

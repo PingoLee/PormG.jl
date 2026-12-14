@@ -1,7 +1,7 @@
 ## A `DateTimeField` string takes Django's `parse_datetime` grammar; SQLite reads stored timestamps by a fixed-width subset (#1927)
 
 - **Version**: Unreleased
-- **PormG ref**: #1927, #1929 ; `src/Models.jl` (`parse_timestamp_text`, `validate_timezone`, `read_zoned_timestamp`; `parse_zoned_timestamp`, `normalize_sqlite_datetime_string` removed), `src/models/fields.jl` (`normalize_datetime_default`), `src/Dialect.jl` (`_parse_sqlite_timestamp`)
+- **PormG ref**: #1927, #1929 ; `src/Models.jl` (`parse_timestamp_text`, `validate_timezone`, `read_zoned_timestamp`; `parse_zoned_timestamp`, `normalize_sqlite_datetime_string` removed), `src/models/fields.jl` (`normalize_datetime_default`), `src/Dialect.jl` (`_parse_sqlite_timestamp`), `src/migrations/introspection.jl` (`_parse_catalog_timestamp` removed)
 - **Recorded**: 2026-12-13
 - **Severity**: behavior change. A timestamp string that was refused is accepted, and some that were accepted are
   refused with an `InvalidValueError`. A `DateTimeField(default = "…")` string takes the same grammar. On SQLite, some
@@ -67,6 +67,16 @@ text are read as before. Texts no PormG version writes read differently:
 
 A typed read (`list(T)`) into a timestamp field refuses a cell read as text, as it refused any unreadable stored text.
 PostgreSQL and MySQL read the server's own timestamp types and are not affected.
+
+**Schema reads of a timestamp column's default** (`makemigrations`, `inspectdb`, #1929) take the same grammar as a
+`default=` string. They used to go through a reader of their own first. PostgreSQL, MySQL and the defaults PormG writes
+on SQLite read as before. A DEFAULT written by hand on SQLite (SQLite stores it as written) reads differently:
+
+| stored DEFAULT | read before | read now |
+|---|---|---|
+| an offset out of range: `'2024-05-06 07:08:09+25:00'` | a default shifted by the offset | no default, with a warning naming the reason |
+| a non-ASCII digit: `'٢٠٢٤-05-06 07:08:09+00:00'` | no default, the warning naming an `ArgumentError` | no default, the warning naming the reason |
+| more than 12 fraction digits: `'2024-05-06 07:08:09.1234567890123+00:00'` | the instant, truncated to milliseconds | no default, with a warning |
 
 **Refusal messages** (#1929). The message used to name one spelling and blame the zone; it now names the reason, one
 message each, and never quotes the text:

@@ -10,8 +10,9 @@
 #     fixed-width subset of it; outside it the read takes the naive text Django stores, or hands the text back.
 # The oracles: for a text the write accepted before #1927, the value it wrote then (the old body, below, with
 # TimeZones' parse); for a text accepted only now, Django's regex run in Python (`fixtures/django_parse_datetime.py`,
-# answers recorded in `fixtures/django_parse_datetime_expected.jl`); a text refused before and after keeps its
-# message. The read: the old read for a text in both grammars, and the write for every text the read takes.
+# answers recorded in `fixtures/django_parse_datetime_expected.jl`). A refused text gets the message and kind of its
+# reason (#1929): not the shape, an offset out of range, or a date or time that does not exist. The read: the old read
+# for a text in both grammars, and the write for every text the read takes.
 #
 # Hermetic: no database.
 #
@@ -104,9 +105,22 @@ _tsp_write(f, t) = try
   f(t)
 catch e
   e isa PormG.InvalidValueError || rethrow()
-  (startswith(e.msg, "Invalid UTC offset") ? :range : :format, e.msg)
+  (e.kind, e.msg)
 end
 _tsp_kind(w) = w isa String ? w : w[1]
+
+# The three refusals (#1929), written out here rather than read from `src/`, so a changed text fails a row: one per
+# reason, the kind that goes with it, and no text quoted (#971).
+const _TSP_SHAPE_MSG = "Not a timestamp PormG reads: expected `yyyy-mm-dd`, optionally followed by `T` or a space and " *
+  "`HH:MM[:SS[.fraction]]`, then optionally `Z` or a UTC offset `±hh`, `±hhmm` or `±hh:mm` (Django's `parse_datetime`; " *
+  "see Timestamp strings in the Fields documentation)."
+const _TSP_RANGE_MSG = "The UTC offset is out of range: its hours run 0-23 and its minutes 0-59."
+const _TSP_FIELDS_MSG = "The date or time does not exist: the month runs 1-12, the day to the last of its month, the " *
+  "hour 0-23 (24:00:00 is the next day's midnight), the minutes and seconds 0-59."
+const _TSP_REFUSAL = Dict(:shape => (:format, _TSP_SHAPE_MSG), :offset => (:range, _TSP_RANGE_MSG),
+                          :fields => (:format, _TSP_FIELDS_MSG))
+# The refusal a shape-table row's write column names: its reason's kind and message.
+_tsp_expected(w) = w isa String ? w : _TSP_REFUSAL[w]
 # A read's outcome in the shape table's spelling.
 _tsp_read(v) = v isa _TSP_ZDT ? (:zoned, string(v.utc_datetime), String(v.timezone.name)) :
                v isa DateTime ? (:naive, string(v)) : :raw
@@ -129,35 +143,61 @@ const _TSP_WRITE_FUZZ = _tsc_write_fuzz(4000)
 const _TSP_READ_FUZZ = _tsc_read_fuzz(4000)
 
 # What: the shape table (`fixtures/timestamp_corpus.jl`): every row's write result (canonical text, or the
-#   `InvalidValueError` kind) and read result (`ZonedDateTime` with its zone, naive `DateTime`, or the text back).
-# Expected: exactly the row, for every row; and every outcome is represented.
-# Why: #1927. The table is the contract a caller and a stored text meet; the testsets below check it against the
-#   oracles.
-@testset "the timestamp shape table: each text's write and read (#1927)" begin
+#   `InvalidValueError`'s kind and message for its reason) and read result (`ZonedDateTime` with its zone, naive
+#   `DateTime`, or the text back).
+# Expected: exactly the row, for every row, a refusal's message included; no refusal quotes its text; and every
+#   outcome is represented.
+# Why: #1927, and #1929 for the messages. The table is the contract a caller and a stored text meet; the testsets below
+#   check it against the oracles.
+@testset "the timestamp shape table: each text's write and read (#1927, #1929)" begin
   bad = String[]
   for (t, w, r) in _TSC_SHAPES
-    _tsp_kind(_tsp_write(_TSP_M.format_timezone_sql, t)) == w || push!(bad, "write " * repr(t))
+    got = _tsp_write(_TSP_M.format_timezone_sql, t)
+    got == _tsp_expected(w) || push!(bad, "write " * repr(t))
+    got isa Tuple && !isempty(strip(t)) && occursin(strip(t), got[2]) && push!(bad, "quoted " * repr(t))
     _tsp_read(PormG.Dialect._parse_sqlite_timestamp(t)) == r || push!(bad, "read " * repr(t))
   end
   @test bad == String[]
   @test length(_TSC_SHAPES) >= 110
-  @test any(row -> row[2] isa String, _TSC_SHAPES) && any(row -> row[2] === :format, _TSC_SHAPES) &&
-        any(row -> row[2] === :range, _TSC_SHAPES)
+  @test any(row -> row[2] isa String, _TSC_SHAPES)
+  @test all(reason -> any(row -> row[2] === reason, _TSC_SHAPES), keys(_TSP_REFUSAL))
+  # The reasons of the two documented kind moves (#1929): a `±hhmm` offset out of range was `:format`, and a text that
+  # is no timestamp with an out-of-range `±hh:mm` tail was `:range`.
+  @test _tsp_write(_TSP_M.format_timezone_sql, "2009-05-24T14:00:00.000+2500") == (:range, _TSP_RANGE_MSG)
+  @test _tsp_write(_TSP_M.format_timezone_sql, "garbage+25:00") == (:format, _TSP_SHAPE_MSG)
   @test any(row -> row[3] isa Tuple && row[3][1] === :zoned, _TSC_SHAPES) &&
         any(row -> row[3] isa Tuple && row[3][1] === :naive, _TSC_SHAPES) && any(row -> row[3] === :raw, _TSC_SHAPES)
 end
 
 # What: the write over the shape table and the write fuzz (4,000 texts near the grammar), against the write before
 #   #1927.
-# Expected: a text accepted before and after writes the same canonical text; a text refused before and after raises
-#   the same message; a text accepted only before lies outside the write grammar; one accepted only now inside it.
-# Why: #1927 changes which texts are accepted, never the value or the refusal of a text it keeps.
-@testset "the write keeps the value and the refusal of every text it keeps (#1927)" begin
+# Expected: a text accepted before and after writes the same canonical text; a text refused before and after keeps its
+#   kind, but for the two moves #1929 decided (below), and raises its reason's message; a text accepted only before
+#   lies outside the write grammar; one accepted only now inside it.
+# Why: #1927 changes which texts are accepted, never the value of a text it keeps. #1929 changes the refusal's text,
+#   one per reason, and moves a kind only where it disagreed with that reason.
+@testset "the write keeps the value and the refusal kind of every text it keeps (#1927, #1929)" begin
   changed, refused_now, accepted_now = String[], String[], String[]
+  offset_moved, shape_moved, unexplained, wrong_message = String[], String[], String[], String[]
   for t in vcat(first.(_TSC_SHAPES), _TSP_WRITE_FUZZ)
     new, old = _tsp_write(_TSP_M.format_timezone_sql, t), _tsp_write(_tsp_old_write, t)
-    if (new isa String) == (old isa String)
+    if new isa String && old isa String
       new == old || push!(changed, t)
+    elseif !(new isa String) && !(old isa String)
+      status = _TSP_M.parse_timestamp_text(String(strip(t))).status
+      reason = status == _TSP_M._TS_RANGE ? :offset : status == _TSP_M._TS_FIELDS ? :fields : :shape
+      new == _TSP_REFUSAL[reason] || push!(wrong_message, t)
+      if new[1] !== old[1]
+        # The two moves: an offset out of range not spelled `±hh:mm`, which the old tail regex never saw (`:format` →
+        # `:range`); a text that is not the shape whose `±hh:mm` tail was out of range (`:range` → `:format`).
+        if old[1] === :format && reason === :offset && !occursin(r"[+-][0-9]{2}:[0-9]{2}$", String(strip(t)))
+          push!(offset_moved, t)
+        elseif old[1] === :range && reason === :shape && occursin(r"[+-][0-9]{2}:[0-9]{2}$", String(strip(t)))
+          push!(shape_moved, t)
+        else
+          push!(unexplained, t)
+        end
+      end
     elseif old isa String
       push!(refused_now, t)
     else
@@ -165,6 +205,10 @@ end
     end
   end
   @test changed == String[]
+  @test wrong_message == String[] && unexplained == String[]
+  @test "2009-05-24T14:00:00.000+2500" in offset_moved && "2009-05-24T14:00:00+24" in offset_moved
+  # The fuzz holds many texts of the second kind (`7956-06-26 295:08:2+99:99`): each was `:range` only for its tail.
+  @test "garbage+25:00" in shape_moved
   # Refused now: no Django shape (a truncated text, a year of other than four digits or signed, a field of three
   # digits, more than 12 fraction digits). Accepted now: a Django shape the old parsers refused.
   @test filter(t -> occursin(_TSP_GRAMMAR, String(strip(t))), refused_now) == String[]
@@ -208,7 +252,8 @@ end
 # What: `parse_timestamp_text` (the byte parser) against the grammar spelled as a regex, over the shape table and the
 #   write fuzz.
 # Expected: the parser accepts a text only when the regex matches it, and refuses a matched text only for an offset
-#   out of range or fields no `DateTime` holds.
+#   out of range (`_TS_RANGE`) or fields no `DateTime` holds (`_TS_FIELDS`, #1929); an unmatched text is `_TS_FORMAT`
+#   unless its offset is out of range.
 # Why: two statements of one grammar, one by bytes and one by regex, written independently; a greedy byte reader that
 #   drifted from the regex would show here.
 @testset "the write grammar's byte parser takes what its regex takes (#1927)" begin
@@ -217,17 +262,22 @@ end
     s = String(strip(t))
     ok = _TSP_M.parse_timestamp_text(s).status == _TSP_M._TS_OK
     ok && !occursin(_TSP_GRAMMAR, s) && push!(bad, s)
+    status = _TSP_M.parse_timestamp_text(s).status
     if !ok && occursin(_TSP_GRAMMAR, s) && !_tsp_offset_out_of_range(s)
       # matched and in range: refused only for its fields, which Django's oracle refuses too (or, for an ASCII-only
       # Django match, `datetime` rejected)
       haskey(_DJANGO_PARSE_DATETIME, s) && push!(bad, s)
+      status === _TSP_M._TS_FIELDS || push!(bad, "status " * s)
     end
+    !ok && !occursin(_TSP_GRAMMAR, s) && status !== _TSP_M._TS_FORMAT && status !== _TSP_M._TS_RANGE && push!(bad, "status " * s)
   end
   @test bad == String[]
   @test _TSP_M.parse_timestamp_text("2009-05-24T14:00:00+2500").status === _TSP_M._TS_RANGE
   @test _TSP_M.parse_timestamp_text("2009-05-24T14:00:00+0560").status === _TSP_M._TS_RANGE
   @test _TSP_M.parse_timestamp_text("2009-05-24T14:00:00+0459").status === _TSP_M._TS_OK
-  @test _TSP_M.parse_timestamp_text("2009-02-29T14:00").status === _TSP_M._TS_FORMAT
+  @test _TSP_M.parse_timestamp_text("2009-02-29T14:00").status === _TSP_M._TS_FIELDS
+  @test _TSP_M.parse_timestamp_text("2009-02-29").status === _TSP_M._TS_FIELDS
+  @test _TSP_M.parse_timestamp_text("2009-02-30T14:00:00+25:00").status === _TSP_M._TS_RANGE   # the offset first
 end
 
 # What: `_datetime_fields_valid`, the field check both grammars use, against `Dates.validargs(DateTime, …)` over a grid
@@ -245,7 +295,7 @@ end
   end
   @test differ == Tuple[]
   for t in ("2009-02-30T14:00Z", "2009-13-01", "2009-05-24T24:00:01", "2009-05-24T14:60")
-    @test _TSP_M.parse_timestamp_text(t).status === _TSP_M._TS_FORMAT
+    @test _TSP_M.parse_timestamp_text(t).status === _TSP_M._TS_FIELDS
   end
   @test _TSP_M.read_zoned_timestamp("2009-02-30T14:00:00Z") === nothing
 end
@@ -344,6 +394,31 @@ end
   @test PormG.Models.DateTimeField(default = "2026-03-13 09:00").default === DateTime(2026, 3, 13, 9)
   @test_throws PormG.FieldValidationError PormG.Models.DateTimeField(default = "2026-03")
   @test_throws PormG.FieldValidationError PormG.Models.DateTimeField(default = "2026-03-13T09:00:00+25:00")
+end
+
+# What: the `FieldValidationError` of a refused `DateTimeField(default = "…")`, raised by the constructor and by the
+#   converter a live column's default goes through (`normalize_datetime_default`), for one text of each reason.
+# Expected: "Invalid default value for DateTimeField. " and the write's message for the same reason, the text never
+#   quoted.
+# Why: #1929. The constructor used to rewrap the converter's refusal as "Expected type: …, got: String", which named
+#   no reason; a default is a caller's string like a write's, so it is refused for the same reason in the same words.
+@testset "a refused DateTimeField default names the write's reason (#1929)" begin
+  message(f) = try
+    f(); "accepted"
+  catch e
+    e isa PormG.FieldValidationError || rethrow()
+    e.msg
+  end
+  for (t, msg) in (("2026-03", _TSP_SHAPE_MSG), ("garbage+25:00", _TSP_SHAPE_MSG),
+                   ("2026-03-13T09:00:00+25:00", _TSP_RANGE_MSG), ("2026-03-13 09:00:00+2500", _TSP_RANGE_MSG),
+                   ("2026-02-30", _TSP_FIELDS_MSG), ("2026-03-13T25:00Z", _TSP_FIELDS_MSG))
+    expected = "Invalid default value for DateTimeField. " * msg
+    @test message(() -> PormG.Models.DateTimeField(default = t)) == expected
+    @test message(() -> _TSP_M.normalize_datetime_default(t)) == expected
+    @test !occursin(t, expected)
+  end
+  # A non-string default keeps `validate_default`'s message: only a string has a reason to name.
+  @test startswith(message(() -> PormG.Models.DateTimeField(default = 42)), "Invalid default value for DateTimeField. Expected type")
 end
 
 # What: `_canonicalize_datetime_utc(zdt)`, the text a timestamp is written as, against the `Dates.format` it

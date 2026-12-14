@@ -329,7 +329,7 @@ jobs:
             # Timestamp texts in Django's spellings on the filled created_at, and two the grammar refuses (a truncated text,
             # an impossible day), each refusal as the JIT prints it (#1927, test/trim/tools/writes.jl): the write grammar's
             # parser, and its field check's refusal, run in the trimmed image.
-            'step\ttimestamp_text\tbefore 2100-1-1 0:00Z 3 rows; from 2000-01-01 00:00:00,5 +0130 3 rows; 2100-01-01T00: InvalidValueError: Error in filter, field `created_at` (TIMESTAMPTZ): Invalid timezone format. Expected format: yyyy-mm-ddTHH:MM:SS.ssszzzz; 2100-02-30 00:00Z: InvalidValueError: Error in filter, field `created_at` (TIMESTAMPTZ): Invalid timezone format. Expected format: yyyy-mm-ddTHH:MM:SS.ssszzzz'
+            'step\ttimestamp_text\tbefore 2100-1-1 0:00Z 3 rows; from 2000-01-01 00:00:00,5 +0130 3 rows; 2100-01-01T00: InvalidValueError: Error in filter, field `created_at` (TIMESTAMPTZ): Not a timestamp PormG reads: expected `yyyy-mm-dd`, optionally followed by `T` or a space and `HH:MM[:SS[.fraction]]`, then optionally `Z` or a UTC offset `±hh`, `±hhmm` or `±hh:mm` (Django'\''s `parse_datetime`; see Timestamp strings in the Fields documentation).; 2100-02-30 00:00Z: InvalidValueError: Error in filter, field `created_at` (TIMESTAMPTZ): The date or time does not exist: the month runs 1-12, the day to the last of its month, the hour 0-23 (24:00:00 is the next day'\''s midnight), the minutes and seconds 0-59.'
             'step\tupdate\t1 rows; round 7'
             'step\tdelete\t1 rows; 1 left'
             'step\tbulk\t2 rows; 2 read back'

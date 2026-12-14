@@ -1143,10 +1143,17 @@ whitespace is ignored. PormG's checks:
 - **The fields must be a valid `DateTime`.** `T24:00:00` is the next day's midnight and year `0000` is a year, as
   Julia's `DateTime` has it; Python's `datetime` refuses both.
 
-Anything else raises `InvalidValueError` ("Invalid timezone format. …", or "Invalid UTC offset (out of range) …" for a
-`±hh:mm` offset out of range): a truncated text (`2009-05`, `2009-05-24T14`), a year of other than four digits, a field
-of three digits, a lowercase `t` or `z`, a zone name (`UTC`), more than 12 fraction digits. For a `default=` string the
-refusal is the field's `FieldValidationError`.
+Anything else raises `InvalidValueError`, with one message per reason (#1929). The message never quotes the text; the
+error names the field.
+
+| reason | `kind` | message |
+|---|---|---|
+| not the grammar's shape: a truncated text (`2009-05`, `2009-05-24T14`), a year of other than four digits, a field of three digits, a lowercase `t` or `z`, a zone name (`UTC`), more than 12 fraction digits | `:format` | "Not a timestamp PormG reads: expected `yyyy-mm-dd`, optionally followed by `T` or a space and `HH:MM[:SS[.fraction]]`, then optionally `Z` or a UTC offset `±hh`, `±hhmm` or `±hh:mm` (…)" |
+| a UTC offset out of range, in any of its spellings (`+25:00`, `+2500`, `+24`, `+05:60`) | `:range` | "The UTC offset is out of range: its hours run 0-23 and its minutes 0-59." |
+| a date or time that does not exist (`2009-02-30`, `2009-13-01`, `T25:00`, `T14:60`) | `:format` | "The date or time does not exist: …" |
+
+For a `default=` string the refusal is the field's `FieldValidationError`, "Invalid default value for DateTimeField. "
+followed by the same message.
 
 ```julia
 M.Race.objects.filter("raceid" => 1).update("start_at" => "2009-03-29 06:00:00+00")       # ±hh, a space separator

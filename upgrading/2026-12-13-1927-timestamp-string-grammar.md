@@ -1,12 +1,12 @@
 ## A `DateTimeField` string takes Django's `parse_datetime` grammar; SQLite reads stored timestamps by a fixed-width subset (#1927)
 
 - **Version**: Unreleased
-- **PormG ref**: #1927 ; `src/Models.jl` (`parse_timestamp_text`, `validate_timezone`, `read_zoned_timestamp`; `parse_zoned_timestamp`, `normalize_sqlite_datetime_string` removed), `src/models/fields.jl` (`normalize_datetime_default`), `src/Dialect.jl` (`_parse_sqlite_timestamp`)
+- **PormG ref**: #1927, #1929 ; `src/Models.jl` (`parse_timestamp_text`, `validate_timezone`, `read_zoned_timestamp`; `parse_zoned_timestamp`, `normalize_sqlite_datetime_string` removed), `src/models/fields.jl` (`normalize_datetime_default`), `src/Dialect.jl` (`_parse_sqlite_timestamp`)
 - **Recorded**: 2026-12-13
 - **Severity**: behavior change. A timestamp string that was refused is accepted, and some that were accepted are
-  refused with the same `InvalidValueError` as any malformed timestamp. A `DateTimeField(default = "…")` string takes
-  the same grammar. On SQLite, some stored texts read back differently. No value written from a text accepted before
-  and after changes, and no refusal message changes.
+  refused with an `InvalidValueError`. A `DateTimeField(default = "…")` string takes the same grammar. On SQLite, some
+  stored texts read back differently. No value written from a text accepted before and after changes. A refusal's
+  message names its reason now (#1929), and two kinds of refused text change `kind` (*Refusal messages*, below).
 
 ### What changed
 
@@ -26,7 +26,8 @@ the docs, *Fields → Timestamp strings*.
 | a comma before the fraction: `"2009-05-24T14:00:00,5Z"`, `"2009-05-24T14:00:00,5"` | `2009-05-24T14:00:00.500+00:00` |
 | whitespace before the offset: `"2009-05-24T14:00:00 +03:00"`, `"….000 Z"`, a tab | the instant in UTC |
 
-**Refused now** (accepted before) with `InvalidValueError("Invalid timezone format. Expected format: …")`:
+**Refused now** (accepted before) with `InvalidValueError`, kind `:format` and the "Not a timestamp PormG reads"
+message (*Refusal messages*, below):
 
 | text | written before as |
 |---|---|
@@ -40,7 +41,7 @@ A date alone (`"2009-05-24"`, `"2009-5-4"`) is still midnight UTC, `T24:00:00` i
 and surrounding whitespace is still ignored.
 
 **`DateTimeField(default = "…")`** takes the same grammar, and is refused with the field's `FieldValidationError` as
-before. Beyond the two lists above, its old ladder refused most offset texts, so these are accepted now:
+before, now naming the reason (*Refusal messages*, below). Beyond the two lists above, its old ladder refused most offset texts, so these are accepted now:
 `"2009-05-24T14:00:00Z"`, `"…+00:00"` and any offset without exactly three fraction digits, a space separator
 (`"2009-05-24 14:00:00"`), and surrounding whitespace. It also accepted an offset out of range, unchecked:
 `"…:00.000+25:00"` and `"…+05:60"` are refused now, as a write of them always was. One value moves:
@@ -66,6 +67,28 @@ text are read as before. Texts no PormG version writes read differently:
 
 A typed read (`list(T)`) into a timestamp field refuses a cell read as text, as it refused any unreadable stored text.
 PostgreSQL and MySQL read the server's own timestamp types and are not affected.
+
+**Refusal messages** (#1929). The message used to name one spelling and blame the zone; it now names the reason, one
+message each, and never quotes the text:
+
+| reason | message before | message now |
+|---|---|---|
+| not the grammar's shape (`"2009-05"`, `"not a timestamp"`, a non-ASCII digit) | "Invalid timezone format. Expected format: yyyy-mm-ddTHH:MM:SS.ssszzzz" | "Not a timestamp PormG reads: expected `yyyy-mm-dd`, optionally followed by `T` or a space and `HH:MM[:SS[.fraction]]`, then optionally `Z` or a UTC offset `±hh`, `±hhmm` or `±hh:mm` (Django's `parse_datetime`; see Timestamp strings in the Fields documentation)." |
+| a UTC offset out of range, spelled `±hh:mm` (`"…+25:00"`, `"…+05:60"`) | "Invalid UTC offset (out of range) in the datetime value" | "The UTC offset is out of range: its hours run 0-23 and its minutes 0-59." |
+| a UTC offset out of range, spelled `±hhmm` or `±hh` (`"…+2500"`, `"…+24"`) | "Invalid timezone format. …" | the same as `±hh:mm` |
+| a date or time that does not exist (`"2009-02-30"`, `"…T25:00"`) | "Invalid timezone format. …" | "The date or time does not exist: the month runs 1-12, the day to the last of its month, the hour 0-23 (24:00:00 is the next day's midnight), the minutes and seconds 0-59." |
+
+The `kind` follows the reason. Two kinds of text move:
+- An offset out of range spelled `±hhmm` or `±hh` (`"2009-05-24T14:00:00.000+2500"`) was kind `:format` and is
+  `:range` now, as `±hh:mm` always was.
+- A text that is no timestamp but ends in an out-of-range `±hh:mm` (`"garbage+25:00"`) was kind `:range`, because the
+  offset was checked before the rest of the text. It is `:format` now.
+
+A date that does not exist stays `:format`.
+
+A refused `DateTimeField(default = "…")` string raised "Invalid default value for DateTimeField. Expected type: …, got:
+String". It now raises "Invalid default value for DateTimeField. " followed by the message above. Code that matched
+the old text (`occursin("Invalid timezone format", e.msg)`) should test the type and `e.kind` instead.
 
 ### How to find the calls to migrate
 

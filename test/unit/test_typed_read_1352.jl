@@ -391,10 +391,23 @@ _tr_mixed_dicts(n) = [Dict{Symbol,Any}(:raceid => Int64(k), :points => 1.5 * k, 
                                         :position => isodd(k) ? Int32(k) : missing,
                                         :milliseconds => Int32(90_000 + k)) for k in 1:n]
 # Measured inside a function: at testset scope the timing itself allocates through globals.
+#
+# The least of five measurements, 1 ms apart (#1809, as `test_typed_read_columns_1544.jl` measures). `@timed`'s count
+# is the difference of two reads of the process-wide GC counters, so an allocation on another thread inside the
+# window is counted too (the measured call never yields, so no task on its own thread runs there), and such noise
+# only adds: one full local suite read 70 against the ceiling of 5 below, and the file on its own passed. The
+# decode's own count does not vary, so the minimum is still exact, and a per-row allocation, which every one of the
+# five measurements carries, still fails. No `GC.gc()` before measuring: it resumes every thread at once and lines a
+# burst up with the window.
 function _tr_alloc_count(rows)
     site = PormG.QueryBuilder._TypedReadSite("test", "Lap_times")
     PormG.QueryBuilder._typed_rows(TrMixedRow, rows, site)       # compile
-    return Base.gc_alloc_count(@timed(PormG.QueryBuilder._typed_rows(TrMixedRow, rows, site)).gcstats)
+    best = typemax(Int)
+    for _ in 1:5
+        sleep(0.001)
+        best = min(best, Base.gc_alloc_count(@timed(PormG.QueryBuilder._typed_rows(TrMixedRow, rows, site)).gcstats))
+    end
+    return best
 end
 
 @testset "typed rows allocate a constant amount, not per row (#1352)" begin

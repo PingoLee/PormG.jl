@@ -1324,6 +1324,11 @@ When PormG writes into tables that are also managed by Django, timezone semantic
 - A `ZonedDateTime` preserves the intended instant (converted to UTC for storage) and is the recommended type when the source system has a real business timezone.
 - Internal `auto_now` and `auto_now_add` timestamps are generated in `settings.time_zone` and then canonicalized to UTC on serialization — the same instant, stored in the UTC spelling.
 - If your Django app uses `USE_TZ=True` and `TIME_ZONE = "America/Sao_Paulo"`, passing a plain `DateTime(2026, 3, 13, 9, 0)` from Julia does not mean "09:00 Sao Paulo"; it means "09:00 UTC". Use `ZonedDateTime(DateTime(2026, 3, 13, 9, 0), tz"America/Sao_Paulo")` when the civil timezone matters.
+- **A timestamp string is read as Django reads it (#1927).** A `DateTimeField` string takes what Django's `parse_datetime` regex takes (one- or two-digit fields, optional seconds, a `.` or `,` fraction, `Z`/`±hh`/`±hhmm`/`±hh:mm`), with PormG's checks: ASCII digits, an offset within ±23:59, and fields valid for a Julia `DateTime`. The grammar is in [Fields → Timestamp strings](fields.md#Timestamp-strings). PormG does not try Python's `fromisoformat` first, as Django does, so an ISO form outside the regex (a week date, `20260313T090000`) is refused.
+
+Two gaps remain between what Django stores and what PormG reads back:
+- **Microseconds.** Django stores six fraction digits; Julia's `DateTime` holds milliseconds. PormG truncates the last three digits on read and on write, so a row that PormG reads and writes back loses them.
+- **`DATABASES[...]["TIME_ZONE"]` on SQLite.** Django stores an aware value on SQLite as naive text in the connection's zone: UTC by default, but local time when the database's `TIME_ZONE` is set. PormG reads naive text as UTC, so with that setting, values Django wrote read back shifted by the zone's offset. Leave the setting unset for a SQLite database both frameworks share, or convert on read.
 
 
 This will generate Julia models compatible with PormG that maintain the same structure and relationships as your original Django models.

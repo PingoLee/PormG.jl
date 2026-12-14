@@ -259,7 +259,9 @@ const ASC_DATETIME_MSG = "Invalid timezone format. Expected format: yyyy-mm-ddTH
       "src/Models.jl" => ("function _duration_string_nanoseconds(", "function format_number_sql(value::AbstractString)",
                           "const _BASE10_NUMBER", "function format_date_sql(value::AbstractString)",
                           "function format_yyyy_mm(value::AbstractString", "function validate_timezone(",
-                          "function normalize_sqlite_datetime_string(", "const _TIME_TEXT"),
+                          "const _TIME_TEXT"),
+      # #1927: `normalize_sqlite_datetime_string` (2 regexes) is gone and `validate_timezone` keeps 1 of its 3; the
+      # timestamp grammar itself reads bytes (`parse_timestamp_text`, `_is_ascii_digit`), with no regex to list.
       # #1904: the time shape moved from `_validate_time_value` into `TimeField`'s formatter (`_TIME_TEXT`).
       "src/querybuilder/value_validation.jl" => ("function _string_uses_scientific_notation(",
                                                  "function _expand_scientific_notation(",
@@ -273,7 +275,7 @@ const ASC_DATETIME_MSG = "Invalid timezone format. Expected format: yyyy-mm-ddTH
     @test scan.missing_defs == String[]
     @test filter(p -> p.second == 0, scan.per_def) == Pair{String,Int}[]
     # The count the reader finds today; a fall means a regex left a listed parser, a rise one joined it: review both.
-    @test sum(last, scan.per_def) == 19
+    @test sum(last, scan.per_def) == 15
     @test scan.offenders == String[]
   end
 end

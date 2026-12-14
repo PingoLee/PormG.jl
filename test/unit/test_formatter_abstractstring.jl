@@ -46,7 +46,7 @@ The `Base` facts the fix rests on are pinned in the first testset rather than le
 
 Each testset names its own. Re-narrowing any widened signature to `::String` fails the matching
 dispatch assertion, and reverting the conversion in `_duration_string_nanoseconds`,
-`validate_timezone`, `normalize_sqlite_datetime_string` or
+`validate_timezone`, `Dialect._parse_sqlite_timestamp` or
 `format_yyyy_mm` fails at least one assertion here.
 
 **One of the seven conversion sites is NOT guarded, and saying so is the point.** Reverting
@@ -256,29 +256,26 @@ _lazy(s::String) = LazyString(s)
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # `normalize_sqlite_datetime_string` fails open, as its own docstring promises
-  # The only member of this set whose bug was a CONTRACT violation rather than a rejection: it
-  # documents "returns the string unchanged when it does not match any expected pattern" and
-  # `-> String`, and it did neither on a non-`String`. It is on the write path
-  # (`validate_timezone`) AND the SQLite read path (`Dialect._parse_sqlite_timestamp`, itself
-  # documented as never throwing), which is why the return type matters and not just the throw:
-  # the read path feeds this result to a further regex.
-  # Mutation gate: reverting `String(value)` makes both LazyString rows throw ArgumentError.
+  # The SQLite timestamp read fails open on any AbstractString
+  # `normalize_sqlite_datetime_string` held this contract until #1927 deleted it: it was on the
+  # write path (`validate_timezone`) AND the SQLite read path (`Dialect._parse_sqlite_timestamp`,
+  # documented as never throwing), and threw `ArgumentError` on a non-`String` until #598. The read
+  # parser now converts once (`String(v)`) and hands that to its zoned grammar and its naive regex;
+  # what it promises is the same: a value for a timestamp text, the argument itself for anything else.
+  # Mutation gate: dropping the read's `String(v)` makes every LazyString row a `MethodError`.
   # ─────────────────────────────────────────────────────────────────────────────
-  @testset "normalize_sqlite_datetime_string fail-open contract" begin
+  @testset "the SQLite timestamp read's fail-open contract (#598, #1927)" begin
+    D = PormG.Dialect
     for probe in (identity, _sub, _lazy)
-      # Pads to exactly 3 sub-second digits...
-      @test Mo.normalize_sqlite_datetime_string(probe("2021-03-26T06:00:00.1Z")) == "2021-03-26T06:00:00.100Z"
-      # ...truncates beyond 3...
-      @test Mo.normalize_sqlite_datetime_string(probe("2021-03-26T06:00:00.123456Z")) == "2021-03-26T06:00:00.123Z"
-      # ...injects when absent...
-      @test Mo.normalize_sqlite_datetime_string(probe("2021-03-26T06:00:00-03:00")) == "2021-03-26T06:00:00.000-03:00"
-      # ...and fails OPEN on anything else, rather than throwing.
-      @test Mo.normalize_sqlite_datetime_string(probe("not a timestamp")) == "not a timestamp"
-      # The documented `-> String`, on every arm including the fail-open one — this is what
-      # keeps `Dialect._parse_sqlite_timestamp`'s own `match` safe on the read path.
-      @test Mo.normalize_sqlite_datetime_string(probe("2021-03-26T06:00:00.1Z")) isa String
-      @test Mo.normalize_sqlite_datetime_string(probe("not a timestamp")) isa String
+      # A fraction of one digit, six digits, or none, with an offset...
+      @test D._parse_sqlite_timestamp(probe("2021-03-26T06:00:00.1Z")).utc_datetime == DateTime(2021, 3, 26, 6, 0, 0, 100)
+      @test D._parse_sqlite_timestamp(probe("2021-03-26T06:00:00.123456Z")).utc_datetime == DateTime(2021, 3, 26, 6, 0, 0, 123)
+      @test D._parse_sqlite_timestamp(probe("2021-03-26T06:00:00-03:00")).utc_datetime == DateTime(2021, 3, 26, 9)
+      # ...a naive text, as Django stores it...
+      @test D._parse_sqlite_timestamp(probe("2021-03-26 06:00:00.123456")) == DateTime(2021, 3, 26, 6, 0, 0, 123)
+      # ...and anything else handed back as it came, rather than thrown on.
+      bad = probe("not a timestamp")
+      @test D._parse_sqlite_timestamp(bad) === bad
     end
   end
 

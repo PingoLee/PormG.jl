@@ -18,7 +18,8 @@ a typed row; #1599 layer 5, then the subqueries: `__@in` a queryset, an `Exists`
 row; #1599 layer 5), one `Race.objects.create` that leaves the three auto-filled fields
 (`created_at`, `updated_on`, `token`) to the write's default fill, and one
 `Race.objects.filter("circuitid__country" => "Monaco").list(RaceRow)`, where `RaceRow` is the struct
-`list(show_query = :struct)` writes (#1632), then an `update` of the row it wrote and a `delete` of it,
+`list(show_query = :struct)` writes (#1632), then two filters on the filled `created_at` with timestamp texts in
+Django's spellings and two the grammar refuses, a truncated text and an impossible day (#1927), then an `update` of the row it wrote and a `delete` of it,
 each checked by a typed read after it, then a `bulk_insert` of two races from a `Vector` of
 `NamedTuple`s, read back typed, and last a `bulk_insert` whose second row validation refuses (a date that is
 not a calendar date), which prints the refusal's type and message and checks that no row was written, then a

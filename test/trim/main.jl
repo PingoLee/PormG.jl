@@ -52,6 +52,7 @@ function (@main)(args::Vector{String})::Cint
     interrupt_step() || return Cint(58)   # a Ctrl-C during a statement raises bare (`steps.jl`, #1723)
     write_step(1) || return Cint(2)   # the Monaco circuit `prep.jl` seeds first
     query_step() || return Cint(3)
+    timestamp_text_step() || return Cint(60)   # timestamp texts in Django's spellings (`tools/writes.jl`, #1927)
     update_step() || return Cint(7)
     delete_step() || return Cint(8)
     bulk_step(1) || return Cint(9)   # the Monaco circuit `prep.jl` seeds first

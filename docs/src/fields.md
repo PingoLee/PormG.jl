@@ -1123,6 +1123,47 @@ Sponsor_contract::Models.ModelType = Models.Model(
 - The same semantics are exercised on the PostgreSQL, SQLite and MySQL integration backends, including `bulk_insert` and `bulk_update` paths for `DateTimeField` values.
 - If your Django app uses `USE_TZ=True` with a non-UTC active timezone, you should treat plain `DateTime` as a deliberate UTC input and use `ZonedDateTime` for local civil times.
 
+#### Timestamp strings
+A string given for a `DateTimeField` (in `create`, `update`, the bulk writes, a filter value, or `default=`) is read
+by one grammar on every engine: **Django's `parse_datetime` regex** (`django/utils/dateparse.py`), so a string Django
+accepts is accepted here, with PormG's checks on top (#1927).
+
+| part | accepted |
+|---|---|
+| date | `yyyy-mm-dd`: exactly four year digits, one or two for month and day |
+| separator | `T` or one space |
+| time | hour and minute of one or two digits, then optionally `:SS` (one or two digits) |
+| fraction | optional, after the seconds: `.` or `,` and 1 to 12 digits, truncated to milliseconds (`DateTime`'s precision) |
+| offset | optional whitespace, then `Z`, `±hh`, `±hhmm` or `±hh:mm`; none means UTC |
+
+A date alone (`2009-05-24`, or `2009-5-4` as Django's `parse_date` reads it) is midnight UTC, and surrounding
+whitespace is ignored. PormG's checks:
+- **ASCII digits only.** Python's `\d` matches any Unicode digit (`٢٠٠٩`); PormG's does not (#1898).
+- **An offset's hour runs 0–23 and its minute 0–59** (#79). Django's regex takes `+99:99`; `+25:00` names no instant.
+- **The fields must be a valid `DateTime`.** `T24:00:00` is the next day's midnight and year `0000` is a year, as
+  Julia's `DateTime` has it; Python's `datetime` refuses both.
+
+Anything else raises `InvalidValueError` ("Invalid timezone format. …", or "Invalid UTC offset (out of range) …" for a
+`±hh:mm` offset out of range): a truncated text (`2009-05`, `2009-05-24T14`), a year of other than four digits, a field
+of three digits, a lowercase `t` or `z`, a zone name (`UTC`), more than 12 fraction digits. For a `default=` string the
+refusal is the field's `FieldValidationError`.
+
+```julia
+M.Race.objects.filter("raceid" => 1).update("start_at" => "2009-03-29 06:00:00+00")       # ±hh, a space separator
+M.Race.objects.filter("start_at__@gte" => "2009-3-29T6:00Z").count()                       # one-digit fields
+M.Race.objects.filter("start_at__@lt" => "2009-03-29 06:00:00,5 -0300").count()             # comma fraction, ±hhmm
+```
+
+**Reading back on SQLite**, where the value is stored as text, the read takes a narrower, fixed-width grammar:
+`yyyy-mm-dd`, `T` or a space, `HH:MM:SS`, an optional `.` and 1 to 12 digits, then `Z`, `±hh:mm`, `±hhmm` or `±hh`
+in range, read as a `ZonedDateTime`. PormG's own text (`yyyy-mm-ddTHH:MM:SS.sss+00:00`) is one of them. A text with
+no offset (`yyyy-mm-dd[T ]HH:MM:SS[.f…]`, which is what Django stores on SQLite) is read as a `DateTime`. Any other
+stored text is handed back as its string, never guessed at: an impossible offset (`+25:00`) is not read as a shifted
+instant, and a typed read (`list(T)`) into a timestamp field refuses that cell. Every text the read takes, the write
+takes with the same instant, but one: a naive text with more than 12 fraction digits, which the naive reading
+truncates and the write refuses. PostgreSQL and MySQL return the server's own timestamp types, so this concerns SQLite
+alone.
+
 #### TIMESTAMPTZ vs TIMESTAMP
 By default, `DateTimeField` uses `TIMESTAMPTZ`. 
 - **TIMESTAMPTZ** (Recommended): Stores values in UTC internally and converts them to your session's timezone upon retrieval. This ensures consistency across different geographical regions.

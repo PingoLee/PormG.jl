@@ -868,13 +868,21 @@ end
     end
 
     # A literal whose text no candidate value builds a field from (an ISO duration, a timestamp
-    # string) is still refused, but with the generic advice rather than a `default = …` the
-    # constructor would then reject. `INTERVAL '1' DAY` keeps its `DAY` in the value it quotes back.
+    # text outside the write grammar) is still refused, but with the generic advice rather than a
+    # `default = …` the constructor would then reject. `INTERVAL '1' DAY` keeps its `DAY` in the value
+    # it quotes back. A zone NAME is outside the grammar (#1927: Django's `parse_datetime` shapes only).
     for f in (() -> Models.DurationField(db_default = (postgres = "INTERVAL $(q)1$(q) DAY",)),
               () -> Models.DurationField(db_default = (postgres = "$(q)1 day$(q)::interval",)),
-              () -> Models.DateTimeField(db_default = (postgres = "$(q)2024-01-01 00:00:00$(q)::timestamp",)))
+              () -> Models.DateTimeField(db_default = (postgres = "$(q)2024-01-01 00:00:00 PST$(q)::timestamp",)))
         msg = refused(f)
         @test msg !== nothing && occursin("Declare the value as `default` instead", msg)
+    end
+    # A timestamp text the write grammar takes builds the field, so it is suggested as itself, the
+    # space separator as the `T` one always was (#1927: `DateTimeField(default = "2024-01-01 00:00:00")`
+    # is accepted since the default converter reads the write grammar).
+    for t in ("2024-01-01 00:00:00", "2024-01-01T00:00:00")
+        msg = refused(() -> Models.DateTimeField(db_default = (postgres = "$(q)$(t)$(q)::timestamp",)))
+        @test msg !== nothing && occursin("Declare it as `default = \"$(t)\"` instead", msg)
     end
     @test PormG.Kernel._pg_deparse_literal_forms("INTERVAL $(q)1$(q) DAY") == "$(q)1 DAY$(q)::INTERVAL"
     # The hint is built against the field AS DECLARED: a `max_length` or `choices` the suggested value

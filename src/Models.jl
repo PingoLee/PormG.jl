@@ -65,7 +65,7 @@ import PormG: @pormg_debug
 # `public` fixes both without changing what a bare `using` brings into scope.
 #
 # Everything else here (`add_field!`, `ensure_model_initialized`, `validate_default`,
-# `normalize_sqlite_datetime_string`, …) is genuinely internal and deliberately omitted.
+# `parse_timestamp_text`, …) is genuinely internal and deliberately omitted.
 public ArrayField, AutoField, BigIntegerField, BinaryField, BooleanField, CharField, CIDRField, DateField,
   DateTimeField, DecimalField, DurationField, EmailField, FileField, FloatField, ForeignKey,
   GenericIPAddressField, IDField, ImageField, IntegerField, JSONField, ManyToManyField,
@@ -5263,28 +5263,10 @@ end
 end
 
 
-# Precompiled once (issue #79): the datetime canonicalizer runs per row on bulk string
-# inserts/filters, so avoid rebuilding the DateFormat / UTC zone on every call (the read
-# path already uses a compile-time `dateformat"..."` macro — this keeps the write path parity).
+# Precompiled once (issue #79): the canonical writer's open arm formats with it (`_canonicalize_datetime_other`), and
+# the UTC zone is built once rather than per value.
 const _DATETIME_DATEFORMAT = DateFormat(DATETIME_FORMAT)
 const _DATETIME_UTC_TZ = TimeZone("UTC")
-
-# A timestamp in the text PormG writes (`DATETIME_FORMAT`: `yyyy-mm-ddTHH:MM:SS.sss`, then `Z` or `±hh:mm`), parsed
-# at concrete types (#1599 layer 7, #1694). `ZonedDateTime(text, _DATETIME_DATEFORMAT)` is TimeZones.jl's parser,
-# whose `tryparsenext_internal` a trimmed image has no code for, and whose zone is a name parsed at run time
-# (`TimeZone("+00:00")`): the trimmed full fixture entry stopped there validating an auto-filled timestamp. This
-# reads exactly that text, digit by digit, and builds what TimeZones builds for it: the same `DateTime`, and the
-# same zone — `_DATETIME_UTC_TZ` (`tz"UTC"`) for a zero offset, `FixedTimeZone("Z", 0)` for `Z`, and
-# `FixedTimeZone("UTC±hh:mm", offset)` for any other offset, named as written. Anything else (another shape, a
-# year of more or fewer than four digits, a field out of range) goes to TimeZones' parse, the open arm, so its
-# value or its error is the one it was. `test/unit/test_timestamp_parser.jl` compares the two.
-function parse_zoned_timestamp(text::AbstractString)::ZonedDateTime
-  s = String(text)
-  zdt = _canonical_zoned(s)
-  zdt === nothing || return zdt
-  return _parse_zoned_other(s)
-end
-@noinline _parse_zoned_other(s::String)::ZonedDateTime = ZonedDateTime(s, _DATETIME_DATEFORMAT)
 
 _is_ascii_digit(c::UInt8)::Bool = 0x30 <= c <= 0x39
 function _ascii_number(cu, from::Int, n::Int)::Int
@@ -5295,133 +5277,229 @@ function _ascii_number(cu, from::Int, n::Int)::Int
   return v
 end
 
-# `"UTC"` and the text's six offset bytes (`±hh:mm`), the name TimeZones gives a fixed offset. Copied byte by byte:
-# `string("UTC", …)` went through `print_to_string`, which makes dynamic calls a trimmed image has no code for.
-function _utc_offset_name(cu)::String
-  name = Vector{UInt8}(undef, 9)
-  name[1], name[2], name[3] = UInt8('U'), UInt8('T'), UInt8('C')
-  for k in 0:5
-    name[4 + k] = cu[24 + k]
-  end
-  return String(name)
-end
+# ASCII whitespace: space, tab, newline, vertical tab, form feed, return. (Python's `\s` also takes `\x1c`-`\x1f` and any
+# Unicode space; the write grammar takes these six.)
+_is_ascii_space(c::UInt8)::Bool = c == 0x20 || 0x09 <= c <= 0x0d
 
-# The canonical text's value, or `nothing` for any other text.
-function _canonical_zoned(s::String)::Union{Nothing, ZonedDateTime}
-  cu = codeunits(s)
-  n = length(cu)
-  (n == 24 || n == 29) || return nothing
-  for i in (1, 2, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 18, 19, 21, 22, 23)
-    _is_ascii_digit(cu[i]) || return nothing
-  end
-  (cu[5] == UInt8('-') && cu[8] == UInt8('-') && cu[11] == UInt8('T') && cu[14] == UInt8(':') &&
-   cu[17] == UInt8(':') && cu[20] == UInt8('.')) || return nothing
-  y, m, d = _ascii_number(cu, 1, 4), _ascii_number(cu, 6, 2), _ascii_number(cu, 9, 2)
-  H, M, S, ms = _ascii_number(cu, 12, 2), _ascii_number(cu, 15, 2), _ascii_number(cu, 18, 2), _ascii_number(cu, 21, 3)
-  Dates.validargs(DateTime, y, m, d, H, M, S, ms) === nothing || return nothing
-  tz = if n == 24
-    cu[24] == UInt8('Z') || return nothing
-    FixedTimeZone("Z", 0)
-  else
-    sign = cu[24]
-    ((sign == UInt8('+') || sign == UInt8('-')) && _is_ascii_digit(cu[25]) && _is_ascii_digit(cu[26]) &&
-     cu[27] == UInt8(':') && _is_ascii_digit(cu[28]) && _is_ascii_digit(cu[29])) || return nothing
-    offset = (_ascii_number(cu, 25, 2) * 3600 + _ascii_number(cu, 28, 2) * 60) * (sign == UInt8('-') ? -1 : 1)
-    offset == 0 ? _DATETIME_UTC_TZ : FixedTimeZone(_utc_offset_name(cu), offset)
-  end
-  return ZonedDateTime(DateTime(y, m, d, H, M, S, ms), tz)
-end
-
-# The READ side's parser (#1802, #1853): every text TimeZones' parse takes for `DATETIME_FORMAT`, read at concrete
-# types, or `nothing` for a text it refuses. `parse_zoned_timestamp` above keeps TimeZones' parse as its open arm
-# because a caller's string must keep its error; a stored text has no error to keep (`Dialect._parse_sqlite_timestamp`
-# fails open), so the read needs no open arm, and with none it reaches no TimeZones parse: a package that invalidates
-# that parse (SentinelArrays' `splice!`, with DataFrames loaded) no longer invalidates the precompiled readers.
-#
-# The texts, as `Dates.parse` and TimeZones' `z` token read them (`test/unit/test_timestamp_parser.jl` compares the
-# two, text by text):
-# - a year of one or more ASCII digits, with an optional sign; month, day, hour, minute and second of one or more
-#   digits each, between the format's delimiters (`-`, `-`, `T`, `:`, `:`, `.`); exactly three digits of milliseconds;
-# - a digit run is summed as `Dates.tryparsenext_base10` sums it, in `Int64` arithmetic that wraps;
-# - the offset: `Z`, `±hh`, `±hh:mm`, `±hhmm`, `hh:mm` or `hhmm`, with nothing after it. Its hours and minutes are
-#   not range-checked (`+99:99` is 99 h 99 min), as in `FixedTimeZone(::AbstractString)`;
-# - the zone is the one `_canonical_zoned` builds: `tz"UTC"` for a zero offset, `FixedTimeZone("Z", 0)` for `Z`,
-#   `FixedTimeZone("UTC±hh:mm", offset)` otherwise (`+` when the text has no sign);
-# - the fields are then checked as `DateTime`'s constructor checks them.
-function read_zoned_timestamp(s::String)::Union{Nothing, ZonedDateTime}
-  cu = codeunits(s)
-  n = length(cu)
-  n == 0 && return nothing
-  i = 1
-  negative = cu[1] == UInt8('-')
-  (negative || cu[1] == UInt8('+')) && (i = 2)
-  y, i = _digit_run(cu, i, n)
-  i = _after_delim(cu, i, n, UInt8('-')); i == 0 && return nothing
-  m, i = _digit_run(cu, i, n)
-  i = _after_delim(cu, i, n, UInt8('-')); i == 0 && return nothing
-  d, i = _digit_run(cu, i, n)
-  i = _after_delim(cu, i, n, UInt8('T')); i == 0 && return nothing
-  H, i = _digit_run(cu, i, n)
-  i = _after_delim(cu, i, n, UInt8(':')); i == 0 && return nothing
-  M, i = _digit_run(cu, i, n)
-  i = _after_delim(cu, i, n, UInt8(':')); i == 0 && return nothing
-  S, i = _digit_run(cu, i, n)
-  i = _after_delim(cu, i, n, UInt8('.')); i == 0 && return nothing
-  (i + 2 <= n && _is_ascii_digit(cu[i]) && _is_ascii_digit(cu[i + 1]) && _is_ascii_digit(cu[i + 2])) || return nothing
-  ms = _ascii_number(cu, i, 3)
-  i += 3
-  i <= n || return nothing
-  negative && (y = -y)
-  Dates.validargs(DateTime, y, m, d, H, M, S, Int64(ms)) === nothing || return nothing
-  tz = _read_offset_zone(cu, i, n)
-  tz === nothing && return nothing
-  return ZonedDateTime(DateTime(y, m, d, H, M, S, ms), tz)
-end
-
-# A run of ASCII digits from `i`: its value and the index after it, or `(0, 0)` when `i` is not a digit. The index
-# `0` then fails `_after_delim`, so a caller checks once per field.
-function _digit_run(cu, i::Int, n::Int)::Tuple{Int64, Int}
-  (1 <= i <= n && _is_ascii_digit(cu[i])) || return (Int64(0), 0)
-  v = Int64(0)
-  while i <= n && _is_ascii_digit(cu[i])
-    v = v * 10 + Int64(cu[i] - 0x30)   # wraps, as `Dates.tryparsenext_base10` does
-    i += 1
-  end
-  return (v, i)
-end
-
-# The index after the delimiter `c` at `i`, or `0` when it is not there (or the field before it had no digit).
-_after_delim(cu, i::Int, n::Int, c::UInt8)::Int = (1 <= i <= n && cu[i] == c) ? i + 1 : 0
-
-# The zone of the offset text from `i` to the end, or `nothing` for a text that is no offset.
-function _read_offset_zone(cu, i::Int, n::Int)::Union{Nothing, FixedTimeZone}
-  cu[i] == UInt8('Z') && return i == n ? FixedTimeZone("Z", 0) : nothing
-  signed = cu[i] == UInt8('+') || cu[i] == UInt8('-')
-  negative = cu[i] == UInt8('-')
-  signed && (i += 1)
-  (i + 1 <= n && _is_ascii_digit(cu[i]) && _is_ascii_digit(cu[i + 1])) || return nothing
-  h1, h2 = cu[i], cu[i + 1]
-  rest = n - (i + 1)
-  m1 = m2 = UInt8('0')
-  if rest == 0
-    signed || return nothing   # two digits alone are no offset
-  elseif rest == 2
-    (_is_ascii_digit(cu[i + 2]) && _is_ascii_digit(cu[i + 3])) || return nothing
-    m1, m2 = cu[i + 2], cu[i + 3]
-  elseif rest == 3
-    (cu[i + 2] == UInt8(':') && _is_ascii_digit(cu[i + 3]) && _is_ascii_digit(cu[i + 4])) || return nothing
-    m1, m2 = cu[i + 3], cu[i + 4]
-  else
-    return nothing
-  end
-  hours = 10 * Int(h1 - 0x30) + Int(h2 - 0x30)
-  minutes = 10 * Int(m1 - 0x30) + Int(m2 - 0x30)
+# The zone a timestamp text's offset names (#1599 layer 7, #1694, #1927), the one TimeZones' parse built and the
+# SQLite read has returned since: `tz"UTC"` for a zero offset (`+00`, `-00:00`, …), and `FixedTimeZone("UTC±hh:mm",
+# offset)` otherwise, named as `±hh:mm` whatever the spelling (`+0530` and `+05:30` both name `UTC+05:30`). The name is
+# copied byte by byte: `string("UTC", …)` went through `print_to_string`, which makes dynamic calls a trimmed image has
+# no code for. `Z` is its own zone, `FixedTimeZone("Z", 0)`, built by the callers.
+function _offset_zone(negative::Bool, hours::Int, minutes::Int)::FixedTimeZone
   (hours == 0 && minutes == 0) && return _DATETIME_UTC_TZ
   name = Vector{UInt8}(undef, 9)
   name[1], name[2], name[3] = UInt8('U'), UInt8('T'), UInt8('C')
   name[4] = negative ? UInt8('-') : UInt8('+')
-  name[5], name[6], name[7], name[8], name[9] = h1, h2, UInt8(':'), m1, m2
+  name[5], name[6] = UInt8('0') + UInt8(hours ÷ 10), UInt8('0') + UInt8(hours % 10)
+  name[7] = UInt8(':')
+  name[8], name[9] = UInt8('0') + UInt8(minutes ÷ 10), UInt8('0') + UInt8(minutes % 10)
   return FixedTimeZone(String(name), (hours * 3600 + minutes * 60) * (negative ? -1 : 1))
+end
+
+# Whether the fields make a `DateTime`, by `Dates.validargs(DateTime, …)`'s rules: month 1-12, a day of that month,
+# hour 0-23 (or 24 with nothing after it, the next day's midnight), minute and second 0-59, millisecond 0-999. Written
+# out rather than called: `validargs` builds its refusal's message (`"Month: 13 out of range (1:12)"`) through
+# `print_to_string`, which a trimmed image has no code for, so a field out of range would abort a trimmed binary where
+# the JIT raises `InvalidValueError`. `test/unit/test_timestamp_parser.jl` compares the two over a grid.
+function _datetime_fields_valid(y::Int, m::Int, d::Int, H::Int, M::Int, S::Int, ms::Int)::Bool
+  1 <= m <= 12 || return false
+  1 <= d <= Dates.daysinmonth(y, m) || return false
+  (0 <= H < 24 || (H == 24 && M == 0 && S == 0 && ms == 0)) || return false
+  return 0 <= M < 60 && 0 <= S < 60 && 0 <= ms < 1000
+end
+
+# What `parse_timestamp_text` read. `status` is `_TS_OK`, `_TS_FORMAT` (no timestamp in the grammar) or `_TS_RANGE`
+# (an offset whose hour passes 23 or whose minute passes 59); the other slots are meaningful only for `_TS_OK`.
+# `zone` is `_TS_NAIVE`, `_TS_Z` or `_TS_OFFSET`.
+const _TS_OK = 0x00
+const _TS_FORMAT = 0x01
+const _TS_RANGE = 0x02
+const _TS_NAIVE = 0x00
+const _TS_Z = 0x01
+const _TS_OFFSET = 0x02
+struct TimestampText
+  status::UInt8
+  local_time::DateTime
+  zone::UInt8
+  negative::Bool
+  hours::Int
+  minutes::Int
+end
+TimestampText(status::UInt8) = TimestampText(status, DateTime(0), _TS_NAIVE, false, 0, 0)
+
+# 1 or 2 ASCII digits from `i`: their value and the index after them, or `(0, 0)` when `i` is no digit.
+function _one_or_two_digits(cu, i::Int, n::Int)::Tuple{Int, Int}
+  (i <= n && _is_ascii_digit(cu[i])) || return (0, 0)
+  (i + 1 <= n && _is_ascii_digit(cu[i + 1])) || return (Int(cu[i] - 0x30), i + 1)
+  return (_ascii_number(cu, i, 2), i + 2)
+end
+
+"""
+    parse_timestamp_text(s::String) -> TimestampText
+
+The WRITE side's timestamp grammar (#1927): what a caller's string may spell, on every engine, for a `DateTimeField`
+value, filter value or default. The reference is Django's `parse_datetime` regex (`django/utils/dateparse.py`):
+
+    (?P<year>\\d{4})-(?P<month>\\d{1,2})-(?P<day>\\d{1,2})
+    [T ](?P<hour>\\d{1,2}):(?P<minute>\\d{1,2})
+    (?::(?P<second>\\d{1,2})(?:[.,](?P<microsecond>\\d{1,6})\\d{0,6})?)?
+    \\s*(?P<tzinfo>Z|[+-]\\d{2}(?::?\\d{2})?)?\$
+
+or a date alone, as Django's `parse_date` regex reads it (`\\d{4}-\\d{1,2}-\\d{1,2}\$`), at midnight. On top of it:
+- digits are ASCII digits, and the whitespace before the offset ASCII whitespace (#1898): Python's `\\d` and `\\s` take
+  any Unicode digit or space;
+- the fraction (1 to 12 digits) is truncated to milliseconds, `DateTime`'s precision; Django keeps six digits;
+- an offset's hour runs 0-23 and its minute 0-59 (#79: `+25:00` names no instant; Django's regex takes `+99:99`),
+  else `_TS_RANGE`;
+- the fields are checked by `Dates.validargs`' rules (`_datetime_fields_valid`), so `T24:00:00` is the next day's
+  midnight and year `0000` is a year, where Python's `datetime` refuses both.
+
+A text with no offset is naive: the caller reads it as UTC. Read byte by byte at concrete types, with no regex and no
+TimeZones parse, so a `juliac --trim` image runs it (#1599 layer 7) and a package that invalidates TimeZones' parse
+invalidates nothing here (#1802, #1853). A Django regex match is greedy, and no field can be followed by a digit, so
+the greedy read here takes exactly the texts the regex takes. `test/unit/test_timestamp_parser.jl` compares both.
+"""
+function parse_timestamp_text(s::String)::TimestampText
+  cu = codeunits(s)
+  n = length(cu)
+  bad = TimestampText(_TS_FORMAT)
+  n >= 8 || return bad
+  for k in 1:4
+    _is_ascii_digit(cu[k]) || return bad
+  end
+  y = _ascii_number(cu, 1, 4)
+  cu[5] == UInt8('-') || return bad
+  m, i = _one_or_two_digits(cu, 6, n); i == 0 && return bad
+  (i <= n && cu[i] == UInt8('-')) || return bad
+  d, i = _one_or_two_digits(cu, i + 1, n); i == 0 && return bad
+  if i > n   # a date alone, at midnight
+    _datetime_fields_valid(y, m, d, 0, 0, 0, 0) || return bad
+    return TimestampText(_TS_OK, DateTime(y, m, d), _TS_NAIVE, false, 0, 0)
+  end
+  (cu[i] == UInt8('T') || cu[i] == UInt8(' ')) || return bad
+  H, i = _one_or_two_digits(cu, i + 1, n); i == 0 && return bad
+  (i <= n && cu[i] == UInt8(':')) || return bad
+  M, i = _one_or_two_digits(cu, i + 1, n); i == 0 && return bad
+  S = 0
+  ms = 0
+  if i <= n && cu[i] == UInt8(':')
+    S, i = _one_or_two_digits(cu, i + 1, n); i == 0 && return bad
+    if i <= n && (cu[i] == UInt8('.') || cu[i] == UInt8(','))
+      i += 1
+      from = i
+      while i <= n && _is_ascii_digit(cu[i])
+        i += 1
+      end
+      1 <= i - from <= 12 || return bad
+      for k in 0:2   # the first three digits, padded with zeros: milliseconds, the rest truncated
+        ms = 10 * ms + (from + k < i ? Int(cu[from + k] - 0x30) : 0)
+      end
+    end
+  end
+  while i <= n && _is_ascii_space(cu[i])
+    i += 1
+  end
+  zone, negative, hours, minutes = _TS_NAIVE, false, 0, 0
+  if i <= n
+    c = cu[i]
+    if c == UInt8('Z')
+      i == n || return bad
+      zone = _TS_Z
+    elseif c == UInt8('+') || c == UInt8('-')
+      negative = c == UInt8('-')
+      rest = n - i   # the bytes after the sign: `hh`, `hhmm` or `hh:mm`
+      (rest == 2 || rest == 4 || rest == 5) || return bad
+      (_is_ascii_digit(cu[i + 1]) && _is_ascii_digit(cu[i + 2])) || return bad
+      hours = _ascii_number(cu, i + 1, 2)
+      if rest == 4
+        (_is_ascii_digit(cu[i + 3]) && _is_ascii_digit(cu[i + 4])) || return bad
+        minutes = _ascii_number(cu, i + 3, 2)
+      elseif rest == 5
+        (cu[i + 3] == UInt8(':') && _is_ascii_digit(cu[i + 4]) && _is_ascii_digit(cu[i + 5])) || return bad
+        minutes = _ascii_number(cu, i + 4, 2)
+      end
+      zone = _TS_OFFSET
+    else
+      return bad
+    end
+  end
+  (hours > 23 || minutes > 59) && return TimestampText(_TS_RANGE)
+  _datetime_fields_valid(y, m, d, H, M, S, ms) || return bad
+  return TimestampText(_TS_OK, DateTime(y, m, d, H, M, S, ms), zone, negative, hours, minutes)
+end
+
+# The value a parsed text names: a `ZonedDateTime` in the offset's zone (`_offset_zone`, or `FixedTimeZone("Z", 0)`),
+# or, for a naive text, the same wall time in UTC (the write's convention, Django's `USE_TZ`).
+function _zoned_of(t::TimestampText)::ZonedDateTime
+  tz = t.zone == _TS_Z ? FixedTimeZone("Z", 0) :
+       t.zone == _TS_OFFSET ? _offset_zone(t.negative, t.hours, t.minutes) : _DATETIME_UTC_TZ
+  return ZonedDateTime(t.local_time, tz)
+end
+
+"""
+    read_zoned_timestamp(s::String) -> Union{Nothing, ZonedDateTime}
+
+The SQLite READ side's zoned grammar (#1927), fixed-width: `yyyy-mm-dd`, `T` or one space, `HH:MM:SS`, an optional
+`.` and 1 to 12 digits (truncated to milliseconds), then `Z`, `±hh:mm`, `±hhmm` or `±hh`, with an offset hour of 0-23
+and minute of 0-59, and the fields valid for `DateTime`. The zone is `_zoned_of`'s: `tz"UTC"` for a zero offset,
+`FixedTimeZone("Z", 0)` for `Z`, `FixedTimeZone("UTC±hh:mm", offset)` otherwise. `nothing` for any other text.
+
+Every text it takes, `parse_timestamp_text` (the write) takes with the same instant, so a stored value reads back as
+what a write of it would store. PormG's own text (`yyyy-mm-ddTHH:MM:SS.sss+00:00`) is one of them; Django's stored
+SQLite text has no offset and is read by `Dialect._parse_sqlite_timestamp`'s naive arm. A stored text outside both
+reads back as itself: the read never throws and never guesses (#1927 option (a)), so `…+25:00` is no longer read as a
+shifted instant. At concrete types, with no TimeZones parse (#1599 layer 7, #1802, #1853).
+"""
+function read_zoned_timestamp(s::String)::Union{Nothing, ZonedDateTime}
+  cu = codeunits(s)
+  n = length(cu)
+  n >= 20 || return nothing
+  for k in (1, 2, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 18, 19)
+    _is_ascii_digit(cu[k]) || return nothing
+  end
+  (cu[5] == UInt8('-') && cu[8] == UInt8('-') && (cu[11] == UInt8('T') || cu[11] == UInt8(' ')) &&
+   cu[14] == UInt8(':') && cu[17] == UInt8(':')) || return nothing
+  i = 20
+  ms = 0
+  if cu[i] == UInt8('.')
+    from = i + 1
+    i = from
+    while i <= n && _is_ascii_digit(cu[i])
+      i += 1
+    end
+    1 <= i - from <= 12 || return nothing
+    for k in 0:2
+      ms = 10 * ms + (from + k < i ? Int(cu[from + k] - 0x30) : 0)
+    end
+  end
+  i <= n || return nothing
+  negative, hours, minutes = false, 0, 0
+  c = cu[i]
+  if c == UInt8('Z')
+    i == n || return nothing
+  elseif c == UInt8('+') || c == UInt8('-')
+    negative = c == UInt8('-')
+    rest = n - i
+    (rest == 2 || rest == 4 || rest == 5) || return nothing
+    (_is_ascii_digit(cu[i + 1]) && _is_ascii_digit(cu[i + 2])) || return nothing
+    hours = _ascii_number(cu, i + 1, 2)
+    if rest == 4
+      (_is_ascii_digit(cu[i + 3]) && _is_ascii_digit(cu[i + 4])) || return nothing
+      minutes = _ascii_number(cu, i + 3, 2)
+    elseif rest == 5
+      (cu[i + 3] == UInt8(':') && _is_ascii_digit(cu[i + 4]) && _is_ascii_digit(cu[i + 5])) || return nothing
+      minutes = _ascii_number(cu, i + 4, 2)
+    end
+    (hours > 23 || minutes > 59) && return nothing
+  else
+    return nothing
+  end
+  y, m, d = _ascii_number(cu, 1, 4), _ascii_number(cu, 6, 2), _ascii_number(cu, 9, 2)
+  H, M, S = _ascii_number(cu, 12, 2), _ascii_number(cu, 15, 2), _ascii_number(cu, 18, 2)
+  _datetime_fields_valid(y, m, d, H, M, S, ms) || return nothing
+  tz = c == UInt8('Z') ? FixedTimeZone("Z", 0) : _offset_zone(negative, hours, minutes)
+  return ZonedDateTime(DateTime(y, m, d, H, M, S, ms), tz)
 end
 
 # Canonical UTC ISO-8601 form for DateTimeField values (issue #79): every equivalent
@@ -6594,90 +6672,29 @@ function validate_default(default, expected_type::Type, field_name::String, conv
 end
 
 function validate_timezone(value::AbstractString, format::AbstractString)
-  # Canonicalize any datetime string to one UTC ISO-8601 form (issue #79) so SQLite's
-  # lexicographic TEXT comparison matches PostgreSQL. Accepts a `Z`/`±HH:MM` offset or a
-  # naive value, a `T` or single-space separator, and 0-n sub-second digits; converts the
-  # instant to UTC and formats as DATETIME_FORMAT (`yyyy-mm-ddTHH:MM:SS.sss+00:00`).
+  # Canonicalize a datetime string to one UTC ISO-8601 form (issue #79) so SQLite's lexicographic TEXT comparison
+  # matches PostgreSQL: the text is read by the write grammar (`parse_timestamp_text`, #1927: Django's
+  # `parse_datetime` regex with PormG's checks), its instant converted to UTC (a naive text is UTC) and written as
+  # DATETIME_FORMAT (`yyyy-mm-ddTHH:MM:SS.sss+00:00`).
   #
-  # `::AbstractString` and `String(value)` both matter (#598): the signature so `format_timezone_sql`
-  # can hand a `SubString` through, and the conversion so the `match` at the offset check below sees
-  # a type Base's regex engine accepts. `strip` alone would preserve the caller's type, and
-  # `string` would too for a `LazyString` — see `_duration_string_nanoseconds`.
-  s = replace(strip(String(value)), ' ' => 'T', count = 1)
-  # Julia's DateTime is millisecond-precision: truncate any sub-millisecond digits (e.g.
-  # Python's microsecond `isoformat()`) so naive and offset spellings of the same instant
-  # agree — the offset branch's normalize also truncates, so keep the naive branch aligned.
-  s = replace(s, r"(\.[0-9]{3})[0-9]+" => s"\1")
-  if occursin(r"(?:Z|[+-][0-9]{2}:[0-9]{2})$", s)
-    # Reject impossible offsets (issue #79 review): TimeZones silently normalizes e.g. `+25:00`
-    # or `+00:60` into a shifted instant instead of erroring. An offset hour > 23 or minute > 59
-    # cannot denote a real instant, so treat it as invalid (Z has no digits and is skipped).
-    # `[0-9]`, not `\d` (#1898): a non-ASCII offset (`+٠١:٠٠`) matched and `parse(Int, …)` raised a bare `ArgumentError`.
-    local off = match(r"[+-]([0-9]{2}):([0-9]{2})$", s)
-    if off !== nothing && (parse(Int, off[1]) > 23 || parse(Int, off[2]) > 59)
-      throw(InvalidValueError("Invalid UTC offset (out of range) in the datetime value", :range))
-    end
-    # Offset-bearing: pad sub-seconds to exactly 3 digits (normalize_sqlite_datetime_string),
-    # then parse — the `zzzz` token consumes both `Z` and `±HH:MM`.
-    try
-      zdt = parse_zoned_timestamp(normalize_sqlite_datetime_string(s))   # #1599 layer 7: typed for PormG's text
-      return _canonicalize_datetime_utc(zdt)
-    catch e
-      e isa InterruptException && rethrow()   # #1866: a Ctrl-C is not a malformed value
-      # The parse error becomes an InvalidValueError, which names the expected format.
-      throw(InvalidValueError("Invalid timezone format. Expected format: $format", :format))
-    end
-  else
-    # Naive (no offset) is assumed UTC; Julia's default ISO parser handles `.s`/no-subsecond.
-    try
-      return _canonicalize_datetime_utc(ZonedDateTime(DateTime(s), _DATETIME_UTC_TZ))
-    catch e
-      e isa InterruptException && rethrow()   # #1866: a Ctrl-C is not a malformed value
-      # The parse error becomes an InvalidValueError, which names the expected format.
-      throw(InvalidValueError("Invalid timezone format. Expected format: $format", :format))
-    end
+  # `::AbstractString` and `String(…)` both matter (#598): the signature so `format_timezone_sql` can hand a
+  # `SubString` through, and the conversion so the parser and the `match` below see a `String`. Surrounding whitespace
+  # is stripped, as it always was.
+  s = String(strip(String(value)))
+  # Reject impossible offsets (issue #79 review) before the rest of the text: an offset hour > 23 or minute > 59
+  # cannot denote a real instant. Checked on the `±hh:mm` tail first, as before #1927, so a text refused here keeps
+  # this refusal whatever precedes the offset.
+  # `[0-9]`, not `\d` (#1898): a non-ASCII offset (`+٠١:٠٠`) matched and `parse(Int, …)` raised a bare `ArgumentError`.
+  local off = match(r"[+-]([0-9]{2}):([0-9]{2})$", s)
+  if off !== nothing && (parse(Int, something(off[1])) > 23 || parse(Int, something(off[2])) > 59)
+    throw(InvalidValueError("Invalid UTC offset (out of range) in the datetime value", :range))
   end
-end
-
-"""
-    normalize_sqlite_datetime_string(value::AbstractString) -> String
-
-Normalise a raw SQLite datetime string so it can be parsed by a strict ISO 8601
-formatter (`dateformat"yyyy-mm-ddTHH:MM:SS.ssszzzz"`):
-
-- Pads sub-second digits to exactly 3 (milliseconds).
-- Truncates sub-second digits longer than 3.
-- Injects `.000` when no sub-second component is present.
-- Returns the string unchanged when it does not match any expected pattern.
-"""
-function normalize_sqlite_datetime_string(value::AbstractString)
-    # Converted at entry (#598). Both `match` calls below would otherwise throw `ArgumentError` on
-    # a non-`String` `AbstractString` — which breaks THIS FUNCTION'S OWN CONTRACT twice over: the
-    # docstring promises `-> String`, and promises to return the string unchanged when nothing
-    # matches, i.e. to fail open. It sits on the write path (`validate_timezone`) and on the SQLite
-    # READ path (`Dialect._parse_sqlite_timestamp`), which is itself documented as never throwing.
-    # Converting here is also what keeps that read path safe: it feeds this function's RESULT to a
-    # further regex, so the fail-open arm has to hand back a `String` too.
-    s = String(value)
-    m = match(r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\.([0-9]+)(Z|[+-][0-9]{2}:[0-9]{2})$", s)
-    if m !== nothing
-        # Every group is required, so a match captures all three: `something` types each one, and the
-        # join below is a static call (#1599 layer 3: on a capture typed `Union{Nothing, SubString}` it
-        # was a dynamic one, on the SQLite read path).
-        base_dt, ms, tz = something(m[1]), something(m[2]), something(m[3])
-        if length(ms) < 3
-            ms = rpad(ms, 3, '0')
-        elseif length(ms) > 3
-            ms = ms[1:3]
-        end
-        return "$(base_dt).$(ms)$(tz)"
-    end
-    m_no_ms = match(r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(Z|[+-][0-9]{2}:[0-9]{2})$", s)
-    if m_no_ms !== nothing
-        base_dt, tz = something(m_no_ms[1]), something(m_no_ms[2])
-        return "$(base_dt).000$(tz)"
-    end
-    return s
+  # Any other text outside the grammar: the refusal names the expected format. That includes a `±hhmm` or `±hh`
+  # offset out of range (`_TS_RANGE`): such a text was refused with this message before #1927 (only `±hh:mm` was an
+  # offset then), and a refused text keeps its message.
+  t = parse_timestamp_text(s)
+  t.status == _TS_OK || throw(InvalidValueError("Invalid timezone format. Expected format: $format", :format))
+  return _canonicalize_datetime_utc(_zoned_of(t))
 end
 
 end

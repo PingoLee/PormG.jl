@@ -1,17 +1,17 @@
 # ============================================================
 # test/unit/test_timestamp_parser.jl
 #
-# CONTRACT being tested:
-#   `Models.parse_zoned_timestamp(text)` returns exactly what TimeZones.jl's
-#   `_TSP_ZDT(text, Models._DATETIME_DATEFORMAT)` returns, for every text: the same `DateTime`, the
-#   same zone objects (`===`: `tz"UTC"` for a zero offset, `FixedTimeZone("Z", 0)` for `Z`,
-#   `FixedTimeZone("UTC±hh:mm", offset)` otherwise), or the same error type and message. It reads the
-#   text PormG writes (`DATETIME_FORMAT`) at concrete types, so a `juliac --trim` image can run it
-#   (#1599 layer 7, #1694), and hands any other text to TimeZones' parse, the open arm. TimeZones'
-#   parse is the oracle here.
-#   `Models.read_zoned_timestamp(text)`, the read side's parser, returns the same value and zones for
-#   every text TimeZones' parse takes, and `nothing` for every text it refuses: it has no open arm
-#   (#1802, #1853).
+# CONTRACT being tested (#1927): PormG reads a timestamp's text by two grammars of its own.
+#   - The WRITE grammar (`Models.parse_timestamp_text`, behind `format_timezone_sql` / `validate_timezone` and
+#     `normalize_datetime_default`, on every engine) is Django's `parse_datetime` regex, with a date alone as
+#     Django's `parse_date` reads it, and PormG's checks: ASCII digits and whitespace (#1898), an offset within
+#     ±23:59 (#79), fields valid for `DateTime` (`Dates.validargs`), the fraction truncated to milliseconds.
+#   - The SQLite READ grammar (`Models.read_zoned_timestamp`, behind `Dialect._parse_sqlite_timestamp`) is a
+#     fixed-width subset of it; outside it the read takes the naive text Django stores, or hands the text back.
+# The oracles: for a text the write accepted before #1927, the value it wrote then (the old body, below, with
+# TimeZones' parse); for a text accepted only now, Django's regex run in Python (`fixtures/django_parse_datetime.py`,
+# answers recorded in `fixtures/django_parse_datetime_expected.jl`); a text refused before and after keeps its
+# message. The read: the old read for a text in both grammars, and the write for every text the read takes.
 #
 # Hermetic: no database.
 #
@@ -27,228 +27,323 @@ const _TSP_M = PormG.Models
 const _TSP_ZDT = _TSP_M.ZonedDateTime   # TimeZones' type and conversion, through PormG (not a direct test dependency);
 const _TSP_ASTZ = _TSP_M.astimezone     # prefixed, as the suite includes every file into one module
 
-_tsp_outcome(f) = try
-  z = f()
-  (:ok, typeof(z), z.utc_datetime, z.timezone, z.zone)
-catch e
-  (:err, typeof(e), sprint(showerror, e))
-end
-_tsp_same(a, b) = a[1] === b[1] && a[2] === b[2] && (a[1] === :err ? a[3] == b[3] : (a[3] === b[3] && a[4] === b[4] && a[5] === b[5]))
+include(joinpath(@__DIR__, "fixtures", "timestamp_corpus.jl"))
+include(joinpath(@__DIR__, "fixtures", "django_parse_datetime_expected.jl"))
 
-# What: `parse_zoned_timestamp` against `_TSP_ZDT(text, _DATETIME_DATEFORMAT)` over (1) the canonical shape
-#   with dates and times across their ranges and past them (day 29-31 of each month, a leap and a common year,
-#   hour 24, minute and second 60, years 0000 and 9999) and every offset spelling (`Z`, `±00:00`, ordinary
-#   offsets, `+23:59`, `+24:00`, `+05:60`, `+99:99`, `-00:30`), and (2) other shapes TimeZones takes or
-#   refuses (no milliseconds, two or four digits of them, a five-digit year, `±hhmm`, `±hh`, a lowercase `z`,
-#   a space for `T`, trailing text, full-width digits, the empty string).
-# Expected: the same value and zones, or the same error type and text, for every one.
-# Why: the write path validates every timestamp through this; under the JIT it must change nothing. (The SQLite
-#   read has its own parser, `read_zoned_timestamp`, in the next testset.)
-@testset "parse_zoned_timestamp returns what TimeZones' parse returns (#1599 layer 7)" begin
-  df = _TSP_M._DATETIME_DATEFORMAT
-  dates = String[]
-  for (y, m, d) in (("2009", "05", "24"), ("2024", "02", "29"), ("2023", "02", "29"), ("2023", "02", "28"),
-                    ("2023", "04", "31"), ("2023", "04", "30"), ("2023", "12", "31"), ("2023", "13", "01"),
-                    ("2023", "00", "10"), ("2023", "06", "00"), ("0000", "01", "01"), ("9999", "12", "31"),
-                    ("1970", "01", "01"), ("0001", "03", "15"))
-    for (H, Mi, S, ms) in (("00", "00", "00", "000"), ("14", "30", "05", "123"), ("23", "59", "59", "999"),
-                           ("24", "00", "00", "000"), ("12", "60", "00", "000"), ("12", "00", "60", "000"))
-      push!(dates, "$(y)-$(m)-$(d)T$(H):$(Mi):$(S).$(ms)")
+# ── The bodies before #1927, verbatim but for their names: the oracles for a text accepted before. ──────────────────
+# The write's zoned arm parsed with `parse_zoned_timestamp`, whose values equal TimeZones' parse (#1926 tested it).
+function _tsp_old_normalize(value::AbstractString)
+  s = String(value)
+  m = match(r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\.([0-9]+)(Z|[+-][0-9]{2}:[0-9]{2})$", s)
+  if m !== nothing
+    base_dt, ms, tz = something(m[1]), something(m[2]), something(m[3])
+    ms = length(ms) < 3 ? rpad(ms, 3, '0') : length(ms) > 3 ? ms[1:3] : ms
+    return "$(base_dt).$(ms)$(tz)"
+  end
+  m_no_ms = match(r"^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(Z|[+-][0-9]{2}:[0-9]{2})$", s)
+  m_no_ms === nothing || return "$(something(m_no_ms[1])).000$(something(m_no_ms[2]))"
+  return s
+end
+function _tsp_old_write(value::AbstractString, format::AbstractString = PormG.DATETIME_FORMAT)
+  s = replace(strip(String(value)), ' ' => 'T', count = 1)
+  s = replace(s, r"(\.[0-9]{3})[0-9]+" => s"\1")
+  if occursin(r"(?:Z|[+-][0-9]{2}:[0-9]{2})$", s)
+    off = match(r"[+-]([0-9]{2}):([0-9]{2})$", s)
+    if off !== nothing && (parse(Int, off[1]) > 23 || parse(Int, off[2]) > 59)
+      throw(PormG.InvalidValueError("Invalid UTC offset (out of range) in the datetime value", :range))
+    end
+    try
+      return _TSP_M._canonicalize_datetime_utc(_TSP_ZDT(_tsp_old_normalize(s), _TSP_M._DATETIME_DATEFORMAT))
+    catch e
+      e isa InterruptException && rethrow()
+      throw(PormG.InvalidValueError("Invalid timezone format. Expected format: $format", :format))
+    end
+  else
+    try
+      return _TSP_M._canonicalize_datetime_utc(_TSP_ZDT(DateTime(s), _TSP_M._DATETIME_UTC_TZ))
+    catch e
+      e isa InterruptException && rethrow()
+      throw(PormG.InvalidValueError("Invalid timezone format. Expected format: $format", :format))
     end
   end
-  offsets = ["Z", "+00:00", "-00:00", "+05:30", "-03:00", "+14:00", "-14:00", "+23:59", "+24:00", "+05:60",
-             "+99:99", "-00:30", "+00:30"]
-  n = 0
-  for d in dates, o in offsets
-    t = d * o
-    @test _tsp_same(_tsp_outcome(() -> _TSP_M.parse_zoned_timestamp(t)), _tsp_outcome(() -> _TSP_ZDT(t, df)))
-    n += 1
+end
+function _tsp_old_read(v)
+  v isa AbstractString || return v
+  normalized = _tsp_old_normalize(v)
+  try
+    return _TSP_ZDT(normalized, _TSP_M._DATETIME_DATEFORMAT)
+  catch e
+    e isa InterruptException && rethrow()
   end
-  others = ["2009-05-24T14:00:00+00:00", "2009-05-24T14:00:00.12+00:00", "2009-05-24T14:00:00.1234+00:00",
-            "12009-05-24T14:00:00.000+00:00", "2009-05-24T14:00:00.000+0530", "2009-05-24T14:00:00.000+05",
-            "2009-05-24T14:00:00.000z", "2009-05-24 14:00:00.000+00:00", "2009-05-24T14:00:00.000+00:00 ",
-            "2009-05-24T14:00:00.000+00:00Z", "２００９-05-24T14:00:00.000+00:00", "", "2009-05-24",
-            "2009-05-24T14:00:00.000+5:30", "2009-05-24T14:00:00.000+05:3", "2009-5-24T14:00:00.000+00:00",
-            "2009-05-24T14:00:00.000UTC", "2009-05-24T14:00:00.000+05:30:00", "-009-05-24T14:00:00.000+00:00"]
-  for t in others
-    @test _tsp_same(_tsp_outcome(() -> _TSP_M.parse_zoned_timestamp(t)), _tsp_outcome(() -> _TSP_ZDT(t, df)))
+  m = match(PormG.Dialect._SQLITE_NAIVE_TS, normalized)
+  m === nothing && return v
+  frac = m[3] === nothing ? "000" : rpad(m[3], 3, '0')
+  try
+    return DateTime("$(m[1])T$(m[2]).$(frac)", dateformat"yyyy-mm-ddTHH:MM:SS.sss")
+  catch e
+    e isa InterruptException && rethrow()
+    return v
   end
-  # A `SubString` is read as its text.
-  t = "x2009-05-24T14:00:00.000+05:30"
-  @test _tsp_same(_tsp_outcome(() -> _TSP_M.parse_zoned_timestamp(SubString(t, 2))), _tsp_outcome(() -> _TSP_ZDT(t[2:end], df)))
-  # The typed path takes the canonical text: no call to TimeZones' parser for it.
-  @test _TSP_M._canonical_zoned("2009-05-24T14:00:00.000+00:00") !== nothing
-  @test _TSP_M._canonical_zoned("2009-05-24T14:00:00.000+00:00").timezone === _TSP_M._DATETIME_UTC_TZ
-  @test _TSP_M._canonical_zoned("2009-05-24T14:00:00+00:00") === nothing   # another shape: the open arm
-  @test n == length(dates) * length(offsets)
+end
+function _tsp_old_default(value::String)
+  try
+    return _TSP_ZDT(value, PormG.DATETIME_FORMAT)
+  catch e
+    e isa InterruptException && rethrow()
+    try
+      return DateTime(value, PormG.DATETIME_FORMAT)
+    catch e2
+      e2 isa InterruptException && rethrow()
+      return DateTime(value)
+    end
+  end
 end
 
-# The texts of every shape TimeZones' parse takes or refuses for `DATETIME_FORMAT`, by what varies: the offset's
-# spelling, each field's digit count, the year's sign, the fraction's digits, the separators, text around the value.
-const _TSP_SHAPES = String[
-  # offsets: `Z`, `±hh:mm`, `±hhmm`, `±hh`, unsigned `hhmm` and `hh:mm` are taken; the rest are refused
-  "2009-05-24T14:00:00.123Z", "2009-05-24T14:00:00.123+00:00", "2009-05-24T14:00:00.123-00:00", "2009-05-24T14:00:00.123-03:00",
-  "2009-05-24T14:00:00.123+99:99", "2009-05-24T14:00:00.123+0130", "2009-05-24T14:00:00.123-0330", "2009-05-24T14:00:00.123+0000",
-  "2009-05-24T14:00:00.123-0000", "2009-05-24T14:00:00.123-03", "2009-05-24T14:00:00.123+00", "2009-05-24T14:00:00.123-00",
-  "2009-05-24T14:00:00.1230130", "2009-05-24T14:00:00.1230000", "2009-05-24T14:00:00.12301:30", "2009-05-24T14:00:00.12300:00",
-  "2009-05-24T14:00:00.12301", "2009-05-24T14:00:00.123+1", "2009-05-24T14:00:00.123+1:30", "2009-05-24T14:00:00.123+01:3",
-  "2009-05-24T14:00:00.123+01:", "2009-05-24T14:00:00.123+013", "2009-05-24T14:00:00.123+01:30:15", "2009-05-24T14:00:00.123+013015",
-  "2009-05-24T14:00:00.123UTC", "2009-05-24T14:00:00.123GMT", "2009-05-24T14:00:00.123Europe/Warsaw", "2009-05-24T14:00:00.123UTC+01:00",
-  "2009-05-24T14:00:00.123z", "2009-05-24T14:00:00.123Zx", "2009-05-24T14:00:00.123ZZ", "2009-05-24T14:00:00.123+", "2009-05-24T14:00:00.123-",
-  "2009-05-24T14:00:00.123++01", "2009-05-24T14:00:00.123+-01:00", "2009-05-24T14:00:00.123+0a", "2009-05-24T14:00:00.123+01:30Z",
-  # truncated texts and the fraction: exactly three digits are taken
-  "2009-05-24T14:00:00.123", "2009-05-24T14:00:00", "2009-05-24T14:00", "2009-05-24T14", "2009-05-24T", "2009-05-24", "2009-05", "2009", "",
-  "2009-05-24T14:00:00+00:00", "2009-05-24T14:00:00.1+00:00", "2009-05-24T14:00:00.12+00:00", "2009-05-24T14:00:00.1234+00:00",
-  "2009-05-24T14:00:00.123456+00:00", "2009-05-24T14:00:00.+00:00", "2009-05-24T14:00:00.12Z", "2009-05-24T14:00:00.1230Z",
-  # digit counts: any count of one or more is taken in every field but the fraction; a run past Int64 wraps
-  "9-05-24T14:00:00.123+00:00", "209-05-24T14:00:00.123+00:00", "12009-05-24T14:00:00.123+00:00", "0000-05-24T14:00:00.123+00:00",
-  "00002009-05-24T14:00:00.123+00:00", "18446744073709553625-05-24T14:00:00.123+00:00", "2009-5-24T14:00:00.123+00:00",
-  "2009-005-24T14:00:00.123+00:00", "2009-05-4T14:00:00.123+00:00", "2009-05-024T14:00:00.123+00:00", "2009-05-24T4:00:00.123+00:00",
-  "2009-05-24T014:00:00.123+00:00", "2009-05-24T14:0:00.123+00:00", "2009-05-24T14:000:00.123+00:00", "2009-05-24T14:00:0.123+00:00",
-  "2009-05-24T14:00:005.123+00:00", "9-5-4T1:2:3.123Z", "0-1-1T0:0:0.000Z", "2009-18446744073709551621-24T14:00:00.123+00:00",
-  "2009-05-18446744073709551640T14:00:00.123Z", "2009-05-24T18446744073709551630:00:00.123Z", "-05-24T14:00:00.123Z", "2009--24T14:00:00.123Z",
-  "2009-05-T14:00:00.123Z", "2009-05-24T:00:00.123Z", "2009-05-24T14::00.123Z", "2009-05-24T14:00:.123Z",
-  # the year's sign, and the ends of the range
-  "-2009-05-24T14:00:00.123+00:00", "+2009-05-24T14:00:00.123+00:00", "-009-05-24T14:00:00.000+00:00", "-0-1-1T0:0:0.000Z",
-  "--2009-05-24T14:00:00.123Z", "+-2009-05-24T14:00:00.123Z", "-", "+", "292277025-01-01T00:00:00.000Z", "-292277024-01-01T00:00:00.000-99:99",
-  "9223372036854775807-12-31T23:59:59.999+99:99", "-9223372036854775808-01-01T00:00:00.000Z",
-  # a field out of range
-  "2009-13-24T14:00:00.000+00:00", "2009-00-24T14:00:00.000+00:00", "2009-02-30T14:00:00.000+00:00", "2008-02-29T14:00:00.000Z",
-  "2009-02-29T14:00:00.000Z", "2009-05-24T24:00:00.000+05:30", "2009-05-24T24:00:00.001+00:00", "2009-05-24T25:00:00.000Z",
-  "2009-05-24T14:60:00.000Z", "2009-05-24T14:00:60.000Z", "2009-05-00T14:00:00.000Z",
-  # separators, text around the value, bytes that are no ASCII digit
-  "2009-05-24 14:00:00.123+00:00", "2009-05-24t14:00:00.123+00:00", " 2009-05-24T14:00:00.123+00:00", "2009-05-24T14:00:00.123+00:00 ",
-  "2009-05-24T14:00:00.123 +00:00", "2009-05-24T14:00:00.123+00:00\n", "2009-05-24T14:00:00,123+00:00", "2009/05/24T14:00:00.123+00:00",
-  "20090524T140000.123+00:00", "2009-05-24T14:00:00.١٢٣+00:00", "٢٠٠٩-05-24T14:00:00.123+00:00", "２００９-05-24T14:00:00.000+00:00",
-  "2009-05-24T14:00:00.123−03:00", "2009-05-24T14:00:00.123\0+00:00", "2009-05-24T14:00:00.123+00:00\xff", "\xff", "not a timestamp",
-]
+# A write's outcome: the canonical text, or the `InvalidValueError`'s kind and message.
+_tsp_write(f, t) = try
+  f(t)
+catch e
+  e isa PormG.InvalidValueError || rethrow()
+  (startswith(e.msg, "Invalid UTC offset") ? :range : :format, e.msg)
+end
+_tsp_kind(w) = w isa String ? w : w[1]
+# A read's outcome in the shape table's spelling.
+_tsp_read(v) = v isa _TSP_ZDT ? (:zoned, string(v.utc_datetime), String(v.timezone.name)) :
+               v isa DateTime ? (:naive, string(v)) : :raw
+# The instant a read or default value names, as the write's canonical text spells it (a naive value is UTC).
+_tsp_canon(v) = _TSP_M._canonicalize_datetime_utc(v isa _TSP_ZDT ? v : _TSP_ZDT(v, _TSP_M._DATETIME_UTC_TZ))
 
-# What: `read_zoned_timestamp`, the read side's parser, against `_TSP_ZDT(text, _DATETIME_DATEFORMAT)` over (1) the
-#   canonical grid of the first testset, (2) `_TSP_SHAPES`, one text or more per shape TimeZones takes or refuses,
-#   (3) every offset text of up to five characters over `Z + - : 0 1 9` behind a fixed timestamp, and (4) a
-#   deterministic sweep of 60,000 texts built field by field with digit counts, signs and offsets varied.
-# Expected: where TimeZones' parse returns a value, the same `DateTime` and the same zone objects (`===`); where it
-#   raises, `nothing`. No `SQL`: this is a value parser.
-# Why: #1802, #1853. The SQLite read took TimeZones' parse for every text but the canonical one, and that open arm
-#   is what carried other packages' invalidations into the precompiled readers. The read now has no open arm, so
-#   this parser must take every text the arm took, with the same value, or a stored timestamp would read back as
-#   text where it read as a `ZonedDateTime`.
-@testset "read_zoned_timestamp takes every text TimeZones' parse takes, with its value (#1802)" begin
-  df = _TSP_M._DATETIME_DATEFORMAT
-  oracle(t) = (o = _tsp_outcome(() -> _TSP_ZDT(t, df)); o[1] === :ok ? o : nothing)
-  mine(t) = (z = _TSP_M.read_zoned_timestamp(String(t)); z === nothing ? nothing : (:ok, typeof(z), z.utc_datetime, z.timezone, z.zone))
-  agree(t) = (o = oracle(t); g = mine(t); o === nothing ? g === nothing : (g !== nothing && _tsp_same(g, o)))
-  # (1) the canonical grid
-  grid = String[]
-  for (y, m, d) in (("2009", "05", "24"), ("2024", "02", "29"), ("2023", "02", "29"), ("2023", "04", "31"), ("2023", "13", "01"),
-                    ("2023", "06", "00"), ("0000", "01", "01"), ("9999", "12", "31")),
-      (H, Mi, S, ms) in (("00", "00", "00", "000"), ("23", "59", "59", "999"), ("24", "00", "00", "000"), ("12", "60", "00", "000")),
-      o in ("Z", "+00:00", "-00:00", "+05:30", "-14:00", "+24:00", "+05:60", "+99:99", "-00:30")
-    push!(grid, "$(y)-$(m)-$(d)T$(H):$(Mi):$(S).$(ms)$(o)")
-  end
-  @test filter(!agree, grid) == String[]
-  # (2) one text or more per shape; both outcomes are present, so neither side of `agree` is vacuous
-  @test filter(!agree, _TSP_SHAPES) == String[]
-  @test count(t -> oracle(t) !== nothing, _TSP_SHAPES) >= 40
-  @test count(t -> oracle(t) === nothing, _TSP_SHAPES) >= 40
-  # (3) every short offset text
-  alphabet = ('Z', '+', '-', ':', '0', '1', '9')
-  offsets = String[""]
-  for len in 1:5, idx in Iterators.product(ntuple(_ -> alphabet, len)...)
-    push!(offsets, String(collect(idx)))
-  end
-  @test filter(o -> !agree("2009-05-24T14:00:00.123" * o), offsets) == String[]
-  @test length(offsets) == sum(7^k for k in 0:5)
-  # (4) the sweep: a linear congruential sequence picks each field's spelling
-  state = Ref(UInt64(1802))
-  pick(n) = (state[] = state[] * 6364136223846793005 + 1442695040888963407; Int((state[] >> 33) % UInt64(n)))
-  digits(k) = String([Char('0' + pick(10)) for _ in 1:k])
-  field(width, hi) = (r = pick(10); r < 6 ? lpad(string(pick(hi + 1)), width, '0') : r < 7 ? string(pick(hi + 1)) :
-                                    r < 8 ? digits(1 + pick(6)) : r < 9 ? "0"^pick(4) * string(pick(hi + 1)) : digits(pick(3)))
-  zones = ("Z", "+00:00", "-00:00", "+0000", "+00", "0000", "00:00", "+05:30", "-0330", "+14", "0530", "05:30", "+99:99", "-9999",
-           "+1", "+01:0", "+013", "+01:30:00", "05", "", "z", "UTC", "Z ", "+05:30Z")
+# The write grammar spelled as a regex (Django's `datetime_re` with `\d` and `\s` read as ASCII, or `date_re`): a
+# second, independent statement of what the byte parser takes before its checks.
+const _TSP_GRAMMAR = r"^(?:[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}[T ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:[.,][0-9]{1,6}[0-9]{0,6})?)?[ \t\n\v\f\r]*(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)?|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2})$"
+const _TSP_READ_GRAMMAR = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,12})?(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)$"
+# Where PormG's checks depart from Python's `datetime` on a text Django's regex takes: #79's offset range refuses an
+# hour of 24-99 or a minute of 60-99 (Python carries `+05:60` into the hour), and `Dates.validargs` takes hour 24
+# with nothing after it and year 0, which an offset can also reach from year 1.
+# Anchored on a time part, so a date alone (`2009-05-24`, which ends in `-24`) is no offset.
+_tsp_offset_out_of_range(t) = (m = match(r"[T ][0-9]{1,2}:[0-9]{1,2}.*?[+-]([0-9]{2}):?([0-9]{2})?$", t); m !== nothing &&
+                               (parse(Int, m[1]) > 23 || (m[2] !== nothing && parse(Int, m[2]) > 59)))
+_tsp_hour24(t) = occursin(r"[T ]24:0{1,2}(?::0{1,2}(?:[.,]0+)?)?(?:[ \t]*(?:Z|[+-][0-9:]+))?$", t)
+
+const _TSP_WRITE_FUZZ = _tsc_write_fuzz(4000)
+const _TSP_READ_FUZZ = _tsc_read_fuzz(4000)
+
+# What: the shape table (`fixtures/timestamp_corpus.jl`): every row's write result (canonical text, or the
+#   `InvalidValueError` kind) and read result (`ZonedDateTime` with its zone, naive `DateTime`, or the text back).
+# Expected: exactly the row, for every row; and every outcome is represented.
+# Why: #1927. The table is the contract a caller and a stored text meet; the testsets below check it against the
+#   oracles.
+@testset "the timestamp shape table: each text's write and read (#1927)" begin
   bad = String[]
-  taken = 0
-  for _ in 1:60_000
-    t = ("", "", "", "", "", "", "", "", "-", "+")[1 + pick(10)] * field(4, 9999) * "-" * field(2, 13) * "-" * field(2, 31) * "T" *
-        field(2, 24) * ":" * field(2, 60) * ":" * field(2, 60) * "." * (pick(8) < 7 ? digits(3) : digits(pick(6))) * zones[1 + pick(length(zones))]
-    pick(12) == 0 && (t = t[1:pick(ncodeunits(t) + 1)])   # ASCII, so any byte index is a character's
-    oracle(t) === nothing || (taken += 1)
-    agree(t) || push!(bad, t)
+  for (t, w, r) in _TSC_SHAPES
+    _tsp_kind(_tsp_write(_TSP_M.format_timezone_sql, t)) == w || push!(bad, "write " * repr(t))
+    _tsp_read(PormG.Dialect._parse_sqlite_timestamp(t)) == r || push!(bad, "read " * repr(t))
   end
   @test bad == String[]
-  @test taken >= 3_000   # the sweep reaches the values, not only the refusals
-  # The read has no open arm: a text the canonical parser leaves to TimeZones' parse is read here.
-  @test _TSP_M._canonical_zoned("2009-05-24T14:00:00.123+0130") === nothing
-  @test _TSP_M.read_zoned_timestamp("2009-05-24T14:00:00.123+0130") == _TSP_ZDT("2009-05-24T14:00:00.123+0130", df)
+  @test length(_TSC_SHAPES) >= 110
+  @test any(row -> row[2] isa String, _TSC_SHAPES) && any(row -> row[2] === :format, _TSC_SHAPES) &&
+        any(row -> row[2] === :range, _TSC_SHAPES)
+  @test any(row -> row[3] isa Tuple && row[3][1] === :zoned, _TSC_SHAPES) &&
+        any(row -> row[3] isa Tuple && row[3][1] === :naive, _TSC_SHAPES) && any(row -> row[3] === :raw, _TSC_SHAPES)
 end
 
-# What: `Dialect._parse_sqlite_timestamp`, the SQLite read parser, against the body it had while its zoned arm was
-#   TimeZones' parse (normalize, parse with `_DATETIME_DATEFORMAT`, and on any error the naive fallback), over
-#   `_TSP_SHAPES`, the texts SQLite and other writers store (a space separator, no fraction, six fraction digits,
-#   a naive timestamp, a date) and non-text values.
-# Expected: the same value of the same type for every one: a `ZonedDateTime` with the same zone objects, a
-#   `DateTime`, or the value handed back unchanged.
-# Why: #1802. The read's zoned arm moved from `parse_zoned_timestamp` to `read_zoned_timestamp`; what a stored
-#   value reads back as must not move with it.
-@testset "the SQLite read parser returns what it returned through TimeZones' parse (#1802)" begin
-  df = _TSP_M._DATETIME_DATEFORMAT
-  before(v) = begin
-    v isa AbstractString || return v
-    normalized = _TSP_M.normalize_sqlite_datetime_string(v)
-    try
-      return _TSP_ZDT(normalized, df)
-    catch e
-      e isa ArgumentError || rethrow()
-    end
-    m = match(PormG.Dialect._SQLITE_NAIVE_TS, normalized)
-    m === nothing && return v
-    frac = m[3] === nothing ? "000" : rpad(m[3], 3, '0')
-    try
-      return DateTime("$(m[1])T$(m[2]).$(frac)", dateformat"yyyy-mm-ddTHH:MM:SS.sss")
-    catch e
-      e isa ArgumentError || rethrow()
-      return v
+# What: the write over the shape table and the write fuzz (4,000 texts near the grammar), against the write before
+#   #1927.
+# Expected: a text accepted before and after writes the same canonical text; a text refused before and after raises
+#   the same message; a text accepted only before lies outside the write grammar; one accepted only now inside it.
+# Why: #1927 changes which texts are accepted, never the value or the refusal of a text it keeps.
+@testset "the write keeps the value and the refusal of every text it keeps (#1927)" begin
+  changed, refused_now, accepted_now = String[], String[], String[]
+  for t in vcat(first.(_TSC_SHAPES), _TSP_WRITE_FUZZ)
+    new, old = _tsp_write(_TSP_M.format_timezone_sql, t), _tsp_write(_tsp_old_write, t)
+    if (new isa String) == (old isa String)
+      new == old || push!(changed, t)
+    elseif old isa String
+      push!(refused_now, t)
+    else
+      push!(accepted_now, t)
     end
   end
-  same(a, b) = typeof(a) === typeof(b) &&
-               (a isa _TSP_ZDT ? (a.utc_datetime === b.utc_datetime && a.timezone === b.timezone && a.zone === b.zone) : isequal(a, b))
-  stored = ["2009-05-24T14:00:00.000+00:00", "2009-05-24T14:00:00+00:00", "2009-05-24T14:00:00Z", "2009-05-24T14:00:00.5-03:00",
-            "2009-05-24T14:00:00.123456Z", "2009-05-24T14:00:00.123456789+05:30", "2009-05-24 14:00:00", "2009-05-24 14:00:00.123456",
-            "2009-05-24T14:00:00", "2009-05-24T14:00:00.12", "2009-05-24 14:00:00+00:00", "2009-05-24 14:00:00.123+00", "2009-05-24",
-            "2009-13-45T25:61:00.000+00:00", "2009-13-45 25:61:00", "14:00:00", "now", ""]
-  texts = vcat(_TSP_SHAPES, stored)
-  @test filter(t -> !same(PormG.Dialect._parse_sqlite_timestamp(t), before(t)), texts) == String[]
-  kinds = Set(typeof(before(t)) for t in texts)
-  @test _TSP_ZDT in kinds && DateTime in kinds && String in kinds
-  @test same(PormG.Dialect._parse_sqlite_timestamp(SubString("x2009-05-24T14:00:00.123+0130", 2)), before("2009-05-24T14:00:00.123+0130"))
+  @test changed == String[]
+  # Refused now: no Django shape (a truncated text, a year of other than four digits or signed, a field of three
+  # digits, more than 12 fraction digits). Accepted now: a Django shape the old parsers refused.
+  @test filter(t -> occursin(_TSP_GRAMMAR, String(strip(t))), refused_now) == String[]
+  @test filter(t -> !occursin(_TSP_GRAMMAR, String(strip(t))), accepted_now) == String[]
+  @test length(refused_now) >= 30 && length(accepted_now) >= 100
+  # What a five-digit or signed year wrote before: the year's last four digits, a wrong instant.
+  @test _tsp_old_write("12009-05-24T14:00:00.000Z") == "2009-05-24T14:00:00.000+00:00"
+  @test _tsp_old_write("-2009-05-24T14:00:00.000Z") == "2009-05-24T14:00:00.000+00:00"
+end
+
+# What: the write over the corpus Django's oracle answered (the shape table's ASCII texts and the write fuzz), against
+#   Django's `parse_datetime` regex and offset arithmetic (`fixtures/django_parse_datetime_expected.jl`).
+# Expected: PormG writes the instant Django names wherever both accept; where one accepts and the other refuses, the
+#   text is one of PormG's documented checks: an offset past ±23:59 (refused here, #79), hour 24 or a year that is
+#   or reaches 0 (accepted here, `Dates.validargs`).
+# Why: #1927. Django's regex is the write's reference; a newly accepted text has no older value to compare with.
+@testset "the write takes what Django's parse_datetime regex takes, with Django's instant (#1927)" begin
+  corpus = _tsc_django_corpus()
+  @test length(corpus) == _DJANGO_CORPUS_SIZE && _tsc_checksum(corpus) == _DJANGO_CORPUS_CHECKSUM   # the fixture is current
+  disagree, by_range, by_validargs = String[], 0, 0
+  for t in corpus
+    w = _tsp_write(_TSP_M.format_timezone_sql, t)
+    d = get(_DJANGO_PARSE_DATETIME, t, nothing)
+    if w isa String && d !== nothing
+      startswith(w, d) || push!(disagree, t)
+    elseif w isa String   # PormG accepts, Django refuses
+      (_tsp_hour24(t) || startswith(w, "0000-") || startswith(w, "-")) ? (by_validargs += 1) : push!(disagree, t)
+    elseif d !== nothing   # Django accepts, PormG refuses
+      _tsp_offset_out_of_range(t) ? (by_range += 1) : push!(disagree, t)
+    end
+  end
+  @test disagree == String[]
+  @test by_range >= 10 && by_validargs >= 2
+  @test count(t -> haskey(_DJANGO_PARSE_DATETIME, t), corpus) >= 400   # the corpus reaches the values, not only refusals
+  # Python's `\d` takes any Unicode digit; PormG's grammar takes ASCII digits only (#1898).
+  for t in ("٢٠٠٩-05-24T14:00:00Z", "2009-05-24T14:00:00.123٤٥", "2009-05-24T14:00:00+٠١:٠٠")
+    @test _tsp_kind(_tsp_write(_TSP_M.format_timezone_sql, t)) === :format
+  end
+end
+
+# What: `parse_timestamp_text` (the byte parser) against the grammar spelled as a regex, over the shape table and the
+#   write fuzz.
+# Expected: the parser accepts a text only when the regex matches it, and refuses a matched text only for an offset
+#   out of range or fields no `DateTime` holds.
+# Why: two statements of one grammar, one by bytes and one by regex, written independently; a greedy byte reader that
+#   drifted from the regex would show here.
+@testset "the write grammar's byte parser takes what its regex takes (#1927)" begin
+  bad = String[]
+  for t in vcat(first.(_TSC_SHAPES), _TSP_WRITE_FUZZ)
+    s = String(strip(t))
+    ok = _TSP_M.parse_timestamp_text(s).status == _TSP_M._TS_OK
+    ok && !occursin(_TSP_GRAMMAR, s) && push!(bad, s)
+    if !ok && occursin(_TSP_GRAMMAR, s) && !_tsp_offset_out_of_range(s)
+      # matched and in range: refused only for its fields, which Django's oracle refuses too (or, for an ASCII-only
+      # Django match, `datetime` rejected)
+      haskey(_DJANGO_PARSE_DATETIME, s) && push!(bad, s)
+    end
+  end
+  @test bad == String[]
+  @test _TSP_M.parse_timestamp_text("2009-05-24T14:00:00+2500").status === _TSP_M._TS_RANGE
+  @test _TSP_M.parse_timestamp_text("2009-05-24T14:00:00+0560").status === _TSP_M._TS_RANGE
+  @test _TSP_M.parse_timestamp_text("2009-05-24T14:00:00+0459").status === _TSP_M._TS_OK
+  @test _TSP_M.parse_timestamp_text("2009-02-29T14:00").status === _TSP_M._TS_FORMAT
+end
+
+# What: `_datetime_fields_valid`, the field check both grammars use, against `Dates.validargs(DateTime, …)` over a grid
+#   of years (leap and common, 0 and 9999), months 0-13, days 0-32, hours 0-25, minutes and seconds 0-60 and
+#   milliseconds at their edges; and the parsers' refusal of a field out of range, which reaches no `validargs`.
+# Expected: the same answer for every combination; a text with an impossible field is refused, not thrown on.
+# Why: #1927. `validargs` builds its refusal message through `print_to_string`, which a trimmed image has no code
+#   for, so the parsers check the fields by hand; the hand check must be `validargs` exactly.
+@testset "the field check is Dates.validargs' rules, without its message (#1927)" begin
+  differ = Tuple[]
+  for y in (0, 1, 1900, 2000, 2023, 2024, 2100, 9999), m in 0:13, d in 0:32, H in (0, 1, 23, 24, 25),
+      M in (0, 1, 59, 60), S in (0, 59, 60), ms in (0, 1, 999, 1000)
+    _TSP_M._datetime_fields_valid(y, m, d, H, M, S, ms) == (Dates.validargs(DateTime, y, m, d, H, M, S, ms) === nothing) ||
+      push!(differ, (y, m, d, H, M, S, ms))
+  end
+  @test differ == Tuple[]
+  for t in ("2009-02-30T14:00Z", "2009-13-01", "2009-05-24T24:00:01", "2009-05-24T14:60")
+    @test _TSP_M.parse_timestamp_text(t).status === _TSP_M._TS_FORMAT
+  end
+  @test _TSP_M.read_zoned_timestamp("2009-02-30T14:00:00Z") === nothing
+end
+
+# What: the SQLite read over the shape table and the read fuzz (4,000 texts near the fixed-width grammar), against the
+#   read before #1927 and against the write.
+# Expected: (1) every text the read takes is one the write takes, with the same instant, but a naive fraction of 13
+#   digits or more (the naive arm is unchanged and reads any fraction); (2) a text read as zoned before and after
+#   reads the same `DateTime` and zone; (3) a text read as zoned is inside the read grammar, and one read as zoned
+#   before and no longer is outside it or has an offset past ±23:59; (4) any other read is unchanged.
+# Why: #1927 option (a). The read takes a narrower grammar and fails open for the rest, so an impossible offset
+#   (`+25:00`) is no longer read as a shifted instant; and a stored value reads back as what a write of it stores.
+@testset "the SQLite read takes a subset of the write, and fails open for the rest (#1927)" begin
+  not_written, changed_zoned, outside, inside, other = String[], String[], String[], String[], String[]
+  for t in vcat(first.(_TSC_SHAPES), _TSP_READ_FUZZ)
+    new, old = PormG.Dialect._parse_sqlite_timestamp(t), _tsp_old_read(t)
+    if new isa _TSP_ZDT || new isa DateTime
+      w = _tsp_write(_TSP_M.format_timezone_sql, t)
+      naive_long = new isa DateTime && occursin(r"[.][0-9]{13,}$", t)
+      (naive_long || (w isa String && w == _tsp_canon(new))) || push!(not_written, t)
+    end
+    if new isa _TSP_ZDT
+      occursin(_TSP_READ_GRAMMAR, t) || push!(outside, t)
+      old isa _TSP_ZDT && !(old.utc_datetime === new.utc_datetime && old.timezone === new.timezone) && push!(changed_zoned, t)
+    elseif old isa _TSP_ZDT   # read as zoned before, not now: outside the grammar, or an offset past ±23:59 (#79)
+      occursin(_TSP_READ_GRAMMAR, t) && !_tsp_offset_out_of_range(t) && push!(inside, t)
+    elseif !isequal(new, old)
+      push!(other, t)
+    end
+  end
+  @test not_written == String[]
+  @test changed_zoned == String[]
+  @test outside == String[] && inside == String[]
+  @test other == String[]
+  @test count(t -> PormG.Dialect._parse_sqlite_timestamp(t) isa _TSP_ZDT, _TSP_READ_FUZZ) >= 400   # the fuzz reaches values
+  # The read's changes, one example each: raw now (an impossible offset, a one-digit field), zoned now (a space
+  # separator, `±hhmm` with no fraction), naive now (an unsigned offset, which the write always took as fraction
+  # digits).
+  @test PormG.Dialect._parse_sqlite_timestamp("2009-05-24T14:00:00.123+25:00") == "2009-05-24T14:00:00.123+25:00"
+  @test _tsp_old_read("2009-05-24T14:00:00.123+25:00") isa _TSP_ZDT
+  @test PormG.Dialect._parse_sqlite_timestamp("2009-5-24T14:00:00.123+00:00") == "2009-5-24T14:00:00.123+00:00"
+  @test PormG.Dialect._parse_sqlite_timestamp("2009-05-24 14:00:00+00:00") isa _TSP_ZDT
+  @test PormG.Dialect._parse_sqlite_timestamp("2009-05-24T14:00:00+0130") isa _TSP_ZDT
+  @test PormG.Dialect._parse_sqlite_timestamp("2009-05-24T14:00:00.1230130") == DateTime(2009, 5, 24, 14, 0, 0, 123)
+  @test _tsp_old_read("2009-05-24T14:00:00.1230130") isa _TSP_ZDT
+  # A `SubString` is read as its text, and a non-text value is handed back.
+  @test _tsp_read(PormG.Dialect._parse_sqlite_timestamp(SubString("x2009-05-24T14:00:00.123+0130", 2))) ==
+        (:zoned, "2009-05-24T12:30:00.123", "UTC+01:30")
   for v in (2031, 1.5, nothing, missing, DateTime(2009, 5, 24))
     @test PormG.Dialect._parse_sqlite_timestamp(v) === v
   end
 end
 
-# What: the two places a timestamp text is parsed: the write path's validation (`validate_timezone`, through
-#   `format_timezone_sql`) and the SQLite read parser (`Dialect._parse_sqlite_timestamp`).
-# Expected: the same canonical text and the same parsed value as TimeZones' parse gives, for PormG's own text and
-#   for an offset and a `Z` a caller can write; a text neither shape takes keeps its refusal or its fail-open value.
-# Why: both moved from TimeZones' parse: the write to `parse_zoned_timestamp`, the read to `read_zoned_timestamp`.
-@testset "the write validation and the SQLite read parse timestamps as before (#1599 layer 7)" begin
-  df = _TSP_M._DATETIME_DATEFORMAT
-  canon(z) = Dates.format(_TSP_ASTZ(z, _TSP_M._DATETIME_UTC_TZ), df)
-  for t in ("2009-05-24T14:00:00.000+00:00", "2009-05-24T14:00:00+00:00", "2009-05-24 14:00:00.5-03:00",
-            "2009-05-24T14:00:00.123456Z")
-    want = try; canon(_TSP_ZDT(_TSP_M.normalize_sqlite_datetime_string(replace(t, ' ' => 'T', count = 1)), df)); catch e; e; end
-    got = try; _TSP_M.format_timezone_sql(t); catch e; e; end
-    @test (t, got) == (t, want)
-    # Where TimeZones parses the normalized text, the read returns exactly that value; where it refuses it, so does
-    # `read_zoned_timestamp` (its testset above), and the read's fallback after it is unchanged.
-    oracle = _tsp_outcome(() -> _TSP_ZDT(_TSP_M.normalize_sqlite_datetime_string(t), df))
-    oracle[1] === :ok && @test _tsp_same(_tsp_outcome(() -> PormG.Dialect._parse_sqlite_timestamp(t)), oracle)
+# What: `normalize_datetime_default`, the converter a `DateTimeField(default = "…")` string and a live column's
+#   default go through, over the shape table and the write fuzz, against its ladder before #1927 (TimeZones' parse,
+#   then `DateTime(text, DATETIME_FORMAT)`, then `DateTime(text)`) and against the write.
+# Expected: it accepts exactly the texts the write accepts, naming the same instant; a text the old ladder accepted
+#   too converts to the same value, of the same type, in the same zone, but a seven-digit fraction (below); a refused
+#   text is a `FieldValidationError`.
+# Why: #1927. A default is a caller's string like any other, so it takes the write's grammar; before, it took a third
+#   set of spellings, through the last TimeZones parse in `src/`.
+@testset "a DateTimeField default string takes the write grammar (#1927)" begin
+  same(a, b) = typeof(a) === typeof(b) && (a isa _TSP_ZDT ? (a.utc_datetime === b.utc_datetime && a.timezone === b.timezone) : a == b)
+  outcome(f, t) = try
+    f(t)
+  catch e
+    e isa InterruptException && rethrow()
+    :refused
   end
-  # Fail-open on the read side, refused on the write side, as before.
-  @test PormG.Dialect._parse_sqlite_timestamp("not a timestamp") == "not a timestamp"
-  @test_throws PormG.InvalidValueError _TSP_M.format_timezone_sql("2009-13-45T25:61:00.000+00:00")
-  @test_throws PormG.InvalidValueError _TSP_M.format_timezone_sql("2009-05-24T14:00:00.000+05:60")   # its range check, before any parse
+  bad, kept, unsigned = String[], 0, 0
+  for t in vcat(first.(_TSC_SHAPES), _TSP_WRITE_FUZZ)
+    new = outcome(_TSP_M.normalize_datetime_default, t)
+    w = _tsp_write(_TSP_M.format_timezone_sql, t)
+    if new === :refused
+      w isa String && push!(bad, "refused " * repr(t))
+    else
+      (w isa String && w == _tsp_canon(new)) || push!(bad, "instant " * repr(t))
+      old = outcome(_tsp_old_default, t)
+      if old === :refused
+      elseif same(new, old)
+        kept += 1
+      elseif old isa _TSP_ZDT && new isa DateTime && occursin(r"[.][0-9]{7}$", t)
+        unsigned += 1   # TimeZones read the last four digits as an unsigned offset; the write reads them as fraction
+      else
+        push!(bad, "value " * repr(t))
+      end
+    end
+  end
+  @test bad == String[]
+  @test kept >= 30
+  # The one value that moves: seven fraction digits, `…:00.1230130`. The old ladder's TimeZones parse took `0130` as
+  # an unsigned offset (UTC+01:30), which no write ever did; the write, the read and the default now agree.
+  @test unsigned >= 1
+  @test PormG.Models.DateTimeField(default = "2009-05-24T14:00:00.1230130").default === DateTime(2009, 5, 24, 14, 0, 0, 123)
+  @test PormG.Models.DateTimeField(default = "2026-03-13 09:00:00-03").default.timezone.name == "UTC-03:00"
+  @test PormG.Models.DateTimeField(default = "2026-03-13 09:00").default === DateTime(2026, 3, 13, 9)
+  @test_throws PormG.FieldValidationError PormG.Models.DateTimeField(default = "2026-03")
+  @test_throws PormG.FieldValidationError PormG.Models.DateTimeField(default = "2026-03-13T09:00:00+25:00")
 end
 
 # What: `_canonicalize_datetime_utc(zdt)`, the text a timestamp is written as, against the `Dates.format` it

@@ -2,8 +2,8 @@
 # Run with:
 #   $env:PORMG_DB="db_sl"; julia -t 1 --project=test/integration test/integration/test_allocate_primary_keys_sqlite.jl
 
-# This file makes its own tables and reads no F1 row, so it runs on an empty database: `common_setup.jl`
-# does not refuse an empty F1 fixture for it (#1933).
+# This file writes its own rows into a scratch table of the models' schema and reads no F1 row, so it runs
+# on a database with no F1 data: `common_setup.jl` does not refuse an empty F1 fixture for it (#1933).
 isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 if !isdefined(Main, :PormG)
     include("common_setup.jl")

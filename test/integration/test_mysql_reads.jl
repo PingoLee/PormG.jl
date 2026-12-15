@@ -12,8 +12,8 @@
 #
 # The tables are the F1 ones, by name, so the file first empties the database: after the migration
 # bootstrap the full F1 schema is there, and InnoDB refuses to drop a table another one references.
-# This file makes its own tables and reads no F1 row, so it runs on an empty database: `common_setup.jl`
-# does not refuse an empty F1 fixture for it (#1933).
+# It empties the database and fills those tables with rows of its own, so it reads no seeded F1 row and
+# runs on an empty database: `common_setup.jl` does not refuse an empty F1 fixture for it (#1933).
 isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 if !isdefined(Main, :PormG)
     include("common_setup.jl")

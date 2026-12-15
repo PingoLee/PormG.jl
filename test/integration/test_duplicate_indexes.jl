@@ -20,6 +20,9 @@
 #   PORMG_DB=db_my julia -t auto --project=test/integration test/integration/test_duplicate_indexes.jl
 # ==============================================================================
 
+# This file works on its own scratch tables and reads no F1 row, so it runs on an empty database:
+# `common_setup.jl` does not refuse an empty F1 fixture for it (#1933).
+isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 if !isdefined(Main, :PormG)
     include("common_setup.jl")
 end

@@ -14,6 +14,9 @@
 # PORMG_DB=db_sl julia -t 1 --project=test/integration test/integration/test_ensure_table.jl
 # =============================================================================
 
+# This file works on its own scratch tables and reads no F1 row, so it runs on an empty database:
+# `common_setup.jl` does not refuse an empty F1 fixture for it (#1933).
+isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 if !isdefined(Main, :PormG)
     include("common_setup.jl")
 end

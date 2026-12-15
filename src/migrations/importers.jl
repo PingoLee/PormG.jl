@@ -7274,7 +7274,7 @@ A refusal's text as one line, for a warning's `reason` and the marker that repea
 goes on. It used to be `_one_line(…, 160)`, which stopped #1932's timestamp refusals mid-sentence (#1933).
 """
 function _reason_text(s::AbstractString)::String
-  line = String(strip(replace(s, r"\s+" => " ")))
+  line = _one_line(s, _REASON_LIMIT + 1)
   length(line) <= _REASON_LIMIT && return line
   return String(first(line, _REASON_LIMIT - 1)) * "…"
 end

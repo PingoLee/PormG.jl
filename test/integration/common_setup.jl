@@ -539,17 +539,24 @@ end
 # that seeds the database, when the F1 tables hold no rows or do not exist.
 #
 # Two kinds of run skip the check, each saying so before it includes this file: `runtests.jl`
-# (`PORMG_FULL_SUITE`), which seeds the data itself, and a file that makes its own tables and reads no F1
-# row (`PORMG_F1_NOT_READ`): the migration bootstrap, the seeder, MySQL's own files.
-const F1_RESEED_COMMAND = "PORMG_DB=$(PORMG_DB_FOLDER) julia -t " *
-    by_engine(postgres = "auto", sqlite = "1", mysql = "auto") *
-    " --project=test/integration test/integration/runtests.jl"
+# (`PORMG_FULL_SUITE`), which seeds the data itself, and a file that reads no F1 row
+# (`PORMG_F1_NOT_READ`): the migration bootstrap, the seeder, the migration files that work on scratch
+# tables, MySQL's own files.
+#
+# The message names the cheapest command that seeds: the bootstrap run alone, which rebuilds the schema
+# from the models and reseeds the F1 data as it ends (test_migration_bootstrap.jl). The whole suite also
+# seeds.
+_f1_command(file) = "PORMG_DB=$(PORMG_DB_FOLDER) julia -t " * by_engine(postgres = "auto", sqlite = "1", mysql = "auto") *
+                    " --project=test/integration test/integration/$(file)"
+const F1_RESEED_COMMAND = _f1_command("test_migration_bootstrap.jl")
 
-# The F1 tables a single file most often reads, with their rows, or `-1` for a table the database does
-# not have. A missing table is the driver's error, which PormG raises as a `DatabaseError`.
+# The F1 tables a single file most often reads, and `sprint_results`, the one `test_database_setup.jl`
+# seeds last, so a seed that stopped part-way is caught too: each with its rows, or `-1` for a table the
+# database does not have. A missing table is the driver's error, which PormG raises as a `DatabaseError`.
 function f1_fixture_counts()::Vector{Pair{String,Int}}
     out = Pair{String,Int}[]
-    for (name, model) in (("driver", M.Driver), ("race", M.Race), ("result", M.Result), ("constructor", M.Constructor))
+    for (name, model) in (("driver", M.Driver), ("race", M.Race), ("result", M.Result), ("constructor", M.Constructor),
+                          ("sprint_results", M.Sprint_results))
         n = try
             model.objects.count()
         catch e
@@ -564,9 +571,10 @@ end
 if !isdefined(Main, :PORMG_FULL_SUITE) && !isdefined(Main, :PORMG_F1_NOT_READ)
     let empty = [n < 0 ? "$(t) (no such table)" : "$(t) (0 rows)" for (t, n) in f1_fixture_counts() if n <= 0]
         isempty(empty) || error("The F1 fixture on $(PORMG_DB_FOLDER) is not seeded: $(join(empty, ", ")). A test " *
-            "file run on its own reads the F1 data that `runtests.jl` seeds, so seed it first (this runs the " *
-            "whole suite):\n    $(F1_RESEED_COMMAND)\n(#1933; a file that reads no F1 row defines " *
-            "`PORMG_F1_NOT_READ` before including common_setup.jl.)")
+            "file run on its own reads the F1 data that `runtests.jl` seeds, so seed it first. The migration " *
+            "bootstrap run alone rebuilds the schema and reseeds the data as it ends:\n    $(F1_RESEED_COMMAND)\n" *
+            "and the whole suite seeds it too:\n    $(_f1_command("runtests.jl"))\n(#1933; a file that reads no " *
+            "F1 row defines `PORMG_F1_NOT_READ` before including common_setup.jl.)")
     end
 end
 

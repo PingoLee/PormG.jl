@@ -43,7 +43,11 @@ edge_migrate(args...; kw...) = migrate(args...; atomic = false, kw...)
 # the schema from the models and reseeds the F1 data when the process ends. `atexit` rather than a
 # closing statement because a failing top-level `@testset` ends the script, and the restore is owed
 # then most of all. It is registered after PormG's own exit hook, so it runs before the pools close.
-# An interactive session that `include`s this file gets the restore when it quits.
+# An interactive session that `include`s this file gets the restore when it quits. A restore that fails
+# prints its error and exits 1, even after tests that passed. A Ctrl-C skips it (the hook sees a signal's
+# code, 128 or more: measured 128 for a SIGINT on Julia 1.13, though the process then exits 130): the run
+# was asked to stop, and the next single-file run stops at `common_setup.jl`'s empty-fixture check,
+# which names the command that seeds.
 function restore_selected_db_and_f1!()
   reset_database!(PormG.config[PORMG_DB_FOLDER])
   Base.invokelatest(reload_config_and_models!)
@@ -53,8 +57,25 @@ function restore_selected_db_and_f1!()
   Base.include(Main, joinpath(@__DIR__, "test_database_setup.jl"))
   return nothing
 end
+function _restore_at_exit(code::Integer)
+  if code >= 128
+    println(stderr, "test_migration_bootstrap.jl was interrupted: the F1 fixture on $(PORMG_DB_FOLDER) is not " *
+                    "restored (#1933). Seed it with\n    $(F1_RESEED_COMMAND)")
+    return nothing
+  end
+  try
+    restore_selected_db_and_f1!()
+  catch e
+    e isa InterruptException && rethrow()
+    showerror(stderr, e, catch_backtrace())
+    println(stderr, "\ntest_migration_bootstrap.jl could not restore the F1 fixture on $(PORMG_DB_FOLDER) (#1933). " *
+                    "Seed it with the whole suite:\n    $(_f1_command("runtests.jl"))")
+    exit(1)   # an exit hook may set the exit code: a run that leaves the fixture broken does not exit 0
+  end
+  return nothing
+end
 if !isdefined(Main, :PORMG_FULL_SUITE)
-  atexit(restore_selected_db_and_f1!)
+  atexit(_restore_at_exit)
 end
 
 # ─── Phase A: Migration Preflight ────────────────────────────────────────────

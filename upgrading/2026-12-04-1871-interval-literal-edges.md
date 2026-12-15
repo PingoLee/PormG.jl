@@ -22,7 +22,7 @@ refused with "'range' operator requires exactly 2 values, got 2", whatever the t
 | a quarter beside a month, `(Quarter(1), Month(6))`, or a `CompoundPeriod` of months and quarters | the same `FilterError` | the range over the months, `(Month(3), Month(6))` (#1877): over an interval alias or expression it filters on PostgreSQL; against a `DurationField` column, and on SQLite and MySQL, it is refused as any month is |
 
 **A `Quarter` default under a declared interval (PostgreSQL).** `Case(…; default = Quarter(1), output_field =
-DurationField())` rendered `ELSE $n::interval` binding `Quarter(1)`, and the server refused `1 quarter` as
+PormG.Models.DurationField())` rendered `ELSE $n::interval` binding `Quarter(1)`, and the server refused `1 quarter` as
 interval input when the statement ran (`StatementError`, SQLSTATE 22007). It now binds the quarter as the months it is
 (#1877): `ELSE $n::interval` binding `Month(3)`, and the column reads back as three months. The same holds for a
 quarter in a `CompoundPeriod` or an `Interval`, under `output_field = "interval"` or a sized `"interval(3)"`, and for a
@@ -49,12 +49,12 @@ whole number of microseconds (it is refused now).
 # ✗ before: a quarter default failed when the statement ran, so it was written in months by hand
 q = M.Result.objects
 q.values("resultid", "slack" => Case(When("statusid" => 1, then = F("fastestlaptime")),
-                                     default = Dates.Month(3), output_field = DurationField()))
+                                     default = Dates.Month(3), output_field = PormG.Models.DurationField()))
 
 # ✓ after: a quarter is three months; either spelling builds and reads back the same
 q = M.Result.objects
 q.values("resultid", "slack" => Case(When("statusid" => 1, then = F("fastestlaptime")),
-                                     default = Dates.Quarter(1), output_field = DurationField()))
+                                     default = Dates.Quarter(1), output_field = PormG.Models.DurationField()))
 
 # ✗ before: a sub-microsecond default reached the server as text it refused
 default = Dates.Nanosecond(1500)

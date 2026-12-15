@@ -60,7 +60,9 @@ end
         # == 101` would hold on db_sl even with the resync_sequences() call above deleted. Real
         # SQLite regression coverage for resync_sequences() itself (via corrupt-then-repair on an
         # AUTOINCREMENT column, which SQLite's own bookkeeping can't spontaneously reproduce) lives
-        # in test/unit/test_resync_sequences.jl.
+        # in test/unit/test_resync_sequences.jl. MySQL is in the same position: `resync_sequences` is a
+        # no-op there (#1266), and after the `reset_auto_increment!` above InnoDB moves its counter
+        # past the explicit key by itself, so db_my checks InnoDB here, not PormG (#1937).
         auto_check = M.Db_column_pk_scratch.objects.create("label" => "auto-check")
         @test auto_check[:code] == 101
         M.Db_column_pk_scratch.objects.filter("code" => 101).delete()

@@ -1087,7 +1087,10 @@ end
         #    assertion holds even with the resync_sequences() call above deleted. Real SQLite
         #    regression coverage for resync_sequences() itself lives in
         #    test/unit/test_resync_sequences.jl (via corrupt-then-repair on an AUTOINCREMENT
-        #    column, which SQLite's own bookkeeping can't spontaneously reproduce).
+        #    column, which SQLite's own bookkeeping can't spontaneously reproduce). MySQL is in the
+        #    same position: `resync_sequences` is a no-op there (#1266), and after the
+        #    `reset_auto_increment!` above InnoDB moves its counter past step 1's key by itself, so
+        #    db_my checks InnoDB here, not PormG (#1937).
         resync_sequences(M.Status)
         next_row = M.Status.objects.create("status" => "Seq Check (#30)")
         created_pk[] = next_row[:statusid]

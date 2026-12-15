@@ -22,7 +22,7 @@ refused with "'range' operator requires exactly 2 values, got 2", whatever the t
 | a quarter beside a month, `(Quarter(1), Month(6))`, or a `CompoundPeriod` of months and quarters | the same `FilterError` | the range over the months, `(Month(3), Month(6))` (#1877): over an interval alias or expression it filters on PostgreSQL; against a `DurationField` column, and on SQLite and MySQL, it is refused as any month is |
 
 **A `Quarter` default under a declared interval (PostgreSQL).** `Case(…; default = Quarter(1), output_field =
-DurationField())` rendered `ELSE $n::interval` binding `Quarter(1)`, and the server refused `1 quarter` as
+PormG.Models.DurationField())` rendered `ELSE $n::interval` binding `Quarter(1)`, and the server refused `1 quarter` as
 interval input when the statement ran (`StatementError`, SQLSTATE 22007). It now binds the quarter as the months it is
 (#1877): `ELSE $n::interval` binding `Month(3)`, and the column reads back as three months. The same holds for a
 quarter in a `CompoundPeriod` or an `Interval`, under `output_field = "interval"` or a sized `"interval(3)"`, and for a

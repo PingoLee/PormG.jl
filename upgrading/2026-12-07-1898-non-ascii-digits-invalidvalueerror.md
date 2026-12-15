@@ -1,7 +1,7 @@
 ## A duration or datetime string with non-ASCII digits raises `InvalidValueError`, not a raw `ArgumentError` (#1898)
 
 - **Version**: Unreleased
-- **PormG ref**: #1898 ; `src/Models.jl` (`_duration_string_nanoseconds`, `validate_timezone`, `normalize_sqlite_datetime_string` (removed by #1927: the write grammar `parse_timestamp_text` and the SQLite reader `read_zoned_timestamp` replace it), `format_number_sql`, `format_date_sql`), `src/querybuilder/value_validation.jl`, `src/models/pg_array.jl` (`_PG_TIMESTAMP_TEXT`, `_pg_timestamp_parts`); the readers of stored text in `src/Dialect.jl` (`_SQLITE_NAIVE_TS`, `_SQLITE_INTERVAL`, `_MYSQL_DATETIME_TEXT`, `_MYSQL_TIME_TEXT`, `_parse_sqlite_date`, `_parse_sqlite_time`) and `ext/PormGMySQLExt.jl` (`_DECIMAL_TEXT`)
+- **PormG ref**: #1898 ; `src/Models.jl` (`_duration_string_nanoseconds`, `validate_timezone`, `normalize_sqlite_datetime_string`, which #1927 removed for the write grammar `parse_timestamp_text` and the SQLite reader `read_zoned_timestamp`; `format_number_sql`, `format_date_sql`), `src/querybuilder/value_validation.jl`, `src/models/pg_array.jl` (`_PG_TIMESTAMP_TEXT`, `_pg_timestamp_parts`); the readers of stored text in `src/Dialect.jl` (`_SQLITE_NAIVE_TS`, `_SQLITE_INTERVAL`, `_MYSQL_DATETIME_TEXT`, `_MYSQL_TIME_TEXT`, `_parse_sqlite_date`, `_parse_sqlite_time`) and `ext/PormGMySQLExt.jl` (`_DECIMAL_TEXT`)
 - **Recorded**: 2026-12-07
 - **Severity**: behavior change. A different error type, or a different message, for a string with non-ASCII digits;
   two such strings that were accepted are refused; a stored value with non-ASCII digits reads back as its text. No

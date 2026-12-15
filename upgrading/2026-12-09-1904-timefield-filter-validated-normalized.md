@@ -11,7 +11,7 @@
 
 `TimeField` has its own formatter, `format_time_sql`. A value is a `Time`, or a time-of-day string
 (`HH:MM`, or `HH:MM:SS` with up to nine fraction digits, ASCII digits; read by PormG's own parser, since
-`Dates.Time` takes at most three), and it is bound as the text `string(::Time)` gives: `"9:30"`,
+`Dates.Time` takes at most three fraction digits), and it is bound as the text `string(::Time)` gives: `"9:30"`,
 `"09:30"` and `"09:30:00.000"` are all `"09:30:00"`. Anything else is refused with `InvalidValueError`, located on the
 field, never quoting the value.
 

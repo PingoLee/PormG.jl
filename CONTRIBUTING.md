@@ -145,10 +145,14 @@ records that testset as skipped.
 **A single integration file is a valid target.** Most `test/integration/test_*.jl` open with
 `if !isdefined(Main, :PormG) include("common_setup.jl") end`, so naming one file runs it against the
 already-seeded database and skips the DDL bootstrap and fixture reseed `runtests.jl` repeats every
-time. Concurrent runs against `db_2` queue on a PostgreSQL advisory lock taken in `common_setup.jl`,
-and runs against `db_my` on a MySQL `GET_LOCK` taken there too (`PORMG_TEST_LOCK_WAIT=<secs>` bounds
-the wait, default 900; `PORMG_TEST_LOCK=0` opts out); SQLite is exempt because `f1.sqlite` is per
-checkout.
+time. On a database whose F1 tables are empty or missing, a single file stops at once with the
+command that seeds it (#1933); a file that reads no F1 row (the migration bootstrap, the seeder, the
+migration files that work on scratch tables, MySQL's own files) defines `PORMG_F1_NOT_READ` and runs
+anyway. Run alone, `test_migration_bootstrap.jl`, which empties the selected database, rebuilds and
+reseeds it as its process ends, so it is also the quickest way to seed one. Concurrent runs against
+`db_2` queue on a PostgreSQL advisory lock taken in `common_setup.jl`, and runs against `db_my` on a
+MySQL `GET_LOCK` taken there too (`PORMG_TEST_LOCK_WAIT=<secs>` bounds the wait, default 900;
+`PORMG_TEST_LOCK=0` opts out); SQLite is exempt because `f1.sqlite` is per checkout.
 
 **First-call latency.** A change to the query build, the reads or the writes reports what a fresh
 process pays for its first calls, base against branch, with one driver loaded and with more than one:

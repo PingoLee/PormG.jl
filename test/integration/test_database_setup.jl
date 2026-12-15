@@ -1,3 +1,6 @@
+# This file clears the F1 tables and seeds them, so it is the one to run on an empty database:
+# `common_setup.jl` does not refuse an empty F1 fixture for it (#1933).
+isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 if !isdefined(Main, :PormG)
     include("common_setup.jl")
 end

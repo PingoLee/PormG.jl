@@ -6,6 +6,9 @@
 # Raw SQL throughout, deliberately: the feature under test IS the driver layer, and no model query
 # renders for MySQL until phase 2. Every table this file creates is named `pormg_my_phase1_*` and is
 # dropped at the end. On another engine the whole file is skipped (`only_on`).
+# This file makes its own tables and reads no F1 row, so it runs on an empty database: `common_setup.jl`
+# does not refuse an empty F1 fixture for it (#1933).
+isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 if !isdefined(Main, :PormG)
     include("common_setup.jl")
 end

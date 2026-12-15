@@ -18,6 +18,9 @@
 #             PostgreSQL using adapter-neutral introspection helpers.
 # ==============================================================================
 
+# This file empties the selected database and rebuilds it, so it reads no F1 row: `common_setup.jl`
+# does not refuse an empty F1 fixture for it (#1933).
+isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 if !isdefined(Main, :reset_database!)
   include("common_migration_setup.jl")
 end
@@ -31,6 +34,49 @@ using OrderedCollections
 edge_fetch(pool, sql::AbstractString, args...; kw...) =
   PormG.ConnectionPool.fetch(pool, engine_sql(sql; conn = pool), args...; kw...)
 edge_migrate(args...; kw...) = migrate(args...; atomic = false, kw...)
+
+# ─── Run on its own, this file restores the F1 fixture (#1933) ───────────────
+# Phase A, B and the final reactivation reset the SELECTED database (`reset_database!`), and the file
+# ends with the real schema and no rows. In `runtests.jl` the next file, `test_database_setup.jl`,
+# seeds the F1 data again. Run alone, nothing did, and every single-file run after it read an empty
+# database: db_2 was found that way on 2026-12-14 (#1933). So a run of this file on its own rebuilds
+# the schema from the models and reseeds the F1 data when the process ends. `atexit` rather than a
+# closing statement because a failing top-level `@testset` ends the script, and the restore is owed
+# then most of all. It is registered after PormG's own exit hook, so it runs before the pools close.
+# An interactive session that `include`s this file gets the restore when it quits. A restore that fails
+# prints its error and exits 1, even after tests that passed. A Ctrl-C skips it (the hook sees a signal's
+# code, 128 or more: measured 128 for a SIGINT on Julia 1.13, though the process then exits 130): the run
+# was asked to stop, and the next single-file run stops at `common_setup.jl`'s empty-fixture check,
+# which names the command that seeds.
+function restore_selected_db_and_f1!()
+  reset_database!(PormG.config[PORMG_DB_FOLDER])
+  Base.invokelatest(reload_config_and_models!)
+  Base.invokelatest(makemigrations, PORMG_DB_FOLDER; interactive = false)
+  Base.invokelatest(edge_migrate, PORMG_DB_FOLDER; interactive = false, destructive = true)
+  Base.invokelatest(reload_config_and_models!)
+  Base.include(Main, joinpath(@__DIR__, "test_database_setup.jl"))
+  return nothing
+end
+function _restore_at_exit(code::Integer)
+  if code >= 128
+    println(stderr, "test_migration_bootstrap.jl was interrupted: the F1 fixture on $(PORMG_DB_FOLDER) is not " *
+                    "restored (#1933). Seed it with\n    $(F1_RESEED_COMMAND)")
+    return nothing
+  end
+  try
+    restore_selected_db_and_f1!()
+  catch e
+    e isa InterruptException && rethrow()
+    showerror(stderr, e, catch_backtrace())
+    println(stderr, "\ntest_migration_bootstrap.jl could not restore the F1 fixture on $(PORMG_DB_FOLDER) (#1933). " *
+                    "Seed it with the whole suite:\n    $(_f1_command("runtests.jl"))")
+    exit(1)   # an exit hook may set the exit code: a run that leaves the fixture broken does not exit 0
+  end
+  return nothing
+end
+if !isdefined(Main, :PORMG_FULL_SUITE)
+  atexit(_restore_at_exit)
+end
 
 # ─── Phase A: Migration Preflight ────────────────────────────────────────────
 # Goal: prove the migration engine can start from an empty selected DB,

@@ -5926,7 +5926,7 @@ function process_class_fields!(fields_dict::Dict{Symbol, Any},
           false
         end
         if recovered
-          reason = _one_line(sprint(showerror, e), 160)
+          reason = _reason_text(sprint(showerror, e))
           # Name only what was actually there. The blanket "choices and default … the enumeration
           # is not enforced" claimed an enumeration on fields that had none — an over-long `default`
           # on a plain CharField recovers through this same path.
@@ -5937,7 +5937,7 @@ function process_class_fields!(fields_dict::Dict{Symbol, Any},
                                              " while Django still declares one."
           @warn "import: field option rejected; field imported without it" class=class_label field=field_name dropped=dropped reason=reason
           push!(markers, "# PormG: field '$(field_name)' on '$(class_label)' — $(dropped) rejected " *
-                         "and dropped: $(reason).$(tail)")
+                         "and dropped: $(rstrip(reason, '.')).$(tail)")
           continue
         end
       end
@@ -5970,7 +5970,7 @@ function process_class_fields!(fields_dict::Dict{Symbol, Any},
         end
         recovered = cleared !== nothing
         if recovered
-          reason = _one_line(sprint(showerror, e), 160)
+          reason = _reason_text(sprint(showerror, e))
           dropped = join(vcat(["`$(_django_option_name(k, default_from_db_default))` (from `$(n)`)"
                                for (k, n) in resolved_from_name],
                               ["the element's `$(_django_option_name(k, element_default_from_db_default))` (from `$(n)`)"
@@ -7260,6 +7260,24 @@ parse is a catastrophic outcome for a guard this cheap.
 """
 _one_line(s::AbstractString, limit::Int = 120)::String =
   String(first(strip(replace(s, r"\s+" => " ")), limit))
+
+# The longest a refusal's text runs in a warning's `reason` or a `# PormG:` marker (#1933). It holds
+# the longest refusal a field constructor raises, the timestamp-shape one (#1932, about 300
+# characters), with room to spare; the cap stays because a refusal can quote the value it refused.
+const _REASON_LIMIT = 480
+
+"""
+    _reason_text(s) -> String
+
+A refusal's text as one line, for a warning's `reason` and the marker that repeats it: `_one_line` at
+`_REASON_LIMIT` characters, and a cut, when there is one, ends in `…` so a reader knows the sentence
+goes on. It used to be `_one_line(…, 160)`, which stopped #1932's timestamp refusals mid-sentence (#1933).
+"""
+function _reason_text(s::AbstractString)::String
+  line = _one_line(s, _REASON_LIMIT + 1)
+  length(line) <= _REASON_LIMIT && return line
+  return String(first(line, _REASON_LIMIT - 1)) * "…"
+end
 
 # Every `# PormG:` marker reaches the generated file through this, as ONE line. A marker is a `#`
 # comment, so a line break inside it would end the comment and turn the rest of the text into code

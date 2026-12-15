@@ -531,6 +531,45 @@ if get(ENV, "PORMG_TEST_VERBOSE", "0") ∉ ("1", "true")
     Logging.global_logger(QuietIntegrationLogger(Logging.ConsoleLogger(stderr, Logging.Warn)))
 end
 
+# ── A single file needs the F1 fixture seeded (#1933) ────────────────────────────────────────────
+# A test file run on its own reads the database as it finds it: `runtests.jl` seeds the F1 data
+# (`test_database_setup.jl`) and a single file does not. On an empty database, a test that reads the
+# fixture fails far from the cause, or passes on no rows, which is worse. db_2 was found that way on
+# 2026-12-14, emptied by a file run alone (#1933). So a single-file run stops here, naming the command
+# that seeds the database, when the F1 tables hold no rows or do not exist.
+#
+# Two kinds of run skip the check, each saying so before it includes this file: `runtests.jl`
+# (`PORMG_FULL_SUITE`), which seeds the data itself, and a file that makes its own tables and reads no F1
+# row (`PORMG_F1_NOT_READ`): the migration bootstrap, the seeder, MySQL's own files.
+const F1_RESEED_COMMAND = "PORMG_DB=$(PORMG_DB_FOLDER) julia -t " *
+    by_engine(postgres = "auto", sqlite = "1", mysql = "auto") *
+    " --project=test/integration test/integration/runtests.jl"
+
+# The F1 tables a single file most often reads, with their rows, or `-1` for a table the database does
+# not have. A missing table is the driver's error, which PormG raises as a `DatabaseError`.
+function f1_fixture_counts()::Vector{Pair{String,Int}}
+    out = Pair{String,Int}[]
+    for (name, model) in (("driver", M.Driver), ("race", M.Race), ("result", M.Result), ("constructor", M.Constructor))
+        n = try
+            model.objects.count()
+        catch e
+            e isa PormG.DatabaseError || rethrow()
+            -1
+        end
+        push!(out, name => Int(n))
+    end
+    return out
+end
+
+if !isdefined(Main, :PORMG_FULL_SUITE) && !isdefined(Main, :PORMG_F1_NOT_READ)
+    let empty = [n < 0 ? "$(t) (no such table)" : "$(t) (0 rows)" for (t, n) in f1_fixture_counts() if n <= 0]
+        isempty(empty) || error("The F1 fixture on $(PORMG_DB_FOLDER) is not seeded: $(join(empty, ", ")). A test " *
+            "file run on its own reads the F1 data that `runtests.jl` seeds, so seed it first (this runs the " *
+            "whole suite):\n    $(F1_RESEED_COMMAND)\n(#1933; a file that reads no F1 row defines " *
+            "`PORMG_F1_NOT_READ` before including common_setup.jl.)")
+    end
+end
+
 
 # $env:PORMG_DB="db_sl"; 
 # export PORMG_DB=db_sl

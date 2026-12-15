@@ -1,5 +1,10 @@
 # 1. Load the common environment (env, config, pool, models, shared helpers)
 # julia -t auto --project=test/integration test/integration/runtests.jl
+#
+# `PORMG_FULL_SUITE` says this run seeds the F1 data itself (test_database_setup.jl, below), so
+# `common_setup.jl` does not refuse a database that is empty before it, and the migration bootstrap
+# leaves the reseed to that file (#1933).
+const PORMG_FULL_SUITE = true
 include("common_setup.jl")
 
 # Every engine runs this file: PostgreSQL (`db_2`), SQLite (`db_sl`, `-t 1`) and MySQL (`db_my`, #1130). MySQL's own

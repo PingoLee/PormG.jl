@@ -8,6 +8,9 @@
 # phase 4, so there is no ORM way to make them yet, and they are dropped at the end. The models are this
 # file's own, on their own connection key over the suite's MySQL pool. On another engine the whole file
 # is skipped (`only_on`).
+# This file makes its own tables and reads no F1 row, so it runs on an empty database: `common_setup.jl`
+# does not refuse an empty F1 fixture for it (#1933).
+isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 if !isdefined(Main, :PormG)
     include("common_setup.jl")
 end

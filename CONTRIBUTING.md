@@ -145,7 +145,11 @@ records that testset as skipped.
 **A single integration file is a valid target.** Most `test/integration/test_*.jl` open with
 `if !isdefined(Main, :PormG) include("common_setup.jl") end`, so naming one file runs it against the
 already-seeded database and skips the DDL bootstrap and fixture reseed `runtests.jl` repeats every
-time. Concurrent runs against `db_2` queue on a PostgreSQL advisory lock taken in `common_setup.jl`,
+time. On a database whose F1 tables are empty or missing, a single file stops at once with the
+command that seeds it (#1933); the files that make their own tables (the migration bootstrap, the
+seeder, MySQL's own files) define `PORMG_F1_NOT_READ` and run anyway. Run alone,
+`test_migration_bootstrap.jl`, which empties the selected database, rebuilds and reseeds it as its
+process ends. Concurrent runs against `db_2` queue on a PostgreSQL advisory lock taken in `common_setup.jl`,
 and runs against `db_my` on a MySQL `GET_LOCK` taken there too (`PORMG_TEST_LOCK_WAIT=<secs>` bounds
 the wait, default 900; `PORMG_TEST_LOCK=0` opts out); SQLite is exempt because `f1.sqlite` is per
 checkout.

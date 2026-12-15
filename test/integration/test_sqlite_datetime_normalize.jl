@@ -1,6 +1,9 @@
 # Minimal regression test for SQLite DateTimeField normalization (Option 2).
 # Run with: $env:PORMG_DB="db_sl"; julia -t 1 --project=test/integration test/integration/test_sqlite_datetime_normalize.jl
 
+# This file makes its own tables and reads no F1 row, so it runs on an empty database: `common_setup.jl`
+# does not refuse an empty F1 fixture for it (#1933).
+isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 include(joinpath(@__DIR__, "common_setup.jl"))
 using Dates, TimeZones, Test
 

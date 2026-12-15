@@ -18,6 +18,9 @@
 #             PostgreSQL using adapter-neutral introspection helpers.
 # ==============================================================================
 
+# This file empties the selected database and rebuilds it, so it reads no F1 row: `common_setup.jl`
+# does not refuse an empty F1 fixture for it (#1933).
+isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 if !isdefined(Main, :reset_database!)
   include("common_migration_setup.jl")
 end
@@ -31,6 +34,28 @@ using OrderedCollections
 edge_fetch(pool, sql::AbstractString, args...; kw...) =
   PormG.ConnectionPool.fetch(pool, engine_sql(sql; conn = pool), args...; kw...)
 edge_migrate(args...; kw...) = migrate(args...; atomic = false, kw...)
+
+# ─── Run on its own, this file restores the F1 fixture (#1933) ───────────────
+# Phase A, B and the final reactivation reset the SELECTED database (`reset_database!`), and the file
+# ends with the real schema and no rows. In `runtests.jl` the next file, `test_database_setup.jl`,
+# seeds the F1 data again. Run alone, nothing did, and every single-file run after it read an empty
+# database: db_2 was found that way on 2026-12-14 (#1933). So a run of this file on its own rebuilds
+# the schema from the models and reseeds the F1 data when the process ends. `atexit` rather than a
+# closing statement because a failing top-level `@testset` ends the script, and the restore is owed
+# then most of all. It is registered after PormG's own exit hook, so it runs before the pools close.
+# An interactive session that `include`s this file gets the restore when it quits.
+function restore_selected_db_and_f1!()
+  reset_database!(PormG.config[PORMG_DB_FOLDER])
+  Base.invokelatest(reload_config_and_models!)
+  Base.invokelatest(makemigrations, PORMG_DB_FOLDER; interactive = false)
+  Base.invokelatest(edge_migrate, PORMG_DB_FOLDER; interactive = false, destructive = true)
+  Base.invokelatest(reload_config_and_models!)
+  Base.include(Main, joinpath(@__DIR__, "test_database_setup.jl"))
+  return nothing
+end
+if !isdefined(Main, :PORMG_FULL_SUITE)
+  atexit(restore_selected_db_and_f1!)
+end
 
 # ─── Phase A: Migration Preflight ────────────────────────────────────────────
 # Goal: prove the migration engine can start from an empty selected DB,

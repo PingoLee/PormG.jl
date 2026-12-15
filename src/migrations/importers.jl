@@ -5937,7 +5937,7 @@ function process_class_fields!(fields_dict::Dict{Symbol, Any},
                                              " while Django still declares one."
           @warn "import: field option rejected; field imported without it" class=class_label field=field_name dropped=dropped reason=reason
           push!(markers, "# PormG: field '$(field_name)' on '$(class_label)' — $(dropped) rejected " *
-                         "and dropped: $(reason).$(tail)")
+                         "and dropped: $(rstrip(reason, '.')).$(tail)")
           continue
         end
       end

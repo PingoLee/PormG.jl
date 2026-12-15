@@ -4101,7 +4101,7 @@ end
 # What: `models.DateTimeField(default="2009-02-30 14:00")` and `default="not a timestamp"` on an F1 race, which the
 #   field's constructor refuses, so #342's retry drops the default and writes a `# PormG:` marker with the reason.
 # Expected: the marker carries the constructor's refusal whole, ending with the timestamp grammar's own message, and
-#   then the marker's tail sentence.
+#   then the marker's tail sentence, with one period between them (the refusal's own, not a second one).
 # Why: the reason was cut at 160 characters (`_one_line(…, 160)`), and #1932's timestamp refusals run to 210 and 300,
 #   so the marker stopped in the middle of the sentence that says what PormG reads.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -4122,7 +4122,10 @@ class Race(models.Model):
             @test marker !== nothing
             marker === nothing && continue
             # The reason, then the marker's own `.` and sentence: the refusal is whole, not cut before its last word.
-            @test (fld, occursin(msg * ". The column is real", marker.captures[1])) == (fld, true)
+            # The refusal ends in its own period, which the marker drops for its own: one period, not `0-59..`.
+            @test endswith(msg, '.')
+            @test (fld, occursin(rstrip(msg, '.') * ". The column is real", marker.captures[1])) == (fld, true)
+            @test (fld, occursin(".. The column", marker.captures[1])) == (fld, false)
             @test !occursin('…', marker.captures[1])
         end
     finally

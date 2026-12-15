@@ -4095,3 +4095,37 @@ class Race(models.Model):
         cleanup_import_test!(config_key, db_dir_existed)
     end
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Django Importer: a rejected default's marker carries the whole reason (#1933)
+# What: `models.DateTimeField(default="2009-02-30 14:00")` and `default="not a timestamp"` on an F1 race, which the
+#   field's constructor refuses, so #342's retry drops the default and writes a `# PormG:` marker with the reason.
+# Expected: the marker carries the constructor's refusal whole, ending with the timestamp grammar's own message, and
+#   then the marker's tail sentence.
+# Why: the reason was cut at 160 characters (`_one_line(…, 160)`), and #1932's timestamp refusals run to 210 and 300,
+#   so the marker stopped in the middle of the sentence that says what PormG reads.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "Django importer: a rejected default's marker carries the whole reason (#1933)" begin
+    source = """
+from django.db import models
+
+class Race(models.Model):
+    name = models.CharField(max_length=255)
+    start_at = models.DateTimeField(default="2009-02-30 14:00")
+    finish_at = models.DateTimeField(default="not a timestamp")
+"""
+    generated, config_key, db_dir_existed = import_django_source(source; output_file = "reason_1933.jl")
+    try
+        plain = replace(generated, r"\e\[[0-9;]*m" => "")
+        for (fld, msg) in (("start_at", PormG.Models._TS_FIELDS_MESSAGE), ("finish_at", PormG.Models._TS_SHAPE_MESSAGE))
+            marker = match(Regex("# PormG: field '$(fld)' on 'Race' — `default` rejected and dropped: ([^\\n]*)"), plain)
+            @test marker !== nothing
+            marker === nothing && continue
+            # The reason, then the marker's own `.` and sentence: the refusal is whole, not cut before its last word.
+            @test (fld, occursin(msg * ". The column is real", marker.captures[1])) == (fld, true)
+            @test !occursin('…', marker.captures[1])
+        end
+    finally
+        cleanup_import_test!(config_key, db_dir_existed)
+    end
+end

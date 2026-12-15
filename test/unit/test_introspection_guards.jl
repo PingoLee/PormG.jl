@@ -2686,3 +2686,27 @@ end
     @test got == PormG.LiteralDefault(utc) && isempty(reasons)
   end
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A dropped default's warning carries the whole reason (#1933)
+# What: the reason of the dropped-default warning (`_default_or_drop`) for a default the timestamp grammar refuses,
+#   for the two long refusals: a text that is not the shape (the longest refusal, ~300 characters) and a date that
+#   does not exist (~210).
+# Expected: the warning's `reason` is the constructor's refusal whole, ending with the grammar's own message.
+# Why: the reason was cut at 160 characters (`_one_line(…, 160)`), and #1932's refusals are longer, so the warning
+#   stopped in the middle of the very sentence that says what PormG reads.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a dropped default's warning carries the whole reason (#1933)" begin
+  for (raw, msg) in (("'٢٠٢٤-05-06 07:08:09+00:00'", PormG.Models._TS_SHAPE_MESSAGE),
+                     ("'2024-02-30 07:08:09+00:00'", PormG.Models._TS_FIELDS_MESSAGE))
+    got, reasons = _drop1929(raw)
+    @test got == PormG.NoDefault()
+    reason = replace(only(reasons), r"\e\[[0-9;]*m" => "")
+    @test (raw, endswith(reason, msg)) == (raw, true)
+    @test !occursin('…', reason)
+  end
+  # A text longer than the limit is still cut, and the cut is visible.
+  long = PormG.Migrations._reason_text("x"^(PormG.Migrations._REASON_LIMIT + 50))
+  @test length(long) == PormG.Migrations._REASON_LIMIT && endswith(long, "…")
+  @test PormG.Migrations._reason_text("a\n  b\tc") == "a b c"
+end

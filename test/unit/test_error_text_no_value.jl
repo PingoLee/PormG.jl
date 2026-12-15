@@ -152,7 +152,7 @@ end
 # instead. A reviewed exception (an error whose text is known not to carry user data) carries
 # `# log-error-text-ok: <why>` on one of the call's lines.
 # The scan reads the call's own text only: text rendered into a local first and logged by name
-# (importers.jl's `reason = _one_line(sprint(showerror, e), 160)`) is out of its sight.
+# (importers.jl's `reason = _reason_text(sprint(showerror, e))`) is out of its sight.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Names an exception goes by in this code base: `e`, `err`, `ex`, `exception`, and `<what>_err` /

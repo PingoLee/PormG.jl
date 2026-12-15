@@ -169,11 +169,12 @@ function _field_or_drop_default(build::Function, table_name, column_name, defaul
     # `field_type` is the PUBLIC spelling — the struct is `sCharField`, the name a user declares is
     # `CharField`, and naming a type they cannot type is no help. Same `x[2:end]` strip as
     # `Model_to_str`'s own render-failure warning (Models.jl) and `querybuilder/types.jl`.
-    # `reason` carries the constructor's own complaint, using importers.jl's `_one_line` — the
-    # SAME call that file's twin degrade warning makes (`reason = _one_line(sprint(showerror, e),
-    # 160)`). Both files are included into `Migrations`, so it needs no import. Without it the
-    # warning says a default was dropped but never why.
-    @warn _DEFAULT_DROPPED_MESSAGE table = string(table_name) column = string(column_name) default = string(default_val) field_type = string(nameof(typeof(field)))[2:end] reason = _one_line(sprint(showerror, e), 160)  # log-error-text-ok: a column-default parse failure, from the schema
+    # `reason` carries the constructor's own complaint, whole, through importers.jl's `_reason_text`
+    # — the SAME call that file's twin degrade warning makes (`reason = _reason_text(sprint(showerror,
+    # e))`; a 160-character cut stopped #1932's timestamp refusals mid-sentence, #1933). Both files are
+    # included into `Migrations`, so it needs no import. Without it the warning says a default was
+    # dropped but never why.
+    @warn _DEFAULT_DROPPED_MESSAGE table = string(table_name) column = string(column_name) default = string(default_val) field_type = string(nameof(typeof(field)))[2:end] reason = _reason_text(sprint(showerror, e))  # log-error-text-ok: a column-default parse failure, from the schema
     return field
   end
 end
@@ -369,7 +370,7 @@ function _default_or_drop(table_name, probe::ColumnSpec, raw,
     _coerce_default(cleaned, probe.type)
   catch e
     (e isa InterruptException || e isa StackOverflowError) && rethrow()
-    @warn _DEFAULT_DROPPED_MESSAGE table = string(table_name) column = probe.name default = string(cleaned) field_type = _inspectdb_field_name(probe, table_name, conn) reason = _one_line(sprint(showerror, e), 160)  # log-error-text-ok: a column-default parse failure, from the schema
+    @warn _DEFAULT_DROPPED_MESSAGE table = string(table_name) column = probe.name default = string(cleaned) field_type = _inspectdb_field_name(probe, table_name, conn) reason = _reason_text(sprint(showerror, e))  # log-error-text-ok: a column-default parse failure, from the schema
     return NoDefault()
   end
   return value === nothing ? NoDefault() : _literal_default(value)

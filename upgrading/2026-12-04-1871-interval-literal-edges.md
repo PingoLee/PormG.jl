@@ -49,12 +49,12 @@ whole number of microseconds (it is refused now).
 # ✗ before: a quarter default failed when the statement ran, so it was written in months by hand
 q = M.Result.objects
 q.values("resultid", "slack" => Case(When("statusid" => 1, then = F("fastestlaptime")),
-                                     default = Dates.Month(3), output_field = DurationField()))
+                                     default = Dates.Month(3), output_field = PormG.Models.DurationField()))
 
 # ✓ after: a quarter is three months; either spelling builds and reads back the same
 q = M.Result.objects
 q.values("resultid", "slack" => Case(When("statusid" => 1, then = F("fastestlaptime")),
-                                     default = Dates.Quarter(1), output_field = DurationField()))
+                                     default = Dates.Quarter(1), output_field = PormG.Models.DurationField()))
 
 # ✗ before: a sub-microsecond default reached the server as text it refused
 default = Dates.Nanosecond(1500)

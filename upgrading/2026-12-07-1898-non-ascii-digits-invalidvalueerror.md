@@ -1,7 +1,7 @@
 ## A duration or datetime string with non-ASCII digits raises `InvalidValueError`, not a raw `ArgumentError` (#1898)
 
 - **Version**: Unreleased
-- **PormG ref**: #1898 ; `src/Models.jl` (`_duration_string_nanoseconds`, `validate_timezone`, `normalize_sqlite_datetime_string`, `format_number_sql`, `format_date_sql`), `src/querybuilder/value_validation.jl`, `src/models/pg_array.jl` (`_PG_TIMESTAMP_TEXT`, `_pg_timestamp_parts`); the readers of stored text in `src/Dialect.jl` (`_SQLITE_NAIVE_TS`, `_SQLITE_INTERVAL`, `_MYSQL_DATETIME_TEXT`, `_MYSQL_TIME_TEXT`, `_parse_sqlite_date`, `_parse_sqlite_time`) and `ext/PormGMySQLExt.jl` (`_DECIMAL_TEXT`)
+- **PormG ref**: #1898 ; `src/Models.jl` (`_duration_string_nanoseconds`, `validate_timezone`, `normalize_sqlite_datetime_string` (removed by #1927: the write grammar `parse_timestamp_text` and the SQLite reader `read_zoned_timestamp` replace it), `format_number_sql`, `format_date_sql`), `src/querybuilder/value_validation.jl`, `src/models/pg_array.jl` (`_PG_TIMESTAMP_TEXT`, `_pg_timestamp_parts`); the readers of stored text in `src/Dialect.jl` (`_SQLITE_NAIVE_TS`, `_SQLITE_INTERVAL`, `_MYSQL_DATETIME_TEXT`, `_MYSQL_TIME_TEXT`, `_parse_sqlite_date`, `_parse_sqlite_time`) and `ext/PormGMySQLExt.jl` (`_DECIMAL_TEXT`)
 - **Recorded**: 2026-12-07
 - **Severity**: behavior change. A different error type, or a different message, for a string with non-ASCII digits;
   two such strings that were accepted are refused; a stored value with non-ASCII digits reads back as its text. No
@@ -22,7 +22,7 @@ by the formatter's located `InvalidValueError`, on every engine:
 | a PostgreSQL array literal string with such a timestamp element, `create("stamps" => "{\"2024-01-01 00:00:00.٥\"}")` | `ArgumentError` | `InvalidValueError`, "A String value is not a valid timestamptz array element." |
 | the same duration or datetime string in a `create` or `update` | `InvalidValueError`, "… the value could not be formatted (ArgumentError)" | `InvalidValueError` with the formatter's message ("The duration is invalid. …", "Not a timestamp PormG reads: …") |
 | … in a `bulk_insert` or `bulk_update` | `InvalidValueError`, "The value from column fastestlaptime can't be formatted (ArgumentError)." | `InvalidValueError`, "… The duration is invalid. Accepted formats: … (from column fastestlaptime)." |
-| a `TimeField` write of `"٠١:٠٠"` | `InvalidValueError`, "… the value could not be formatted (ArgumentError)" | `InvalidValueError`, "… invalid time format" |
+| a `TimeField` write of `"٠١:٠٠"` | `InvalidValueError`, "… the value could not be formatted (ArgumentError)" | `InvalidValueError`, "… invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fffffffff" (#1904) |
 | a datetime whose sub-millisecond digits are non-ASCII, `create("updated" => "2024-01-01T00:00:00.123٤٥")` | accepted: the digits were dropped and `2024-01-01T00:00:00.123` written | `InvalidValueError`, "Not a timestamp PormG reads: …" |
 | a PostgreSQL array literal with non-ASCII bounds, `"[٠:٢]={1,2,3}"` | accepted: the bounds were dropped and `{1,2,3}` written | `InvalidValueError`, "Invalid PostgreSQL array literal: it must start with `{`" |
 

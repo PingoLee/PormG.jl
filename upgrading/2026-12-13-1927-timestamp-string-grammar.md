@@ -51,9 +51,10 @@ that refuses a literal `db_default` (#1033) suggests such a text as `default = "
 `db_default = (postgres = "'2024-01-01 00:00:00'::timestamp",)` was told to "declare the value as `default`" and is now
 told `default = "2024-01-01 00:00:00"`, as the `T` spelling always was.
 
-**SQLite reads** of a stored text take a fixed-width grammar: `yyyy-mm-dd`, `T` or a space, `HH:MM:SS`, an optional
-`.` and 1 to 12 digits, then `Z`, `±hh:mm`, `±hhmm` or `±hh` in range. PormG's own text and Django's stored naive
-text are read as before. Texts no PormG version writes read differently:
+**SQLite reads** of a stored text with an offset take a fixed-width grammar: `yyyy-mm-dd`, `T` or a space,
+`HH:MM:SS`, an optional `.` and 1 to 12 digits, then `Z`, `±hh:mm`, `±hhmm` or `±hh` in range. PormG's own text is
+read as before, and so is Django's stored naive text (no offset), whatever the length of its fraction. Texts no
+PormG version writes read differently:
 
 | stored text | read before | read now |
 |---|---|---|

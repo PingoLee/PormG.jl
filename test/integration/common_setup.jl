@@ -256,6 +256,17 @@ function drop_scratch_tables!(pool, tables...)
     isempty(left) || error("drop_scratch_tables!: still in the database after the drop: $(join(left, ", "))")
     return nothing
 end
+# - `reset_auto_increment!(pool, table)`: on MySQL, moves the table's `AUTO_INCREMENT` counter back to its largest
+#   key + 1 (`ALTER TABLE … AUTO_INCREMENT = 1`; InnoDB never sets it below that). InnoDB keeps the counter at the
+#   highest value it ever issued, even after the rows are deleted, and `resync_sequences` leaves it alone on MySQL
+#   by design (#1266), so a test that writes explicit keys and then checks the next allocated key would read what
+#   earlier runs left behind when run on its own (#1937). Called before the explicit-key writes, it gives the test the
+#   state a freshly built schema has. Nothing to do on the other engines.
+function reset_auto_increment!(pool, table)
+    by_engine(pool; postgres = false, sqlite = false, mysql = true) || return nothing
+    PormG.ConnectionPool.fetch(pool, engine_sql("""ALTER TABLE "$(table)" AUTO_INCREMENT = 1"""; conn = pool))
+    return nothing
+end
 # - `engine_quote()`: the character the engine quotes an identifier with, for a `Regex` over rendered SQL
 #   that `engine_sql` cannot write (`Regex("JOIN $(Q)driver$(Q)")`).
 engine_quote(; conn = PormG.config[PORMG_DB_FOLDER].connections)::String =

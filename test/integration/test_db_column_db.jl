@@ -39,6 +39,8 @@ end
 # target the PHYSICAL column (regression for the four key-field fixes in #50).
 @testset "db_column: primary key with db_column round-trips (sequence sync)" begin
     M.Db_column_pk_scratch.objects.delete(allow_delete_all=true)
+    # On MySQL the counter stays where earlier runs left it; `auto_check` needs it at MAX(key) + 1 (#1937).
+    reset_auto_increment!(PormG.config[PORMG_DB_FOLDER].connections, "db_column_pk_scratch")
     try
         # Explicit PK value on a row-level write no longer auto-resyncs (#358) — the explicit
         # resync_sequences() call below is what exercises _update_sequence against the db_column

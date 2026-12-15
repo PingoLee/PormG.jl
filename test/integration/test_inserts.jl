@@ -1044,6 +1044,8 @@ end
     created_pk = Ref{Union{Nothing, Int}}(nothing)
     q = M.Status.objects.filter("statusid" => status_id)
     q.exists() && q.delete()
+    # On MySQL the counter stays where earlier runs left it; step 4's exact next key needs it at MAX(key) + 1 (#1937).
+    reset_auto_increment!(PormG.config[PORMG_DB_FOLDER].connections, "status")
 
     try
         # 1. Fresh key → INSERT, created == true, PormGRow returned with the inserted value.

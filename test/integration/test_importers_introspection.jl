@@ -1181,7 +1181,9 @@ end
   M1033 = PormG.Models
   tbl = "pormg_it_1033"
   ddl(sql) = PormG.ConnectionPool.fetch(pool, sql)
-  drop1033!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch; end
+  # `drop_scratch_tables!` (#1410): the name spelled for the engine (a `"…"` name is a string on MySQL), and a
+  # table the drop leaves fails the test instead of outliving the run.
+  drop1033!() = drop_scratch_tables!(pool, tbl)
   pin(s) = NamedTuple{(engine_key(),)}((s,))    # pinned to the engine under test
   cols = Pair{Symbol, Any}[
     :laps     => M1033.IntegerField(null = true, default = 0),
@@ -1246,7 +1248,7 @@ end
   M1929 = PormG.Models
   tbl = "pormg_it_1929"
   ddl(sql) = PormG.ConnectionPool.fetch(pool, sql)
-  drop1929!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch e; e isa InterruptException && rethrow(); end
+  drop1929!() = drop_scratch_tables!(pool, tbl)
   cols = Pair{Symbol, Any}[
     :race_start => M1929.DateTimeField(null = true, default = DateTime(2024, 5, 6, 7, 8, 9)),
     :lap_logged => M1929.DateTimeField(null = true, default = DateTime(2024, 5, 6, 7, 8, 9, 123)),

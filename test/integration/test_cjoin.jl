@@ -479,3 +479,7 @@ end
     @test length(multi_expected) > length(expected)   # the wider filter really is wider
     @test Set((multi |> DataFrame).resultid) == multi_expected
 end
+
+# The file leaves the scratch table as it found it (#1946): the three rows its fixture created go. At top level, so
+# it runs even when a testset above fails.
+M.New_join_position.objects.filter("description__@in" => ["test 1", "test 2", "test 3"]).delete()

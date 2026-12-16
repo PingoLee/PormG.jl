@@ -476,3 +476,8 @@ end
     end
   end
 end
+
+# The file leaves the scratch table as it found it (#1946): the row the update-binding check wrote (id 500) and the
+# injection payload's row go. At top level, so it runs even when a testset above fails.
+M.Just_a_test_deletion.objects.filter("id" => 500).delete()
+M.Just_a_test_deletion.objects.filter("name" => "Robert'); DROP TABLE users; --").delete()

@@ -803,3 +803,97 @@ end
           (@info "the invalidation total left its window" total; false)
   end
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# What: in two fresh processes that load PormG and LibPQ, the compiled instances of two call sites #1930 cut that hold
+#   valid native code: `QueryBuilder._unsupported_compare_operand` (its accepted-types text, a `string` over a
+#   `Vector{Any}`) and `QueryBuilder._each_condition_leaf_in` (its `foreach` over any other vector). One process first
+#   defines methods for `string`, `Tables.rowtable`, an `Integer` constructor and `foreach` on a type of its own, the
+#   kind of method HTTP.jl, DataFrames and Pkg add; the other defines nothing.
+# Expected: at each site both processes count the same valid instances, and more than none.
+# Why: an application loads such packages before PormG (every web application loads HTTP.jl first), and their methods
+#   invalidated these sites' compiled code at `using PormG`, and every caller up to the query terminals with it: the
+#   first `count` of a process that had loaded HTTP.jl re-inferred about 3,100 method instances (15 s against 0.1 s).
+#   A call written back with an untyped argument to one of those generic functions puts its site back on the trees.
+# The terminal itself is not counted: its keyword body has no valid instance even in a clean process here (the driver's
+#   own dependencies invalidate it, and the extension's workload compiles it again under other instances), and the
+#   remaining #1930 roots are not cut. The other cuts (`_redacted_cause`, the SQLite placeholders) are checked in the
+#   testset after this one: no stand-in method reproduces what HTTP.jl's `IO` types invalidate. Skipped under code
+#   coverage, as above. Costs two subprocesses of about 10 s each.
+# ─────────────────────────────────────────────────────────────────────────────
+const _OWN_METHODS_1930 = raw"""
+if get(ENV, "PORMG_1930_OWN_METHODS", "") == "1"
+  # Tables is PormG's dependency, not this environment's: loaded by its id, before PormG.
+  const Tables = Base.require(Base.PkgId(Base.UUID("bd369af6-aec1-5ad0-b16a-f7cc5008161c"), "Tables"))
+  @eval module Own1930
+    import ..Tables
+    struct T1930 end
+    Base.string(::T1930) = "t1930"
+    Tables.rowtable(::T1930) = NamedTuple[]
+    (::Type{T})(::T1930) where {T<:Integer} = zero(T)
+    Base.foreach(f, ::T1930) = nothing
+  end
+end
+using PormG, LibPQ
+const QB = PormG.QueryBuilder
+# A code instance valid in this world with native code, anywhere in the instance's chain: an extension's workload
+# compiles some instances again, after its driver's dependencies load (#1732).
+function valid(mi)
+  isdefined(mi, :cache) || return false
+  ci = mi.cache
+  while true
+    ci.max_world == typemax(UInt) && ci.invoke != C_NULL && return true
+    isdefined(ci, :next) || return false
+    ci = ci.next
+  end
+end
+count_valid(f) = count(mi -> mi isa Core.MethodInstance && valid(mi), (mi for m in methods(f) for mi in Base.specializations(m)))
+println("SITE\t_unsupported_compare_operand\t", count_valid(QB._unsupported_compare_operand))
+println("SITE\t_each_condition_leaf_in\t", count_valid(QB._each_condition_leaf_in))
+"""
+
+@testset "Methods an application's packages add do not invalidate #1930's cut sites" begin
+  if Base.JLOptions().code_coverage != 0
+    @test_skip "the check needs the package images' native code, which coverage turns off"
+  else
+    script = tempname() * ".jl"
+    write(script, _OWN_METHODS_1930)
+    function sites(own::Bool)
+      out, err = IOBuffer(), IOBuffer()
+      cmd = addenv(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`,
+                   "PORMG_1930_OWN_METHODS" => own ? "1" : "0")
+      ok = success(pipeline(cmd; stdout = out, stderr = err))
+      ok || @info "the #1930 probe's process failed" own stderr = String(take!(err))
+      return Dict(String(f[2]) => parse(Int, f[3]) for f in (split(l, '\t') for l in split(String(take!(out)), '\n'))
+                  if length(f) == 3 && f[1] == "SITE")
+    end
+    clean, own = sites(false), sites(true)
+    rm(script; force = true)
+    @test length(clean) == 2 && all(>(0), values(clean))
+    # Printed on a failure, so the red run names the site and both counts.
+    @test own == clean
+  end
+end
+
+# What: the code of `ConnectionPool._redacted_cause` and of the SQLite array arm of `add_parameter!`, as inference
+#   compiles it.
+# Expected: `_redacted_cause` calls neither `sprint` nor `showerror` (it makes the text through `_call_latest`), and the
+#   array arm calls no `join` (its markers come from `_sqlite_placeholders`, which gives `?, ?, ?`).
+# Why: #1930. `showerror` of a driver's exception reaches Base's method-candidate printing over an abstract `IO`, which
+#   HTTP.jl invalidates when it loads before PormG; compiled into `_redacted_cause`, it carried that invalidation up
+#   every caller of the pool code (about 1,700 of the 3,100 instances the first `count` re-inferred). `join` over an
+#   array whose length inference cannot name was a run-time `join` with an edge into Base's `join(::IO, …)`, the same
+#   kind. Neither is reproducible with a stand-in method (the check above), so this reads the compiled code instead.
+@testset "#1930: the pool's cause text and the SQLite markers hold no compiled edge into Base's IO printing" begin
+  QB = PormG.QueryBuilder
+  # Each call, whole: `join` reaches the IR as `sprint`'s argument as often as as the callee.
+  callees(ci) = [string(st) for st in ci.code if Meta.isexpr(st, :invoke) || Meta.isexpr(st, :call)]
+  rc = only(Base.code_typed(PormG.ConnectionPool._redacted_cause, (Any,)))[1]
+  @test filter(c -> occursin(r"sprint|showerror", c), callees(rc)) == String[]
+  @test any(c -> occursin("_call_latest", c), callees(rc))
+  m = which(QB.add_parameter!, (QB.SQLiteParameterizedQuery, Vector{Any}))
+  body = Base.bodyfunction(m)
+  arm = only(Base.code_typed(body, (Bool, String, Nothing, typeof(QB.add_parameter!), QB.SQLiteParameterizedQuery, Vector{Any})))[1]
+  @test filter(c -> occursin(r"\bjoin\b", c), callees(arm)) == String[]
+  @test (QB._sqlite_placeholders(0), QB._sqlite_placeholders(1), QB._sqlite_placeholders(3)) == ("", "?", "?, ?, ?")
+end

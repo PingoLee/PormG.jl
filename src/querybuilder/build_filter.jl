@@ -326,7 +326,10 @@ end
   v isa Vector{FObject} && return foreach(x -> _each_condition_leaf(f, x, depth + 1), v)
   v isa Vector{WindowPartitionPart} && return foreach(x -> _each_condition_leaf(f, x, depth + 1), v)
   v isa Vector{WindowOrderPart} && return foreach(x -> _each_condition_leaf(f, x, depth + 1), v)
-  return foreach(x -> _each_condition_leaf(f, x, depth + 1), v)
+  # Any other vector by a run-time call (#1930): a compiled `foreach(::Function, ::Any)` is an edge a package adding a
+  # `foreach` method (SentinelArrays, under DataFrames) invalidates when it loads before PormG, and with it the filter
+  # build up to the query terminals. `juliac --trim` makes the call direct (#1609).
+  return _call_latest(foreach, x -> _each_condition_leaf(f, x, depth + 1), v)
 end
 
 # The filter key when it names something on the model — a field, or a `__` path whose first segment

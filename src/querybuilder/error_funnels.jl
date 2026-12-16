@@ -137,8 +137,14 @@ _null_arithmetic_hint() =
   "`missing` (or `nothing`) is SQL NULL, and arithmetic with NULL is always NULL. To treat a missing value as a " *
   "number, coalesce the column: \e[4m\e[32mCoalesce(\"grid\", 0) + 1\e[0m."
 
+# The accepted literal types, as text, made once when the package loads (#1930). Built in the function, it was a
+# `string.` broadcast over `Base.uniontypes`' `Vector{Any}`, a compiled `string(::Any)` call: any package that adds a
+# `string` method (HTTP.jl's URIs and socket addresses, Pkg's `GitMode`) invalidated it, and with it every caller of
+# the comparison operators up to the query terminals.
+const _COMPARE_LITERAL_TEXT = join(string.(Base.uniontypes(_CompareLiteral)), ", ")
+
 function _unsupported_compare_operand(op::AbstractString, operand)
-  accepted = join(string.(Base.uniontypes(_CompareLiteral)), ", ")
+  accepted = _COMPARE_LITERAL_TEXT
   hint = (operand === nothing || operand === missing) ?
     " To test for NULL, filter with \e[4m\e[32m\"col__@isnull\" => true\e[0m instead." : ""
   return QueryBuildError(

@@ -254,7 +254,15 @@ end
 # string it was handed — Julia's C-string conversion echoes the whole DSN on an embedded NUL — so the
 # text goes through `redact_secret`. The LibPQ extension refuses such strings before the driver sees
 # them; this is the backstop for any path or driver that does not.
-_redacted_cause(@nospecialize(cause)) = redact_secret(cause isa Exception ? sprint(showerror, cause) : string(cause))
+#
+# The cause's text is made by a run-time call (`_call_latest`), not a compiled one (#1930). `showerror` of a
+# driver's exception reaches Base's method-candidate printing over an abstract `IO`, and a package that defines
+# an `IO` of its own (HTTP.jl) invalidates it when it loads before PormG. A compiled call here carried that
+# invalidation up through every caller of the pool code, and the first query of a process that loaded HTTP first
+# re-inferred about 1,700 method instances from the `count` terminal down (15 s). `juliac --trim` makes the call
+# direct (#1609), into the body this function had before, so a trimmed image prints the cause as before.
+_redacted_cause(@nospecialize(cause))::String = _call_latest(_redacted_cause_now, cause)::String
+_redacted_cause_now(@nospecialize(cause)) = redact_secret(cause isa Exception ? sprint(showerror, cause) : string(cause))
 
 # The 2-arg `show` too, not only `showerror`: `"$e"`, `string(e)` and `repr(e)` go through it, and the
 # default method prints every field — the raw `cause` included. `@error "…: $e"` is an ordinary line to

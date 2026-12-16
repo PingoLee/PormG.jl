@@ -111,6 +111,61 @@ Only first calls pay this, once per process: in the same measurement, the second
 
 So load only the driver each process uses. For example, run the test suite on SQLite in its own process, and run production on PostgreSQL with one driver, LibPQ or Postgres.jl, loaded. A test environment that needs both engines can run each engine's tests in a separate process. See also [Testing](testing.md).
 
+## Packages your application loads before PormG
+
+The same mechanism has a second trigger that one driver per process does not avoid: a package the application loads **before** PormG. HTTP.jl (which web frameworks build on), DataFrames and Pkg add methods to functions PormG's compiled query code calls, so at `using PormG` part of the precompiled code is discarded and the application's first query compiles again ([#1930](https://github.com/PingoLee/PormG.jl/issues/1930)).
+
+First `count(; show_query = :sql)` in a fresh process, in seconds (median of 3, measured on 2026-12-15: Julia 1.13.4, LibPQ 1.18.0, Postgres.jl 2.8.1, HTTP.jl 2.17.1, DataFrames 1.8.3, PormG at commit 3fa4f6f47; one driver loaded per process, and the query only built and rendered on a `register_offline` key, as in #1930's script, so no server is involved):
+
+| Loaded before PormG | LibPQ | Postgres.jl |
+|---|--:|--:|
+| nothing | 0.11 | 0.03 |
+| HTTP.jl | 15.1 | 0.03 |
+| DataFrames | 20.1 | 17.3 |
+| Pkg | 9.3 | 0.03 |
+
+Which packages cost what depends on the driver: in this measurement HTTP.jl and Pkg slowed the first call with LibPQ and not with Postgres.jl, and DataFrames slowed it with both.
+
+**The workaround: render your own queries in your application's precompile workload.** A [PrecompileTools](https://github.com/JuliaLang/PrecompileTools.jl) `@compile_workload` runs while your package's image is built, with the packages it loads already in place, so the code it compiles stays valid when the application starts with those same packages. The package that holds the workload must load them itself, as its own dependencies: a package the application loads in some other way (from the script that starts it, or later) can still invalidate the code. Render the queries with `show_query = :sql` on an offline key ([`register_offline`](testing.md)): the query is built and rendered, nothing connects, and the build needs no database. The example uses the package boot that imports its models in the module body ([Advanced configuration](configuration/advanced.md), "Loading before `@import_models` is not enough for a package"):
+
+```julia
+module RaceControl
+
+using HTTP              # the application's own packages
+using PormG, LibPQ
+using PrecompileTools: @compile_workload
+
+const APP_ROOT = normpath(joinpath(@__DIR__, ".."))
+_load_config() = PormG.Configuration.load("db"; root = APP_ROOT, env = get(ENV, "RACECONTROL_ENV", "dev"))
+
+_load_config()
+PormG.@import_models "../db/models.jl" models
+
+@compile_workload begin
+    # The key the models were imported under, swapped for an offline one while the workload renders.
+    PormG.Configuration.unregister_connection("db")
+    PormG.Configuration.register_offline("db"; adapter = :postgres)
+    try
+        models.Result.objects.filter("driverid__surname" => "Senna").count(; show_query = :sql)
+        models.Result.objects.filter("raceid__year" => 1991).
+            values("driverid__surname", "points").
+            order_by("-points").
+            list(; show_query = :sql)
+    finally
+        PormG.Configuration.unregister_connection("db")
+    end
+end
+
+__init__() = _load_config()
+
+end
+```
+
+- **What it covers:** building and rendering the queries the workload renders, the bulk of a first query's cost. Measured with the example above (PormG at 3fa4f6f47, HTTP.jl as the package's dependency, median of 3) with LibPQ: the first `count` went from 14.5 s to 0.03 s and the first `list` from 1.0 s to 0.03 s, and with SQLite (`adapter = :sqlite`) from 14.6 s and 0.76 s to 0.03 s each; in an application measured for [#1930](https://github.com/PingoLee/PormG.jl/issues/1930), 23–27 s to 0.08 s. The same workload in a package that does not load HTTP.jl itself, started after `using HTTP`, saved nothing. The compiled code serves every model, so one model per terminal is enough; a terminal or a query shape the workload does not render (a CTE, a subquery, a write) can still compile on its first call.
+- **What it does not cover:** the driver's decoding of the rows a query returns, which `show_query = :sql` never reaches. A typed read (`list(T)`) compiles the decoding of your row type on its first call either way.
+- **LibPQ only, for PostgreSQL.** `register_offline(…; adapter = :postgres)` builds a LibPQ pool, and the query code is compiled per pool type, so with Postgres.jl the workload compiles for a pool the application does not run on. An application on SQLite registers `adapter = :sqlite` (with `server_version`, see [Testing](testing.md)); MySQL has no offline key yet. Load only the driver the application runs with ([Loading more than one driver](#Loading-more-than-one-driver)).
+- `register_offline` refuses a key that holds a live connection, hence the `unregister_connection` before it; the one in `finally` frees the key again, because `load` refuses a key registered offline. The workload runs in the module body, before `__init__`, and the configuration does not survive into the image: the running application loads its own in `__init__` as usual.
+
 ## What the capability table leaves out
 
 - **A version PormG does not check.** `ON CONFLICT` (`bulk_insert(on_conflict = …)`, `update_or_create`, `get_or_create`) needs SQLite 3.24, and an older library raises SQLite's own error. A query feature newer than your PostgreSQL server fails with PostgreSQL's own error ([PostgreSQL Guide](postgres.md#Server-versions)).

@@ -256,6 +256,26 @@ function drop_scratch_tables!(pool, tables...)
     isempty(left) || error("drop_scratch_tables!: still in the database after the drop: $(join(left, ", "))")
     return nothing
 end
+# - `drop_scratch_views!(pool, views...; materialized = ())`: `drop_scratch_tables!` for a test's own views, and
+#   PostgreSQL's materialized views, then checked gone. A drop wrapped in `try … catch` left a view behind when
+#   it failed, and the next file reported it as schema drift (#1938).
+function drop_scratch_views!(pool, views...; materialized = ())
+    for v in views
+        PormG.ConnectionPool.fetch(pool, engine_sql("""DROP VIEW IF EXISTS "$(v)" """; conn = pool))
+    end
+    for v in materialized
+        PormG.ConnectionPool.fetch(pool, """DROP MATERIALIZED VIEW IF EXISTS "$(v)" """)
+    end
+    exists_sql = by_engine(pool;
+        postgres = "SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " *
+                   "WHERE n.nspname = current_schema() AND c.relkind IN ('v', 'm') AND c.relname = \$1",
+        sqlite = "SELECT 1 FROM sqlite_master WHERE type = 'view' AND name = ?",
+        mysql = "SELECT 1 FROM information_schema.VIEWS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?")
+    left = [String(v) for v in (views..., materialized...)
+            if nrow(DataFrame(PormG.ConnectionPool.fetch(pool, exists_sql, Any[String(v)]))) > 0]
+    isempty(left) || error("drop_scratch_views!: still in the database after the drop: $(join(left, ", "))")
+    return nothing
+end
 # - `reset_auto_increment!(pool, table)`: on MySQL, moves the table's `AUTO_INCREMENT` counter back to its largest
 #   key + 1 (`ALTER TABLE … AUTO_INCREMENT = 1`; InnoDB never sets it below that). InnoDB keeps the counter at the
 #   highest value it ever issued, even after the rows are deleted, and `resync_sequences` leaves it alone on MySQL

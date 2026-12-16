@@ -2710,3 +2710,33 @@ end
   @test length(long) == PormG.Migrations._REASON_LIMIT && endswith(long, "…")
   @test PormG.Migrations._reason_text("a\n  b\tc") == "a b c"
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A dropped constraint's or index's marker shows a cut, and puts one mark before the colon (#1938)
+# What: the `# PormG:` marker `_drop_constraint!` and `_drop_index_decl!` write for a refusal longer than the cut, and
+#   for one that ends in a period; the warning's `reason` beside it.
+# Expected: a long refusal ends in `…` right before `: <element>`, at `_REASON_LIMIT` characters, and a refusal ending
+#   in a period reads `translated: CheckConstraint(…)`, with no `.:`. The warning carries the same reason.
+# Why: both cut the reason with `_one_line(reason, 200)` (400 for an untranslated `CheckConstraint`), so a long
+#   refusal, such as the `sprint(showerror, e)` a constructor raises, lost its end with no mark; and the marker joins
+#   the reason to the element as `— <reason>: <element>`, so a reason ending in a period read `….: CheckConstraint(…)`.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a dropped constraint's or index's marker shows a cut and one mark before the colon (#1938)" begin
+  MI = PormG.Migrations
+  el = "models.CheckConstraint(check = Q(laps__gte = 0), name = 'laps_nonneg')"
+  long = "the refusal goes on " * "and on "^100 * "to the end."
+  for (f, kind) in ((MI._drop_constraint!, "Meta.constraints"), (MI._drop_index_decl!, "Meta.indexes"))
+    markers = String[]
+    logs = Test.collect_test_logs(; min_level = Logging.Warn) do
+      f(markers, "Result", el, long)
+      f(markers, "Result", el, "its `condition=` is not translated.")
+    end[1]
+    cut, short = markers
+    @test (kind, endswith(cut, "…: $(el)")) == (kind, true)
+    @test (kind, length(match(r"— (.*): models\.", cut).captures[1])) == (kind, MI._REASON_LIMIT)
+    @test (kind, endswith(short, "is not translated: $(el)")) == (kind, true)
+    @test (kind, occursin(".:", short)) == (kind, false)
+    @test [l.kwargs[:reason] for l in logs] ==
+          [MI._reason_text(long), "its `condition=` is not translated"]
+  end
+end

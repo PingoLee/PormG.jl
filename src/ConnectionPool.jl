@@ -254,7 +254,16 @@ end
 # string it was handed — Julia's C-string conversion echoes the whole DSN on an embedded NUL — so the
 # text goes through `redact_secret`. The LibPQ extension refuses such strings before the driver sees
 # them; this is the backstop for any path or driver that does not.
-_redacted_cause(@nospecialize(cause)) = redact_secret(cause isa Exception ? sprint(showerror, cause) : string(cause))
+#
+# The cause's text is made by a run-time call (`_call_latest`), not a compiled one (#1930). `showerror` of a
+# driver's exception reaches Base's method-candidate printing over an abstract `IO`, and a package that defines
+# an `IO` of its own (HTTP.jl) invalidates it when it loads before PormG. A compiled call here carried that
+# invalidation up through every caller of the pool code: the first `count` of a process that loaded HTTP first
+# inferred again about 1,800 invalidated method instances (15 s in all), 1,700 of them under this function.
+# `juliac --trim` makes the call direct (#1609), into the body this function had before, so a trimmed image prints
+# the cause as before.
+_redacted_cause(@nospecialize(cause))::String = _call_latest(_redacted_cause_now, cause)::String
+_redacted_cause_now(@nospecialize(cause)) = redact_secret(cause isa Exception ? sprint(showerror, cause) : string(cause))
 
 # The 2-arg `show` too, not only `showerror`: `"$e"`, `string(e)` and `repr(e)` go through it, and the
 # default method prints every field — the raw `cause` included. `@error "…: $e"` is an ordinary line to
@@ -868,6 +877,12 @@ end
 # the builtin comes back as a verifier row at these sites (and a `MethodError` in a trimmed binary). The
 # fixture build catches that; the unit pin in `test_trim_shape_pins.jl` simulates the build, it does not
 # run it. Under the JIT this costs one call frame beside the dynamic dispatch `invokelatest` already is.
+#
+# The query build calls through here too, for an arm that must stay open (#1930): a compiled call into a generic
+# function over an untyped argument (`showerror`, `string`, `foreach`) is an edge that a package loaded before PormG
+# invalidates by adding a method, and the invalidation climbs from it through every caller up to the query terminals.
+# A run-time call is no such edge, so the invalidation stops here. `_redacted_cause`, `_compare_literal_text` and
+# `_each_condition_leaf_in` are the sites.
 @noinline _call_latest(f::F, args::Vararg{Any,N}) where {F,N} = Base.invokelatest(f, args...)
 
 # ── The handle at its concrete type (#1683) ──────────────────────────────────

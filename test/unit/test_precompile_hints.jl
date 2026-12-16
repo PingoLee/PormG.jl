@@ -803,3 +803,151 @@ end
           (@info "the invalidation total left its window" total; false)
   end
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# What: in two fresh processes that load PormG and LibPQ, the compiled instances of two call sites #1930 cut that hold
+#   valid native code: `QueryBuilder._unsupported_compare_operand` (its accepted-types text was a `string` over a
+#   `Vector{Any}`) and `QueryBuilder._each_condition_leaf_in` (its `foreach` over any other vector). One process first
+#   defines methods for `string`, `Tables.rowtable`, an `Integer` constructor and `foreach` on a type of its own, the
+#   kind of method HTTP.jl, DataFrames and Pkg add; the other defines nothing.
+# Expected: at each site both processes count the same valid instances, and `_each_condition_leaf_in` more than none.
+# Why: an application loads such packages before PormG (every web application loads HTTP.jl first), and their methods
+#   invalidated these sites' compiled code at `using PormG`, and every caller up to the query terminals with it: the
+#   first `count` of a process that had loaded HTTP.jl inferred about 2,300 method instances, 1,800 of them invalidated
+#   ones (15 s against 0.1 s). A call written back with an untyped argument to one of those generic functions puts its
+#   site back on the trees.
+# The terminal itself is not counted: its keyword body has no valid instance even in a clean process here (the driver's
+#   own dependencies invalidate it, and the extension's workload compiles it again under other instances), and the
+#   remaining #1930 roots are not cut. Nor can `_unsupported_compare_operand` be required to hold one: its instances
+#   come from the LibPQ extension's workload, and on Julia 1.13.5 that workload compiles none (1.13.4 compiles 7), so
+#   there it counts 0 in both processes; its cut is read from the compiled code in the testset after this one, with
+#   `_redacted_cause`, the SQLite placeholders and the `@len` label (no stand-in method reproduces what HTTP.jl's `IO`
+#   types invalidate). Skipped under code coverage, as above. Costs two subprocesses of about 10 s each.
+# ─────────────────────────────────────────────────────────────────────────────
+const _OWN_METHODS_1930 = raw"""
+if get(ENV, "PORMG_1930_OWN_METHODS", "") == "1"
+  # Tables is PormG's dependency, not this environment's: loaded by its id, before PormG.
+  const Tables = Base.require(Base.PkgId(Base.UUID("bd369af6-aec1-5ad0-b16a-f7cc5008161c"), "Tables"))
+  @eval module Own1930
+    import ..Tables
+    struct T1930 end
+    Base.string(::T1930) = "t1930"
+    Tables.rowtable(::T1930) = NamedTuple[]
+    (::Type{T})(::T1930) where {T<:Integer} = zero(T)
+    Base.foreach(f, ::T1930) = nothing
+  end
+end
+using PormG, LibPQ
+const QB = PormG.QueryBuilder
+# A code instance valid in this world with native code, anywhere in the instance's chain: an extension's workload
+# compiles some instances again, after its driver's dependencies load (#1732).
+function valid(mi)
+  isdefined(mi, :cache) || return false
+  ci = mi.cache
+  while true
+    ci.max_world == typemax(UInt) && ci.invoke != C_NULL && return true
+    isdefined(ci, :next) || return false
+    ci = ci.next
+  end
+end
+count_valid(f) = count(mi -> mi isa Core.MethodInstance && valid(mi), (mi for m in methods(f) for mi in Base.specializations(m)))
+println("SITE\t_unsupported_compare_operand\t", count_valid(QB._unsupported_compare_operand))
+println("SITE\t_each_condition_leaf_in\t", count_valid(QB._each_condition_leaf_in))
+"""
+
+@testset "Methods an application's packages add do not invalidate #1930's cut sites" begin
+  if Base.JLOptions().code_coverage != 0
+    @test_skip "the check needs the package images' native code, which coverage turns off"
+  else
+    script = tempname() * ".jl"
+    write(script, _OWN_METHODS_1930)
+    function sites(own::Bool)
+      out, err = IOBuffer(), IOBuffer()
+      cmd = addenv(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`,
+                   "PORMG_1930_OWN_METHODS" => own ? "1" : "0")
+      ok = success(pipeline(cmd; stdout = out, stderr = err))
+      ok || @info "the #1930 probe's process failed" own stderr = String(take!(err))
+      return Dict(String(f[2]) => parse(Int, f[3]) for f in (split(l, '\t') for l in split(String(take!(out)), '\n'))
+                  if length(f) == 3 && f[1] == "SITE")
+    end
+    clean, own = sites(false), sites(true)
+    rm(script; force = true)
+    @test length(clean) == 2 && get(clean, "_each_condition_leaf_in", 0) > 0
+    # Printed on a failure, so the red run names the site and both counts.
+    @test own == clean
+  end
+end
+
+# What: the code of `ConnectionPool._redacted_cause`, of `_unsupported_compare_operand`, of the SQLite array arm of
+#   `add_parameter!` and of the `@len` refusal in `_render_function_body`, as inference compiles it: at the method's
+#   declared signature, and at every specialization the package image holds (the abstract ones, `AbstractVector`,
+#   are the ones the edges were in).
+# Expected: `_redacted_cause` calls neither `sprint` nor `showerror` (it makes the text through `_call_latest`);
+#   `_unsupported_compare_operand` makes the accepted types' text through `_call_latest`, with no `string` over
+#   `Base.uniontypes`' `Vector{Any}` of its own; the array arm calls no `join` (its markers come from
+#   `_sqlite_placeholders`, which gives `?, ?, ?` for any integer count); and the `@len` operand's label reaches the
+#   message only through a `String` assertion.
+# Why: #1930. `showerror` of a driver's exception reaches Base's method-candidate printing over an abstract `IO`, which
+#   HTTP.jl invalidates when it loads before PormG; compiled into `_redacted_cause`, it carried that invalidation up
+#   every caller of the pool code (about 1,700 of the 1,800 invalidated instances the first `count` inferred again).
+#   A `string` over a `Vector{Any}` is an edge every package adding a `string` method invalidates (HTTP.jl's URIs).
+#   `join` over an array whose length inference cannot name, and a label of no inferred type handed to the message's
+#   `print_to_string`, are edges into Base's printing over an abstract `IO` of the same kind. None is reproducible
+#   on every Julia with a stand-in method (the check above), so this reads the compiled code instead.
+@testset "#1930: the pool's cause text, the SQLite markers and the @len label: no compiled edge into IO printing" begin
+  QB = PormG.QueryBuilder
+  # Each call, whole: `join` reaches the IR as `sprint`'s argument as often as as the callee.
+  calls(ci) = [(i, string(st)) for (i, st) in enumerate(ci.code) if Meta.isexpr(st, :invoke) || Meta.isexpr(st, :call)]
+  callees(ci) = last.(calls(ci))
+  # A method's code at its declared signature and at each specialization in the image (none under coverage, which
+  # loads no image: the declared signature is the most abstract of them).
+  function typed_all(m::Method)
+    # `bodyfunction` of a method with no keywords takes its last call for one (here a constructor): only with keywords.
+    body = isempty(Base.kwarg_decl(m)) ? nothing : Base.bodyfunction(m)
+    out = Core.CodeInfo[]
+    for bm in (body === nothing ? [m] : collect(methods(body)))
+      sigs = Any[bm.sig]
+      append!(sigs, [mi.specTypes for mi in Base.specializations(bm) if mi isa Core.MethodInstance])
+      for sig in sigs
+        append!(out, first.(Base.code_typed_by_type(sig)))
+      end
+    end
+    out
+  end
+
+  rc = only(Base.code_typed(PormG.ConnectionPool._redacted_cause, (Any,)))[1]
+  @test filter(c -> occursin(r"sprint|showerror", c), callees(rc)) == String[]
+  @test any(c -> occursin("_call_latest", c), callees(rc))
+
+  cmp = [c for ci in typed_all(only(methods(QB._unsupported_compare_operand))) for c in callees(ci)]
+  @test filter(c -> occursin("uniontypes", c), cmp) == String[]
+  @test any(c -> occursin("_call_latest", c), cmp)
+
+  arms = typed_all(which(QB.add_parameter!, (QB.SQLiteParameterizedQuery, Vector{Any})))
+  @test !isempty(arms)
+  @test [c for ci in arms for c in callees(ci) if occursin(r"\bjoin\b", c)] == String[]
+  @test (QB._sqlite_placeholders(0), QB._sqlite_placeholders(1), QB._sqlite_placeholders(3)) == ("", "?", "?, ?, ?")
+  @test (QB._sqlite_placeholders(big(3)), QB._sqlite_placeholders(Int32(2))) == ("?, ?, ?", "?, ?")   # a range's length
+
+  # Every use of the label is the `String` assertion or what inference narrows from it, never the message itself.
+  stringly(a) = (a isa GlobalRef ? getglobal(a.mod, a.name) : a) === String
+  string_use(u) = (u isa Core.PiNode && u.typ === String) ||
+                  (Meta.isexpr(u, :call) && length(u.args) == 3 && u.args[1] == GlobalRef(Core, :typeassert) &&
+                   stringly(u.args[3]))
+  bodies = typed_all(which(QB._render_function_body, (QB.SQLTypeFunction, QB.SQLInstruction)))
+  bad = String[]
+  sites = 0
+  for ci in bodies, (i, c) in calls(ci)
+    occursin("_len_operand_label", c) || continue
+    sites += 1
+    T = ci.ssavaluetypes[i]
+    T isa Type && T <: String && continue
+    use = Regex("%$(i)\\b")
+    for u in ci.code
+      occursin(use, string(u)) && !string_use(u) && push!(bad, string(u))
+    end
+  end
+  @test sites > 0
+  # Printed on a failure, so the red run names the statement that takes the label untyped.
+  @test bad == String[]
+end

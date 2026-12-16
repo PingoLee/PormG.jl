@@ -1158,7 +1158,7 @@ function _render_function_body(v::SQLTypeFunction, instruc::SQLInstruction;
   # closed — an operand whose type cannot be named (an expression) is refused too.
   v.function_name == "ARRAY_LEN" && !(_expression_formatter_at(v.column, instruc) isa Models.ArrayFormatter) &&
     throw(FilterError("The \e[31m@len\e[0m transform counts the elements of an ArrayField, and " *
-                      "\e[31m$(_len_operand_label(v.column))\e[0m is not one."))
+                      "\e[31m$(_len_operand_label(v.column)::String)\e[0m is not one."))
   # #955, #1070: a date or time part over a column of another type, whoever built the node. Read at
   # the same point as `@len` above, for the same reason, but it fails OPEN — see
   # `_check_temporal_operand`.
@@ -1566,10 +1566,13 @@ _fts_operand_label(c::SQLTypeF) = c isa FExpression && c.field_name isa String ?
 _fts_operand_label(::Any) = "this expression"
 
 # The operand `@len` refused, as the caller spelled it (#28).
-_len_operand_label(c::AbstractString) = String(c)
-_len_operand_label(c::CTEReference) = "CTE(\"$(c.name)\", \"$(c.path)\")"
-_len_operand_label(c::JoinedReference) = "Joined(\"$(c.alias)\", \"$(c.path)\")"
-_len_operand_label(::Any) = "this expression"
+# Each label is a `String`, and the call site asserts it (#1930): its operand is untyped, so the call dispatches at
+# run time, and an unasserted result reached the message's `print_to_string` as `Any`, an edge into `print(::IO, ::Any)`
+# that a package defining an `IO` of its own (HTTP.jl) invalidates when it loads before PormG.
+_len_operand_label(c::AbstractString)::String = String(c)
+_len_operand_label(c::CTEReference)::String = "CTE(\"$(c.name)\", \"$(c.path)\")"
+_len_operand_label(c::JoinedReference)::String = "Joined(\"$(c.alias)\", \"$(c.path)\")"
+_len_operand_label(::Any)::String = "this expression"
 function _get_select_query(q::SQLTypeQor, instruc::SQLInstruction; _as::Union{Nothing,String}=nothing)
   resp = []
   for v in _q_nodes(q)   # each term at its concrete type (#1698 phase 2)

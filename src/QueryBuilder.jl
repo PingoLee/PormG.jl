@@ -78,6 +78,7 @@ import PormG: _ArrayElementKind   # #1439 — the elements a `Cast` to an array 
 import PormG: _emsg, _suggest_name  # shared helpers (Kernel)
 import PormG.ConnectionPool: fetch, fetch_copy, with_transaction, with_savepoint, with_sqlite_write_lock, current_task, finalize_transaction_connection!
 import PormG.ConnectionPool: _with_terminal_pool   # #1693: every terminal reaches its pool through `_with_connection`
+import PormG.ConnectionPool: _call_latest   # #1930: open arms called at run time
 import PormG.ConnectionPool: _begin_write_sql, _after_begin_sql  # #1129 item 2: how a write transaction opens, per engine
 import PormG.ConnectionPool: _finalize_with, _with_transaction_with, _with_tx_context_on   # #1599 layer 7: `delete()`'s lifecycle, typed
 import PormG.ConnectionPool: PostgresConnectionPool   # #1614: `create`'s RETURNING decodes on PormG's own pool only

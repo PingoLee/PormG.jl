@@ -56,6 +56,14 @@
 ##                          tables there, so never point it at the integration suite's F1 database. A
 ##                          folder whose block sets `url:` is refused (the url would win over the name),
 ##                          and the setup checks the database it is connected to before any DROP.
+##   --preload LIST         comma-separated packages each child loads before its `using <drivers…>, PormG`
+##                          (`--preload HTTP,DataFrames`): an application that loads such a package first can
+##                          invalidate part of PormG's compiled code, so its first query compiles again (#1930).
+##                          They are added to every checkout's scratch environment, `<work>/env-<label>`: resolved
+##                          in the first checkout's, whose Manifest the others copy, so every side loads the same
+##                          versions and test/integration needs none of them. Not a stacked environment
+##                          (`JULIA_LOAD_PATH`): it would resolve on its own, and its versions could differ from the
+##                          checkout's. Their load comes before the timed `using`, which stays PormG's and the drivers'.
 ##   --max-load L           wait (up to 10 min) before a child while the 1-minute load average is above
 ##                          L (default 1.5): a foreign process is running.
 ##
@@ -171,7 +179,7 @@ function parse_opts(args)
                         "shapes" => join(SHAPES, ","), "n" => 3, "engine" => "", "precompile" => false,
                         "trace" => false, "work" => joinpath(tempdir(), "pormg_first_call"),
                         "db-root" => normpath(joinpath(@__DIR__, "..", "integration")), "database" => "",
-                        "max-load" => 1.5, "precompile-drivers" => "all")
+                        "max-load" => 1.5, "precompile-drivers" => "all", "preload" => "")
   i = 1
   while i <= length(args)
     a = args[i]
@@ -199,6 +207,9 @@ function parse_opts(args)
   isempty(o["checkout"]) && error("first_call.jl: give at least one --checkout LABEL=PATH")
   o["work"] = abspath(expanduser(o["work"]))
   o["db-root"] = abspath(expanduser(o["db-root"]))
+  o["preload"] = [String(strip(p)) for p in split(o["preload"], ",") if !isempty(strip(p))]
+  bad = filter(p -> !Base.isidentifier(p), o["preload"])
+  isempty(bad) || error("first_call.jl: --preload takes package names; not one: $(join(bad, ", "))")
   return o
 end
 
@@ -211,6 +222,9 @@ function default_engine(set::Vector{String}, override::String)
   "mysql" in set && return "mysql"
   error("first_call.jl: driver set $(join(set, "+")) loads no driver")
 end
+
+# `using <preload…>; `, the packages a child loads before its drivers and PormG (`--preload`), or nothing.
+preload_expr(preload::Vector{String}) = isempty(preload) ? "" : "using " * join(preload, ", ") * "; "
 
 # `using <drivers…>, PormG`, in the set's order; the `pormg` token puts PormG at its own position.
 using_expr(set::Vector{String}) =
@@ -311,6 +325,9 @@ function child(args)
   # --child <set> <engine> <shape> <work> <db-root> <database>
   set, engine, shape, work, db_root, database = driver_set(args[1]), args[2], args[3], args[4], args[5], args[6]
   delete!(ENV, "PORMG_POSTGRES_DRIVER")
+  # `--preload`: loaded first, as an application that loads them before PormG does; not part of the timed `using`.
+  preload = get(ENV, "PORMG_FC_PRELOAD", "")
+  isempty(preload) || Core.eval(Main, Meta.parse("using " * preload))
   t0 = time()
   Core.eval(Main, Meta.parse(using_expr(set)))
   t_using = time() - t0
@@ -439,10 +456,10 @@ function julia_cmd(o, label, env_dir, args::Vector{String}; flags::Vector{String
                 "PORMG_POSTGRES_DRIVER" => nothing)
 end
 
-env_project(path::String) = """
+env_project(path::String, extra::Dict{String, String} = Dict{String, String}()) = """
   [deps]
   PormG = "$(PORMG_UUID)"
-  $(join(["$(n) = \"$(u)\"" for (n, u) in sort(collect(DRIVER_UUIDS))], "\n"))
+  $(join(["$(n) = \"$(u)\"" for (n, u) in sort(collect(merge(DRIVER_UUIDS, extra)))], "\n"))
 
   [sources]
   PormG = {path = "$(path)"}
@@ -452,11 +469,14 @@ env_project(path::String) = """
 # checkout's environment, or `nothing` for that one: it resolves with the drivers pinned. Every other
 # one copies `base`'s Manifest, PormG's path changed, and `Pkg.resolve()` keeps each version in it or
 # fails; on a failure (the checkout's `[compat]` refuses the set) it pins only the drivers, as the
-# first one does.
+# first one does. The `--preload` packages resolve in the first one, unpinned, and the others take its versions.
 function make_env(o, label, path, pins, base::Union{Nothing, Tuple{String, String}})
   env_dir = joinpath(o["work"], "env-$(label)")
   mkpath(env_dir)
-  project = env_project(path)
+  preload = o["preload"]::Vector{String}
+  extra = base === nothing ? Dict{String, String}() :
+          (deps = TOML.parsefile(joinpath(base[2], "Project.toml"))["deps"]; Dict{String, String}(n => deps[n] for n in preload))
+  project = env_project(path, extra)
   stamp = joinpath(env_dir, "pins.txt")
   refused = joinpath(env_dir, "refused.txt")
   manifest = joinpath(env_dir, "Manifest.toml")
@@ -502,11 +522,12 @@ function make_env(o, label, path, pins, base::Union{Nothing, Tuple{String, Strin
                       "(the resolve error is above); its environment pins only the drivers")
     end
   end
-  want = project * own * string(sort(collect(pins)))
+  want = project * own * string(sort(collect(pins))) * " preload " * join(preload, ",")
   if !(isfile(stamp) && read(stamp, String) == want && isfile(manifest))
     write(joinpath(env_dir, "Project.toml"), project)
     rm(manifest; force = true)
-    specs = join(["Pkg.PackageSpec(name = \"$(n)\", version = v\"$(v)\")" for (n, v) in pins], ", ")
+    specs = join(vcat(["Pkg.PackageSpec(name = \"$(n)\", version = v\"$(v)\")" for (n, v) in pins],
+                      ["Pkg.PackageSpec(name = \"$(n)\")" for n in preload]), ", ")
     checked_run(julia_cmd(o, label, env_dir, ["-e", "using Pkg; Pkg.add([$(specs)]); Pkg.instantiate()"]),
                 "building the environment for $(label)")
     write(stamp, want)
@@ -533,8 +554,8 @@ function run_child(o, label, env_dir, set, engine, shape, logdir, n)
   end
   log = joinpath(logdir, "$(label)-$(join(set, "+"))-$(shape)-$(n).log")
   flags = o["trace"] ? ["--trace-compile=stderr", "--trace-compile-timing"] : String[]
-  cmd = julia_cmd(o, label, env_dir, [@__FILE__, "--child", join(set, "+"), engine, shape, o["work"], o["db-root"], o["database"]];
-                  flags = flags)
+  cmd = addenv(julia_cmd(o, label, env_dir, [@__FILE__, "--child", join(set, "+"), engine, shape, o["work"], o["db-root"], o["database"]];
+                         flags = flags), "PORMG_FC_PRELOAD" => join(o["preload"], ", "))
   out = IOBuffer()
   t0 = time()
   ok = success(pipeline(cmd; stdout = out, stderr = log))
@@ -576,7 +597,8 @@ function main(args)
     engine == "sqlite" && mv(joinpath(work, "perf_sl", "f1.sqlite"), joinpath(work, "perf_sl", "f1.base.sqlite"); force = true)
   end
   for (label, _) in o["checkout"], set in unique(vcat([copy(ALL_ORDER)], sets))
-    checked_run(julia_cmd(o, label, envs[label], ["-e", using_expr(set)]), "loading $(join(set, "+")) for $(label)")
+    checked_run(julia_cmd(o, label, envs[label], ["-e", preload_expr(o["preload"]) * using_expr(set)]),
+                "loading $(join(set, "+")) for $(label)")
   end
   tsv = joinpath(work, "results-" * Dates.format(now(), "yyyymmdd-HHMMSS") * ".tsv")
   io = open(tsv, "w")
@@ -665,6 +687,8 @@ function report(io, o, sets, shapes, labels, cells, usings, failed, envs, pinnin
   first_env = vers[first(labels)]
   println(io, "- Drivers: ", join(["$(n) $(get(first_env, n, "-"))" for n in sort(collect(keys(DRIVER_UUIDS)))], ", "))
   println(io, "- Environments: ", join(["`$(l)` $(pinning[l])" for l in labels], "; "))
+  isempty(o["preload"]) ||
+    println(io, "- Preloaded before each child's `using`: ", join(["$(n) $(get(first_env, n, "-"))" for n in o["preload"]], ", "))
   diffs = [n for n in union((keys(v) for v in values(vers))...) if any(get(vers[l], n, nothing) != get(first_env, n, nothing) for l in labels) && n != "PormG"]
   println(io, "- Packages whose version differs between the environments: ", isempty(diffs) ? "none" :
                             join(["$(n) (" * join(["$(l) $(get(vers[l], n, "-"))" for l in labels], ", ") * ")" for n in sort(diffs)], "; "))

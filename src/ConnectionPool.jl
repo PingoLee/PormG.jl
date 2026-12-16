@@ -258,9 +258,10 @@ end
 # The cause's text is made by a run-time call (`_call_latest`), not a compiled one (#1930). `showerror` of a
 # driver's exception reaches Base's method-candidate printing over an abstract `IO`, and a package that defines
 # an `IO` of its own (HTTP.jl) invalidates it when it loads before PormG. A compiled call here carried that
-# invalidation up through every caller of the pool code, and the first query of a process that loaded HTTP first
-# re-inferred about 1,700 method instances from the `count` terminal down (15 s). `juliac --trim` makes the call
-# direct (#1609), into the body this function had before, so a trimmed image prints the cause as before.
+# invalidation up through every caller of the pool code: the first `count` of a process that loaded HTTP first
+# inferred again about 1,800 invalidated method instances (15 s in all), 1,700 of them under this function.
+# `juliac --trim` makes the call direct (#1609), into the body this function had before, so a trimmed image prints
+# the cause as before.
 _redacted_cause(@nospecialize(cause))::String = _call_latest(_redacted_cause_now, cause)::String
 _redacted_cause_now(@nospecialize(cause)) = redact_secret(cause isa Exception ? sprint(showerror, cause) : string(cause))
 

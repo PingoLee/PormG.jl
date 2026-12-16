@@ -876,26 +876,67 @@ println("SITE\t_each_condition_leaf_in\t", count_valid(QB._each_condition_leaf_i
   end
 end
 
-# What: the code of `ConnectionPool._redacted_cause` and of the SQLite array arm of `add_parameter!`, as inference
-#   compiles it.
-# Expected: `_redacted_cause` calls neither `sprint` nor `showerror` (it makes the text through `_call_latest`), and the
-#   array arm calls no `join` (its markers come from `_sqlite_placeholders`, which gives `?, ?, ?`).
+# What: the code of `ConnectionPool._redacted_cause`, of the SQLite array arm of `add_parameter!` and of the `@len`
+#   refusal in `_render_function_body`, as inference compiles it: at the method's declared signature, and at every
+#   specialization the package image holds (the abstract ones, `AbstractVector`, are the ones the edges were in).
+# Expected: `_redacted_cause` calls neither `sprint` nor `showerror` (it makes the text through `_call_latest`); the
+#   array arm calls no `join` (its markers come from `_sqlite_placeholders`, which gives `?, ?, ?` for any integer
+#   count); and the `@len` operand's label reaches the message only through a `String` assertion.
 # Why: #1930. `showerror` of a driver's exception reaches Base's method-candidate printing over an abstract `IO`, which
 #   HTTP.jl invalidates when it loads before PormG; compiled into `_redacted_cause`, it carried that invalidation up
 #   every caller of the pool code (about 1,700 of the 1,800 invalidated instances the first `count` inferred again).
-#   `join` over an array whose length inference cannot name was a run-time `join` with an edge into Base's
-#   `join(::IO, …)`, the same kind. Neither is reproducible with a stand-in method (the check above), so this reads the
-#   compiled code instead.
-@testset "#1930: the pool's cause text and the SQLite markers hold no compiled edge into Base's IO printing" begin
+#   `join` over an array whose length inference cannot name, and a label of no inferred type handed to the message's
+#   `print_to_string`, are edges into Base's printing over an abstract `IO` of the same kind. Neither is reproducible
+#   with a stand-in method (the check above), so this reads the compiled code instead.
+@testset "#1930: the pool's cause text, the SQLite markers and the @len label: no compiled edge into IO printing" begin
   QB = PormG.QueryBuilder
   # Each call, whole: `join` reaches the IR as `sprint`'s argument as often as as the callee.
-  callees(ci) = [string(st) for st in ci.code if Meta.isexpr(st, :invoke) || Meta.isexpr(st, :call)]
+  calls(ci) = [(i, string(st)) for (i, st) in enumerate(ci.code) if Meta.isexpr(st, :invoke) || Meta.isexpr(st, :call)]
+  callees(ci) = last.(calls(ci))
+  # A method's code at its declared signature and at each specialization in the image (none under coverage, which
+  # loads no image: the declared signature is the most abstract of them).
+  function typed_all(m::Method)
+    body = Base.bodyfunction(m)
+    out = Core.CodeInfo[]
+    for bm in (body === nothing ? [m] : collect(methods(body)))
+      sigs = Any[bm.sig]
+      append!(sigs, [mi.specTypes for mi in Base.specializations(bm) if mi isa Core.MethodInstance])
+      for sig in sigs
+        append!(out, first.(Base.code_typed_by_type(sig)))
+      end
+    end
+    out
+  end
+
   rc = only(Base.code_typed(PormG.ConnectionPool._redacted_cause, (Any,)))[1]
   @test filter(c -> occursin(r"sprint|showerror", c), callees(rc)) == String[]
   @test any(c -> occursin("_call_latest", c), callees(rc))
-  m = which(QB.add_parameter!, (QB.SQLiteParameterizedQuery, Vector{Any}))
-  body = Base.bodyfunction(m)
-  arm = only(Base.code_typed(body, (Bool, String, Nothing, typeof(QB.add_parameter!), QB.SQLiteParameterizedQuery, Vector{Any})))[1]
-  @test filter(c -> occursin(r"\bjoin\b", c), callees(arm)) == String[]
+
+  arms = typed_all(which(QB.add_parameter!, (QB.SQLiteParameterizedQuery, Vector{Any})))
+  @test !isempty(arms)
+  @test [c for ci in arms for c in callees(ci) if occursin(r"\bjoin\b", c)] == String[]
   @test (QB._sqlite_placeholders(0), QB._sqlite_placeholders(1), QB._sqlite_placeholders(3)) == ("", "?", "?, ?, ?")
+  @test (QB._sqlite_placeholders(big(3)), QB._sqlite_placeholders(Int32(2))) == ("?, ?, ?", "?, ?")   # a range's length
+
+  # Every use of the label is the `String` assertion or what inference narrows from it, never the message itself.
+  stringly(a) = (a isa GlobalRef ? getglobal(a.mod, a.name) : a) === String
+  string_use(u) = (u isa Core.PiNode && u.typ === String) ||
+                  (Meta.isexpr(u, :call) && length(u.args) == 3 && u.args[1] == GlobalRef(Core, :typeassert) &&
+                   stringly(u.args[3]))
+  bodies = typed_all(which(QB._render_function_body, (QB.SQLTypeFunction, QB.SQLInstruction)))
+  bad = String[]
+  sites = 0
+  for ci in bodies, (i, c) in calls(ci)
+    occursin("_len_operand_label", c) || continue
+    sites += 1
+    T = ci.ssavaluetypes[i]
+    T isa Type && T <: String && continue
+    use = Regex("%$(i)\\b")
+    for u in ci.code
+      occursin(use, string(u)) && !string_use(u) && push!(bad, string(u))
+    end
+  end
+  @test sites > 0
+  # Printed on a failure, so the red run names the statement that takes the label untyped.
+  @test bad == String[]
 end

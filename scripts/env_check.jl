@@ -1,13 +1,18 @@
 ## Is this machine's environment the one CI runs? (#1947)
 ##
 ## Prints one block: the Julia version and the versions `test/integration/Manifest.toml` resolves for the
-## SQL drivers and the packages a first-call measurement preloads. Then it warns, in a banner on stderr,
-## when the environment drifts from CI's:
+## SQL drivers, HTTP and DataFrames. Then it warns, in a banner on stderr, when the environment drifts from
+## CI's:
 ##   * the local Julia's major.minor is not the `julia-version` CI's matrix names (.github/workflows/CI.yml,
 ##     read here, never written down twice);
 ##   * juliaup offers a newer patch of that minor (CI resolves `'1.13'` to the newest 1.13.x, #1942);
-##   * a driver or preloaded package in test/integration is older than a version its compat allows
+##   * test/integration has no Manifest, or one resolved for other Project files or another Julia (#1921);
+##   * one of those packages in test/integration is older than a version its compat there allows
 ##     (`Pkg.status(; outdated = true)`, the `⌃` mark; a stale Manifest cost the #1930 batch a run).
+##
+## The versions are test/integration's. `test/performance/first_call.jl --preload` resolves the packages it
+## preloads in its own `--work` environment, so HTTP (not a dependency of test/integration) and DataFrames
+## there are what that environment's header prints, not this block.
 ##
 ## Usage, from any directory:
 ##   julia scripts/env_check.jl              # the block, and the warnings on stderr; exits 0
@@ -16,7 +21,8 @@
 ##   julia scripts/env_check.jl --root PATH  # a checkout other than the one holding this script
 ##
 ## It uses only the standard library and changes nothing: the integration environment is activated in
-## this process only to ask Pkg, and the registry update is the one `Pkg.update()` would make.
+## this process only to ask Pkg, and the registry update is the one `Pkg.update()` would make. When that
+## update fails (no network), Pkg logs its own error and the outdated check reads the cached registry.
 ## scripts/worktree_setup.sh runs it as its last step.
 
 import Pkg, TOML
@@ -43,12 +49,13 @@ function parse_args(args::Vector{String})
     return (; strict, offline, root)
 end
 
-# Every `julia-version` CI's workflow lists, as written (`'1.13'`, `"1.13"` or a bare 1.13).
+# Every `julia-version` CI's workflow lists in a flow list (`julia-version: ['1.13']`), on a line of its own,
+# so a commented-out matrix entry is not read.
 function ci_julia_versions(root::String)::Vector{String}
     path = joinpath(root, ".github", "workflows", "CI.yml")
     isfile(path) || return String[]
     found = String[]
-    for m in eachmatch(r"julia-version:\s*\[([^\]]*)\]", read(path, String))
+    for m in eachmatch(r"(?m)^[ \t]*julia-version:[ \t]*\[([^\]]*)\]", read(path, String))
         for v in split(m.captures[1], ',')
             s = strip(v, [' ', '\'', '"'])
             isempty(s) || s in found || push!(found, s)
@@ -57,7 +64,7 @@ function ci_julia_versions(root::String)::Vector{String}
     return found
 end
 
-# The newest patch juliaup lists for `minor` ("1.13"), or `nothing` with the reason.
+# The newest patch juliaup lists for `minor` ("1.13"), or a string saying why there is none.
 function juliaup_newest(minor::String)::Union{VersionNumber, String}
     Sys.which("juliaup") === nothing && return "juliaup is not installed, so no newer patch was looked for"
     out = try
@@ -75,9 +82,8 @@ function juliaup_newest(minor::String)::Union{VersionNumber, String}
     return "juliaup lists no `$(minor)` channel"
 end
 
-# name => resolved version, from the integration environment's Manifest.
-function resolved_versions(root::String)::Dict{String, Union{Nothing, String}}
-    manifest = joinpath(root, "test", "integration", "Manifest.toml")
+# name => resolved version, from the integration environment's Manifest (`nothing` when it has none).
+function resolved_versions(manifest::String)::Dict{String, Union{Nothing, String}}
     got = Dict{String, Union{Nothing, String}}(p => nothing for p in PACKAGES)
     isfile(manifest) || return got
     deps = get(TOML.parsefile(manifest), "deps", Dict{String, Any}())
@@ -88,60 +94,78 @@ function resolved_versions(root::String)::Dict{String, Union{Nothing, String}}
     return got
 end
 
-# The lines of `Pkg.status(; outdated = true)` on the integration environment, for PACKAGES.
-function outdated_lines(root::String, offline::Bool)::Vector{String}
-    env = joinpath(root, "test", "integration")
+# Ask Pkg about the integration environment: whether its Manifest matches its Project, and the lines of
+# `Pkg.status(; outdated = true)` for PACKAGES.
+function ask_pkg(env::String, offline::Bool)
     old = Base.active_project()
     io = IOBuffer()
+    current = nothing
     try
         Pkg.activate(env; io = devnull)
         offline || Pkg.Registry.update(; io = devnull)
+        current = Pkg.is_manifest_current(env)
         Pkg.status(; outdated = true, io = IOContext(io, :color => false))
     finally
-        Pkg.activate(old; io = devnull)
+        old === nothing ? Pkg.activate(; io = devnull) : Pkg.activate(old; io = devnull)
     end
     lines = String[]
     for line in split(String(take!(io)), '\n')
         m = match(r"\]\s+(\S+)\s+v", line)
         m !== nothing && m.captures[1] in PACKAGES && push!(lines, strip(line))
     end
-    return lines
+    return (; current, lines)
 end
 
 function main(args::Vector{String})::Int
     opts = parse_args(args)
     warnings = String[]
+    env = joinpath(opts.root, "test", "integration")
+    manifest = joinpath(env, "Manifest.toml")
+    fix_env = "julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'"
 
     local_minor = "$(VERSION.major).$(VERSION.minor)"
     ci = ci_julia_versions(opts.root)
+    minor_ok = local_minor in ci
     if isempty(ci)
-        push!(warnings, "could not read `julia-version` from .github/workflows/CI.yml under $(opts.root)")
-    elseif !(local_minor in ci)
+        push!(warnings, "could not read `julia-version: [...]` from .github/workflows/CI.yml under $(opts.root)")
+    elseif !minor_ok
         push!(warnings, "Julia $(VERSION) is $(local_minor); CI runs $(join(ci, ", ")). " *
                         "Install and select CI's: `juliaup add $(first(ci)) && juliaup default $(first(ci))`.")
     end
 
-    newest = juliaup_newest(local_minor)
+    # The newest patch matters only for the minor CI runs: on another minor, the warning above says it all.
     juliaup_note = ""
-    if newest isa String
-        juliaup_note = newest
-    elseif newest > VERSION
-        push!(warnings, "Julia $(VERSION) is not the newest $(local_minor) patch: juliaup offers $(newest), " *
-                        "and CI resolves '$(local_minor)' to the newest. Run `juliaup update`.")
+    if minor_ok
+        newest = juliaup_newest(local_minor)
+        if newest isa String
+            juliaup_note = newest
+        elseif newest > VERSION
+            push!(warnings, "Julia $(VERSION) is not the newest $(local_minor) patch: juliaup offers $(newest), " *
+                            "and CI resolves '$(local_minor)' to the newest. Run `juliaup update`.")
+        end
     end
 
-    versions = resolved_versions(opts.root)
-    behind = try
-        outdated_lines(opts.root, opts.offline)
-    catch e
-        e isa Pkg.Types.PkgError || e isa Base.IOError || rethrow()
-        push!(warnings, "could not ask Pkg which packages are outdated: $(sprint(showerror, e))")
-        String[]
-    end
-    for line in behind
-        startswith(line, "⌃") || continue   # `⌅` is held back by a compat bound: not this check's business
-        push!(warnings, "test/integration resolves an older version than its compat allows: $(line). " *
-                        "Run `julia --project=test/integration -e 'using Pkg; Pkg.update()'`.")
+    versions = Dict{String, Union{Nothing, String}}(p => nothing for p in PACKAGES)
+    if !isfile(manifest)
+        push!(warnings, "test/integration has no Manifest.toml, so no test or measurement here runs on a known " *
+                        "set of drivers. Run `$(fix_env)`.")
+    else
+        try
+            versions = resolved_versions(manifest)
+            asked = ask_pkg(env, opts.offline)
+            asked.current === false &&
+                push!(warnings, "test/integration's Manifest was resolved for other Project files or another Julia version (copied " *
+                                "from another commit?). Run `julia --project=test/integration -e 'using Pkg; " *
+                                "Pkg.resolve(); Pkg.instantiate()'`.")
+            for line in asked.lines
+                occursin('⌃', first(line, 3)) || continue   # `⌅` is held back by a compat bound: not this check's business
+                push!(warnings, "test/integration resolves an older version than its compat allows: $(line). " *
+                                "Run `julia --project=test/integration -e 'using Pkg; Pkg.update()'`.")
+            end
+        catch e
+            e isa Pkg.Types.PkgError || e isa Base.IOError || e isa TOML.ParserError || rethrow()
+            push!(warnings, "could not read test/integration's environment: $(sprint(showerror, e))")
+        end
     end
 
     println("── environment (scripts/env_check.jl) ──")

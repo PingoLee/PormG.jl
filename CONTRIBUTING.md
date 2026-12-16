@@ -99,8 +99,9 @@ julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'
 
 **Environment check.** `scripts/worktree_setup.sh` ends by running `scripts/env_check.jl` (also
 runnable alone; `--strict` exits non-zero on a warning), which prints the Julia version and the
-integration environment's driver versions to paste beside a result, and warns when the Julia minor,
-its newest patch or a driver within its compat drifts from what CI runs (#1947).
+versions `test/integration` resolves for the drivers, HTTP and DataFrames, to paste beside a result,
+and warns when the Julia minor is not CI's, a newer patch of it exists, or the integration Manifest is
+missing, stale or behind a release its compat allows (#1947).
 
 **Threads per engine.** `db_2` (PostgreSQL) and `db_my` (MySQL) under `-t auto`; `db_sl` (SQLite)
 **always `-t 1`** — SQLite does not tolerate `-t auto` (see `test/integration/common_setup.jl`).

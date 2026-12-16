@@ -161,4 +161,26 @@ const _Ev = _YmTestEvent
     @test res_lte[:parameters] == ["1991-11-01"]
   end
 
+  # =========================================================================
+  # A bucket with a trailing newline is refused under every operator (#1948)
+  # What it tests: "1991-10\n" raises InvalidValueError ("… must be in the format YYYY-MM") from
+  #   `format_yyyy_mm`, from the sargable `happened__@yyyy_mm` filter, from `@in`, whose SQL is
+  #   `to_char("Tb"."happened", 'YYYY-MM') = ANY($1)`, and from `@lt` on the DateTimeField `logged_at`
+  #   (`to_char(…) < $1`). "1991-10" still binds ["1991-10"] under `@in`.
+  # Why it matters: the shape check ended at `$`, which also matches before a final newline. The exact
+  #   operator read the month from slices and matched October; `@in` bound "1991-10\n" and matched no
+  #   row at all, and `@lt` on a DateTimeField compared the text, taking October in. Same value,
+  #   different rows.
+  # =========================================================================
+  @testset "A bucket with a trailing newline is refused under every operator (#1948)" begin
+    @test_throws PormG.InvalidValueError format_yyyy_mm("1991-10\n")
+    @test_throws PormG.InvalidValueError _Ev.objects.filter("happened__@yyyy_mm" => "1991-10\n").list(show_query=:dict)
+    @test_throws PormG.InvalidValueError _Ev.objects.filter("happened__@yyyy_mm__@in" => ["1991-10\n"]).list(show_query=:dict)
+    @test_throws PormG.InvalidValueError _Ev.objects.filter("logged_at__@yyyy_mm__@lt" => "1991-10\n").list(show_query=:dict)
+    res_in = _Ev.objects.filter("happened__@yyyy_mm__@in" => ["1991-10"]).list(show_query=:dict)
+    @test occursin("to_char", lowercase(res_in[:sql_text]))
+    @test occursin("= ANY(\$1)", res_in[:sql_text])
+    @test res_in[:parameters] == [["1991-10"]]
+  end
+
 end

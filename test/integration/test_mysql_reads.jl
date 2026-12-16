@@ -14,6 +14,8 @@
 # bootstrap the full F1 schema is there, and InnoDB refuses to drop a table another one references.
 # It empties the database and fills those tables with rows of its own, so it reads no seeded F1 row and
 # runs on an empty database: `common_setup.jl` does not refuse an empty F1 fixture for it (#1933).
+# It leaves `db_my` empty: reseed it before any other file runs there, with
+# `PORMG_DB=db_my julia -t auto --project=test/integration test/integration/runtests.jl`.
 isdefined(Main, :PORMG_F1_NOT_READ) || (global PORMG_F1_NOT_READ = true)
 if !isdefined(Main, :PormG)
     include("common_setup.jl")

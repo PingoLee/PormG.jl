@@ -39,6 +39,8 @@ end
 # target the PHYSICAL column (regression for the four key-field fixes in #50).
 @testset "db_column: primary key with db_column round-trips (sequence sync)" begin
     M.Db_column_pk_scratch.objects.delete(allow_delete_all=true)
+    # On MySQL the counter stays where earlier runs left it; `auto_check` needs it at MAX(key) + 1 (#1937).
+    reset_auto_increment!(PormG.config[PORMG_DB_FOLDER].connections, "db_column_pk_scratch")
     try
         # Explicit PK value on a row-level write no longer auto-resyncs (#358) — the explicit
         # resync_sequences() call below is what exercises _update_sequence against the db_column
@@ -58,7 +60,9 @@ end
         # == 101` would hold on db_sl even with the resync_sequences() call above deleted. Real
         # SQLite regression coverage for resync_sequences() itself (via corrupt-then-repair on an
         # AUTOINCREMENT column, which SQLite's own bookkeeping can't spontaneously reproduce) lives
-        # in test/unit/test_resync_sequences.jl.
+        # in test/unit/test_resync_sequences.jl. MySQL is in the same position: `resync_sequences` is a
+        # no-op there (#1266), and after the `reset_auto_increment!` above InnoDB moves its counter
+        # past the explicit key by itself, so db_my checks InnoDB here, not PormG (#1937).
         auto_check = M.Db_column_pk_scratch.objects.create("label" => "auto-check")
         @test auto_check[:code] == 101
         M.Db_column_pk_scratch.objects.filter("code" => 101).delete()

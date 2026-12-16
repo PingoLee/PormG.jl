@@ -59,9 +59,7 @@ end
               # #472: expression defaults on NON-text columns, which is the shape section 3i
               # deliberately avoided while the generic arm could still abort the read.
               "pormg_it_expr_defaults")
-  drop_fixtures() = for t in fixtures
-    try; ddl(engine_sql("DROP TABLE IF EXISTS \"$(t)\"")); catch; end
-  end
+  drop_fixtures() = drop_scratch_tables!(pool, fixtures...)
 
   # Each engine's own DDL (#1179). The VARCHAR/NUMERIC primary keys only stress the
   # Postgres max_length/max_digits guard; on SQLite they degrade to TEXT/INTEGER — a bare TEXT
@@ -1304,7 +1302,7 @@ end
   M1037 = PormG.Models
   tbl = "pormg_it_1037"
   ddl(sql) = PormG.ConnectionPool.fetch(pool, sql)
-  drop1037!() = try; ddl(engine_sql("DROP TABLE IF EXISTS \"$(tbl)\"")); catch; end
+  drop1037!() = drop_scratch_tables!(pool, tbl)
   pin(s) = NamedTuple{(engine_key(),)}((s,))    # pinned to the engine under test
   # Whether the engine re-spells a default, so PormG stamps an ownership marker on the column.
   marks_default = by_engine(postgres = true, sqlite = false, mysql = true)
@@ -1435,11 +1433,8 @@ if only_on(:postgres, "partitions and extension members are PostgreSQL catalog r
     pool = PormG.config[PORMG_DB_FOLDER].connections
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     names_read() = Set(t.name for t in PormG.Migrations.read_live_schema(pool))
-    drop730!() = for s in ("DROP MATERIALIZED VIEW IF EXISTS pormg_it_own_matview",
-                           "DROP VIEW IF EXISTS pormg_it_own_view",
-                           "DROP TABLE IF EXISTS pormg_it_own_part CASCADE")   # takes the partition too
-      try; ddl(s); catch; end
-    end
+    drop730!() = (drop_scratch_views!(pool, "pormg_it_own_view"; materialized = ("pormg_it_own_matview",));
+                  drop_scratch_tables!(pool, "pormg_it_own_part"))   # a partitioned table's drop takes its partitions
 
     drop730!()
     try
@@ -1533,7 +1528,7 @@ if only_on(:postgres, "reads index shapes from PostgreSQL's catalog (pg_index)")
     pool = PormG.config[PORMG_DB_FOLDER].connections
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     tbl = "pormg_it_onecol847"
-    drop847!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch; end
+    drop847!() = drop_scratch_tables!(pool, tbl)
     M847 = PormG.Models
     model = M847.Model(tbl;
       id    = M847.IDField(),
@@ -1622,7 +1617,7 @@ if only_on(:postgres, "an invalid index is PostgreSQL's (CREATE INDEX CONCURRENT
     settings = PormG.config[PORMG_DB_FOLDER]
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     tbl = "pormg_it_invalid871"
-    drop871!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch; end
+    drop871!() = drop_scratch_tables!(pool, tbl)
     M871 = PormG.Models
     schema_for(model) = Dict{Symbol, Dict{Symbol, Union{Bool, PormG.PormGModel}}}(
       Symbol(tbl) => Dict{Symbol, Union{Bool, PormG.PormGModel}}(:model => model, :exist => false))
@@ -1711,7 +1706,7 @@ if only_on(:postgres, "reads CHECK text deparsed by pg_get_constraintdef")
     pool = PormG.config[PORMG_DB_FOLDER].connections
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     tbl = "pormg_it_nonneg"
-    drop731!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch; end
+    drop731!() = drop_scratch_tables!(pool, tbl)
     M731 = PormG.Models
     model = M731.Model(tbl;
       id        = M731.IDField(),
@@ -1806,7 +1801,7 @@ if only_on(:postgres, "reads CHECK text deparsed by pg_get_constraintdef")
     pool = PormG.config[PORMG_DB_FOLDER].connections
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     tbl = "pormg_it_bytelen"
-    drop747!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch; end
+    drop747!() = drop_scratch_tables!(pool, tbl)
     M747 = PormG.Models
     # `thumb` and `doc` take their bound as an argument: the last phase redeclares them.
     model747(thumb, doc) = M747.Model(tbl;
@@ -1921,7 +1916,7 @@ if only_on(:postgres, "reads CHECK text deparsed by pg_get_constraintdef")
     pool = PormG.config[PORMG_DB_FOLDER].connections
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     tbl = "pormg_it_752"
-    drop752!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch; end
+    drop752!() = drop_scratch_tables!(pool, tbl)
     M752 = PormG.Models
     # `grid` takes its field constructor as an argument: the last phase redeclares it.
     model752(grid_ctor) = M752.Model(tbl;
@@ -1995,7 +1990,7 @@ if only_on(:postgres, "reads CHECK text deparsed by pg_get_constraintdef")
     pool = PormG.config[PORMG_DB_FOLDER].connections
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     tbl = "pormg_it_751"
-    drop751!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch; end
+    drop751!() = drop_scratch_tables!(pool, tbl)
     M751 = PormG.Models
     model751(big) = M751.Model(tbl; id = M751.IDField(), big = big, mid = M751.BinaryField())
     schema751(model) = Dict{Symbol, Dict{Symbol, Union{Bool, PormG.PormGModel}}}(
@@ -2062,21 +2057,13 @@ if only_on(:postgres, "CASCADE dependents are read from PostgreSQL's pg_depend")
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     found(tables...) = PormG.Migrations._pg_drop_table_dependents(pool, collect(String, tables))
     # Dependents first: DROP TABLE without CASCADE refuses while one still reads it.
-    drop754!() = for s in ("DROP VIEW IF EXISTS pormg_it_754_standings",
-                           "DROP VIEW IF EXISTS pormg_it_754_result_driver",
-                           "DROP MATERIALIZED VIEW IF EXISTS pormg_it_754_driver_mv",
-                           "DROP VIEW IF EXISTS \"PormgIt754MixedView\"",
-                           "DROP VIEW IF EXISTS pormg_it_754_v1",
-                           "DROP VIEW IF EXISTS pormg_it_754_v0",          # takes its rule
-                           "DROP TABLE IF EXISTS pormg_it_754_holder",
-                           "DROP TABLE IF EXISTS pormg_it_754_other",
-                           "DROP TABLE IF EXISTS pormg_it_754_result",
-                           "DROP TABLE IF EXISTS pormg_it_754_driver",
-                           "DROP TABLE IF EXISTS pormg_it_754_lonely",
-                           "DROP TABLE IF EXISTS pormg_it_754_ruled",
-                           "DROP TABLE IF EXISTS \"PormgIt754Mixed\"",
-                           "DROP FUNCTION IF EXISTS pormg_it_754_touch()")
-      try; ddl(s); catch; end
+    function drop754!()
+      drop_scratch_views!(pool, "pormg_it_754_standings", "pormg_it_754_result_driver", "PormgIt754MixedView",
+                          "pormg_it_754_v1", "pormg_it_754_v0";   # v0's drop takes its rule
+                          materialized = ("pormg_it_754_driver_mv",))
+      drop_scratch_tables!(pool, "pormg_it_754_holder", "pormg_it_754_other", "pormg_it_754_result",
+                           "pormg_it_754_driver", "pormg_it_754_lonely", "pormg_it_754_ruled", "PormgIt754Mixed")
+      ddl("DROP FUNCTION IF EXISTS pormg_it_754_touch()")
     end
 
     drop754!()
@@ -2172,7 +2159,7 @@ end
   pool = PormG.config[PORMG_DB_FOLDER].connections
   ddl(sql) = PormG.ConnectionPool.fetch(pool, engine_sql(sql))
   view = "pormg_it_741_points_v"
-  drop741!() = try; ddl("DROP VIEW IF EXISTS \"$(view)\""); catch; end
+  drop741!() = drop_scratch_views!(pool, view)
   M741 = PormG.Models
 
   drop741!()
@@ -2248,10 +2235,7 @@ end
   # gives a computed view column (`SUM(points)`) a type.
   has_mview = by_engine(postgres = true, sqlite = false, mysql = false)
   types_view_sum = by_engine(postgres = true, sqlite = false, mysql = true)
-  function drop767!()
-    try; ddl("DROP VIEW IF EXISTS \"$(view)\""); catch; end
-    has_mview && try; ddl("DROP MATERIALIZED VIEW IF EXISTS \"$(mview)\""); catch; end
-  end
+  drop767!() = drop_scratch_views!(pool, view; materialized = has_mview ? (mview,) : ())
   key = mktempdir()
   drop767!()
   try
@@ -2337,7 +2321,7 @@ if only_on(:postgres, "constraint ownership markers are PostgreSQL comments (COM
     pool = PormG.config[PORMG_DB_FOLDER].connections
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     tbl = "pormg_it_742_result"
-    drop742!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch; end
+    drop742!() = drop_scratch_tables!(pool, tbl)
     M742 = PormG.Models
     CC = M742.CheckConstraint
     model742(checks...; laps = M742.IntegerField(), grid = M742.IntegerField()) = M742.Model(tbl;
@@ -2465,7 +2449,7 @@ if only_on(:postgres, "index access methods and operator classes read from Postg
     pool = PormG.config[PORMG_DB_FOLDER].connections
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     tbl = "pormg_it_29_result"
-    drop29!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch; end
+    drop29!() = drop_scratch_tables!(pool, tbl)
     M29 = PormG.Models
     IX = M29.Index
     model29(indexes...) = M29.Model(tbl;
@@ -2590,7 +2574,7 @@ if only_on(:postgres, "covering indexes read back from PostgreSQL's pg_get_index
     pool = PormG.config[PORMG_DB_FOLDER].connections
     ddl(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
     tbl = "pormg_it_934_result"
-    drop934!() = try; ddl("DROP TABLE IF EXISTS \"$(tbl)\""); catch; end
+    drop934!() = drop_scratch_tables!(pool, tbl)
     M = PormG.Models
     IX = M.Index
     model934(indexes...) = M.Model(tbl;
@@ -2714,7 +2698,7 @@ end
   partial = requires(:partial_indexes)
   q29b(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
   tbl = "pormg_it_29b_driver"
-  drop29b!() = try; ddl(engine_sql("DROP TABLE IF EXISTS \"$(tbl)\"")); catch; end
+  drop29b!() = drop_scratch_tables!(pool, tbl)
   M29b = PormG.Models
   IX = M29b.Index
   model29b(indexes...; with_surname = true) = M29b.Model(tbl;
@@ -2893,7 +2877,7 @@ end
   code_ci_text = by_engine(postgres = "lower(code::text)", sqlite = "lower(code)", mysql = "lower(code)")
   q934(sql) = DataFrame(PormG.ConnectionPool.fetch(pool, sql))
   tbl = "pormg_it_934_driver"
-  drop934u!() = try; ddl(engine_sql("DROP TABLE IF EXISTS \"$(tbl)\"")); catch; end
+  drop934u!() = drop_scratch_tables!(pool, tbl)
   M = PormG.Models
   UC = M.UniqueConstraint
   model934u(constraints...) = M.Model(tbl; id = M.IDField(), raceid = M.IntegerField(),

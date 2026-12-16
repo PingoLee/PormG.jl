@@ -7289,10 +7289,15 @@ _marker_line(m::AbstractString)::String =
   replace(m, "\r\n" => " ", '\r' => ' ', '\n' => ' ', '\v' => ' ', '\f' => ' ', '\u85' => ' ',
           ' ' => ' ', ' ' => ' ')
 
+# A dropped entry's reason, as its marker joins it to the element (`— <reason>: <element>`): the refusal
+# through `_reason_text`, so a long one ends in `…` rather than stopping mid-sentence with no mark, and
+# without a final period, which would read `….: CheckConstraint(…)` before the colon (#1938).
+_drop_reason(reason::AbstractString)::String = String(chopsuffix(_reason_text(reason), "."))
+
 function _drop_constraint!(markers::Vector{String}, class_label::AbstractString,
-                           element::AbstractString, reason::AbstractString; reason_limit::Int = 200)
+                           element::AbstractString, reason::AbstractString)
   short = _one_line(element)
-  reason = _one_line(reason, reason_limit)
+  reason = _drop_reason(reason)
   @warn "import: Meta.constraints entry dropped" class=class_label reason=reason constraint=short
   push!(markers, "# PormG: a constraint on '$(class_label)' was dropped — $(reason): $(short)")
   return markers
@@ -7303,7 +7308,7 @@ end
 function _drop_index_decl!(markers::Vector{String}, class_label::AbstractString,
                            element::AbstractString, reason::AbstractString)
   short = _one_line(element)
-  reason = _one_line(reason, 200)
+  reason = _drop_reason(reason)
   @warn "import: Meta.indexes entry dropped" class=class_label reason=reason index=short
   push!(markers, "# PormG: an index on '$(class_label)' was dropped — $(reason): $(short)")
   return markers
@@ -7404,7 +7409,7 @@ function _parse_meta_constraints(raw::AbstractString, fields_dict::Dict{Symbol, 
       name = nm === nothing ? "<name>" : String(nm.captures[1])
       _drop_constraint!(markers, class_label, el,
         "CheckConstraint was not translated to SQL ($(check)) — declare it as " *
-        "Models.CheckConstraint(condition = \"<SQL>\", name = \"$(name)\")"; reason_limit = 400)
+        "Models.CheckConstraint(condition = \"<SQL>\", name = \"$(name)\")")
       continue
     end
     if ctor != "UniqueConstraint"

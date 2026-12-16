@@ -1018,3 +1018,9 @@ end
         end
     end
 end
+
+# The file leaves the scratch tables as it found them (#1946): the multi-hop testset's rows go, child first, as its
+# own opening cleanup removes them. At top level, so it runs even when that testset fails.
+M.M2m_driver_multi_hop_scratch.objects.delete(allow_delete_all=true)
+M.M2m_sponsor_with_country_scratch.objects.delete(allow_delete_all=true)
+M.M2m_country_scratch.objects.delete(allow_delete_all=true)

@@ -2113,14 +2113,25 @@ end
             @test isempty([r.resultid for r in eachrow(df) if r.x != round(Int, max(r.points, 0), RoundNearest)])
         end
     end
-    # A boolean cast to text.
-    bool_text = () -> (q = M.New_join_position.objects; q.values("id", "boolean_field", "x" => Cast("boolean_field", "text")); q |> DataFrame)
-    if bool_departs[engine]
-        @test is_1028(refusal(bool_text))
-    else
-        df = bool_text()
-        @test nrow(df) > 0
-        @test isempty([r.id for r in eachrow(df) if !isequal(r.x, ismissing(r.boolean_field) ? missing : string(r.boolean_field))])
+    # A boolean cast to text, over its own rows under a marker (true, false and NULL). It read whatever rows the
+    # shared New_join_position table held, and passed on the row an earlier file left there (#1946).
+    purge_1028() = (q = M.New_join_position.objects; q.filter("description__@startswith" => "s1028-"); q.exists() && q.delete())
+    purge_1028()
+    try
+        for (label, flag) in ("s1028-true" => true, "s1028-false" => false, "s1028-null" => nothing)
+            M.New_join_position.objects.create("description" => label, "boolean_field" => flag)
+        end
+        bool_text = () -> (q = M.New_join_position.objects; q.filter("description__@startswith" => "s1028-");
+                           q.values("id", "boolean_field", "x" => Cast("boolean_field", "text")); q |> DataFrame)
+        if bool_departs[engine]
+            @test is_1028(refusal(bool_text))
+        else
+            df = bool_text()
+            @test nrow(df) == 3
+            @test isempty([r.id for r in eachrow(df) if !isequal(r.x, ismissing(r.boolean_field) ? missing : string(r.boolean_field))])
+        end
+    finally
+        purge_1028()
     end
     # A float cast to text builds on every engine: its own text of the same number.
     df = points(Cast("points", PormG.Models.CharField()))()

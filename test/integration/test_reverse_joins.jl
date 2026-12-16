@@ -416,3 +416,7 @@ end
     q.filter("year__@in" => years, "pit_stops__stop__@gte" => 4).values("raceid").distinct()
     @test Set(r[:raceid] for r in q.list()) == fourth_stop
 end
+
+# The file leaves the scratch table as it found it (#1946): the rows the two shared fixtures above seeded go (the
+# nested-chain testset removes its own). At top level, so it runs even when a testset above fails.
+M.Just_a_test_deletion.objects.filter("id__@in" => [910001, 910002, 920001, 920002]).delete()

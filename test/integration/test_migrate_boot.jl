@@ -279,7 +279,11 @@ end
     holder = _boot737_settings("runonce_holder"; pool_size = 2)
     pg = st.connections
     hconn = PormG.ConnectionPool.acquire_connection(holder.connections)
+    # `run_once` creates its record table on first use. The file leaves the database as it found it (#1946): a
+    # table it created goes in `finally`, one that was already there stays.
+    had_data_table = Ref(true)
     try
+        had_data_table[] = PormG.Migrations._live_table_exists(pg, "pormg_migrations_data")
         PormG.ConnectionPool.fetch(pg, "CREATE TABLE IF NOT EXISTS \"$(table)\" (id integer PRIMARY KEY, note text);")
         PormG.ConnectionPool.fetch(pg, "INSERT INTO \"$(table)\" (id) VALUES (1), (2);")
         recorded(n) = nrow(DataFrame(PormG.ConnectionPool.fetch(pg,
@@ -350,13 +354,20 @@ end
         steps = [r[:name] for r in PormG.Migrations.status(pg, st).data_steps]
         @test names[1] in steps && names[2] in steps
     finally
-        PormG.ConnectionPool.release_connection(holder.connections, hconn)
-        for n in names
-            PormG.ConnectionPool.fetch(pg, "DELETE FROM pormg_migrations_data WHERE name = \$1;"; params = Any[n])
+        try
+            PormG.ConnectionPool.release_connection(holder.connections, hconn)
+            if PormG.Migrations._live_table_exists(pg, "pormg_migrations_data")
+                for n in names
+                    PormG.ConnectionPool.fetch(pg, "DELETE FROM pormg_migrations_data WHERE name = \$1;"; params = Any[n])
+                end
+            end
+            PormG.ConnectionPool.fetch(pg, "DROP TABLE IF EXISTS \"$(table)\";")
+            had_data_table[] || drop_scratch_tables!(pg, "pormg_migrations_data")
+        finally
+            # The pools close whatever the cleanup above raised, so a failed drop does not leak them too.
+            _boot737_close(holder)
+            _boot737_close(st)
         end
-        PormG.ConnectionPool.fetch(pg, "DROP TABLE IF EXISTS \"$(table)\";")
-        _boot737_close(holder)
-        _boot737_close(st)
     end
 end
 

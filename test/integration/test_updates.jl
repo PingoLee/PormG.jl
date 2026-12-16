@@ -2461,3 +2461,7 @@ end
         purge()
     end
 end
+
+# The file leaves the scratch tables as it found them (#1946): the bitwise testset's row goes. At top level, so it
+# runs even when that testset fails.
+M.New_join_position.objects.filter("description" => "bitwise").delete()

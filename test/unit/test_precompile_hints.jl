@@ -806,15 +806,16 @@ end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # What: in two fresh processes that load PormG and LibPQ, the compiled instances of two call sites #1930 cut that hold
-#   valid native code: `QueryBuilder._unsupported_compare_operand` (its accepted-types text, a `string` over a
+#   valid native code: `QueryBuilder._unsupported_compare_operand` (its accepted-types text was a `string` over a
 #   `Vector{Any}`) and `QueryBuilder._each_condition_leaf_in` (its `foreach` over any other vector). One process first
 #   defines methods for `string`, `Tables.rowtable`, an `Integer` constructor and `foreach` on a type of its own, the
 #   kind of method HTTP.jl, DataFrames and Pkg add; the other defines nothing.
 # Expected: at each site both processes count the same valid instances, and more than none.
 # Why: an application loads such packages before PormG (every web application loads HTTP.jl first), and their methods
 #   invalidated these sites' compiled code at `using PormG`, and every caller up to the query terminals with it: the
-#   first `count` of a process that had loaded HTTP.jl re-inferred about 3,100 method instances (15 s against 0.1 s).
-#   A call written back with an untyped argument to one of those generic functions puts its site back on the trees.
+#   first `count` of a process that had loaded HTTP.jl inferred about 2,300 method instances, 1,800 of them invalidated
+#   ones (15 s against 0.1 s). A call written back with an untyped argument to one of those generic functions puts its
+#   site back on the trees.
 # The terminal itself is not counted: its keyword body has no valid instance even in a clean process here (the driver's
 #   own dependencies invalidate it, and the extension's workload compiles it again under other instances), and the
 #   remaining #1930 roots are not cut. The other cuts (`_redacted_cause`, the SQLite placeholders) are checked in the
@@ -881,9 +882,10 @@ end
 #   array arm calls no `join` (its markers come from `_sqlite_placeholders`, which gives `?, ?, ?`).
 # Why: #1930. `showerror` of a driver's exception reaches Base's method-candidate printing over an abstract `IO`, which
 #   HTTP.jl invalidates when it loads before PormG; compiled into `_redacted_cause`, it carried that invalidation up
-#   every caller of the pool code (about 1,700 of the 3,100 instances the first `count` re-inferred). `join` over an
-#   array whose length inference cannot name was a run-time `join` with an edge into Base's `join(::IO, …)`, the same
-#   kind. Neither is reproducible with a stand-in method (the check above), so this reads the compiled code instead.
+#   every caller of the pool code (about 1,700 of the 1,800 invalidated instances the first `count` inferred again).
+#   `join` over an array whose length inference cannot name was a run-time `join` with an edge into Base's
+#   `join(::IO, …)`, the same kind. Neither is reproducible with a stand-in method (the check above), so this reads the
+#   compiled code instead.
 @testset "#1930: the pool's cause text and the SQLite markers hold no compiled edge into Base's IO printing" begin
   QB = PormG.QueryBuilder
   # Each call, whole: `join` reaches the IR as `sprint`'s argument as often as as the callee.

@@ -394,13 +394,14 @@ end
 # an array whose length inference cannot name was a run-time `join` with an edge into Base's `join(::IO, …)`, which
 # a package defining an `IO` of its own (HTTP.jl) invalidates when it loads before PormG.
 _sqlite_placeholders(n::Int)::String = n <= 0 ? "" : "?" * repeat(", ?", n - 1)
+_sqlite_placeholders(n::Integer)::String = _sqlite_placeholders(Int(n))   # a range's `BigInt` length
 function add_parameter!(sq::PormGSQLiteParam, value::AbstractArray; contains::Bool=false, operator::String="", sql_type::Union{Nothing,String}=nothing)
   contains && (throw(FilterError("Contains option is not supported for array parameters")))
   # Expand array into multiple positional parameters for SQLite. #466: a `PormGBytes` element
   # is unwrapped to its bytes, exactly as the scalar arm below does — SQLite.jl's `bind!(::Any)`
   # fallback would otherwise Julia-serialize the wrapper into a BLOB that matches nothing. Every
   # other element goes through `sqlite_bind_value` for the same reason (#721).
-  placeholders = _sqlite_placeholders(length(value)::Int)
+  placeholders = _sqlite_placeholders(length(value))
   for v in value
     push!(_current_bucket(sq), v isa PormGBytes ? v.bytes : sqlite_bind_value(v))
   end

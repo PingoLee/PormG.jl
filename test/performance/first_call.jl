@@ -63,7 +63,11 @@
 ##                          in the first checkout's, whose Manifest the others copy, so every side loads the same
 ##                          versions and test/integration needs none of them. Not a stacked environment
 ##                          (`JULIA_LOAD_PATH`): it would resolve on its own, and its versions could differ from the
-##                          checkout's. Their load comes before the timed `using`, which stays PormG's and the drivers'.
+##                          checkout's. Their load comes before the timed `using`, which stays PormG's and the drivers',
+##                          and the extensions they trigger (`PormGReviseExt` after `--preload Revise`), as in the
+##                          application. Not a driver, nor PormG: those are the timed `using`. A run with `--preload`
+##                          and one without build different environments, and the packages they share can resolve to
+##                          other versions: compare the two `env-<label>/Manifest.toml` before comparing the runs.
 ##   --max-load L           wait (up to 10 min) before a child while the 1-minute load average is above
 ##                          L (default 1.5): a foreign process is running.
 ##
@@ -208,8 +212,13 @@ function parse_opts(args)
   o["work"] = abspath(expanduser(o["work"]))
   o["db-root"] = abspath(expanduser(o["db-root"]))
   o["preload"] = [String(strip(p)) for p in split(o["preload"], ",") if !isempty(strip(p))]
+  unique!(o["preload"])
   bad = filter(p -> !Base.isidentifier(p), o["preload"])
   isempty(bad) || error("first_call.jl: --preload takes package names; not one: $(join(bad, ", "))")
+  # A driver or PormG itself would leave the timed `using`: drivers are `--drivers`' to load.
+  own = filter(p -> p == "PormG" || haskey(DRIVER_UUIDS, p), o["preload"])
+  isempty(own) || error("first_call.jl: --preload takes the application's other packages, not $(join(own, ", ")): " *
+                        "the drivers and PormG are the timed `using` (choose the drivers with --drivers)")
   return o
 end
 
@@ -322,7 +331,7 @@ end
 # ── Child: one process, one first call ───────────────────────────────────────────────────────────
 
 function child(args)
-  # --child <set> <engine> <shape> <work> <db-root> <database>
+  # --child <set> <engine> <shape> <work> <db-root> <database>; the `--preload` list in `PORMG_FC_PRELOAD`
   set, engine, shape, work, db_root, database = driver_set(args[1]), args[2], args[3], args[4], args[5], args[6]
   delete!(ENV, "PORMG_POSTGRES_DRIVER")
   # `--preload`: loaded first, as an application that loads them before PormG does; not part of the timed `using`.
@@ -522,12 +531,18 @@ function make_env(o, label, path, pins, base::Union{Nothing, Tuple{String, Strin
                       "(the resolve error is above); its environment pins only the drivers")
     end
   end
-  want = project * own * string(sort(collect(pins))) * " preload " * join(preload, ",")
+  # The `--preload` packages: unpinned in the first environment; at the first one's versions in a checkout whose
+  # `[compat]` refused that environment's whole set.
+  prepins = base === nothing ? Dict{String, VersionNumber}() :
+            (m = TOML.parsefile(joinpath(base[2], "Manifest.toml"))["deps"];
+             Dict{String, VersionNumber}(n => VersionNumber(m[n][1]["version"]) for n in preload))
+  want = project * own * string(sort(collect(pins))) * " preload " * join(preload, ",") * string(sort(collect(prepins)))
   if !(isfile(stamp) && read(stamp, String) == want && isfile(manifest))
     write(joinpath(env_dir, "Project.toml"), project)
     rm(manifest; force = true)
     specs = join(vcat(["Pkg.PackageSpec(name = \"$(n)\", version = v\"$(v)\")" for (n, v) in pins],
-                      ["Pkg.PackageSpec(name = \"$(n)\")" for n in preload]), ", ")
+                      [haskey(prepins, n) ? "Pkg.PackageSpec(name = \"$(n)\", version = v\"$(prepins[n])\")" :
+                                            "Pkg.PackageSpec(name = \"$(n)\")" for n in preload]), ", ")
     checked_run(julia_cmd(o, label, env_dir, ["-e", "using Pkg; Pkg.add([$(specs)]); Pkg.instantiate()"]),
                 "building the environment for $(label)")
     write(stamp, want)
@@ -641,9 +656,12 @@ function main(args)
           println(io, "$(r)\t$(label)\t$(pname)\t-\tprecompile\t\t\t$(round(dt; digits = 1))\t\t\t\t\t$(round(dt; digits = 1))\t$(loadavg()[1])\t$(u)")
           flush(io)
         end
-        # A smaller set built only its own extensions: the children must not pay for the rest.
-        issubset(ALL_ORDER, last(psets)[2]) ||
-          checked_run(julia_cmd(o, label, envs[label], ["-e", using_expr(copy(ALL_ORDER))]), "rebuilding every cache for $(label)")
+        # A smaller set built only its own extensions, and none a `--preload` package triggers (`PormGReviseExt`
+        # for Revise): the children must not pay for the rest.
+        issubset(ALL_ORDER, last(psets)[2]) && isempty(o["preload"]) ||
+          checked_run(julia_cmd(o, label, envs[label],
+                                ["-e", preload_expr(o["preload"]) * using_expr(copy(ALL_ORDER))]),
+                      "rebuilding every cache for $(label)")
       end
     end
     for (k, (set, shape)) in enumerate(Iterators.product(sets, shapes)), label in (isodd(r + k) ? reverse(labels) : labels)

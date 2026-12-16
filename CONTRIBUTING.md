@@ -170,7 +170,7 @@ database on `db_2`'s server (its name must contain `perf` or `trim`; the script 
 there), never the suite's F1 database. `db_2` is read from `--db-root`, this checkout's
 `test/integration` by default; from a worktree without the connection files, point it at a checkout
 that has them. A workload or walk change also adds `--precompile`, which times PormG's precompile with
-every driver. A change that targets code an application's own packages invalidate adds
+every driver. A change to code that an application's own packages invalidate adds
 `--preload HTTP,DataFrames`, which loads them in each child before PormG, as such an application does (#1930).
 
 **Compat floors.** The `Floor resolve` workflow (`.github/workflows/floor-resolve.yml`) resolves

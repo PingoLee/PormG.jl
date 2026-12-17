@@ -260,13 +260,10 @@ end
 function pg_array_element_value(k::CDate, x)
   x isa Date && return x
   x isa AbstractString || _pg_element_invalid(k, x)
-  occursin(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", strip(x)) || _pg_element_invalid(k, x)
-  return try
-    Date(strip(x))
-  catch e
-    (e isa InterruptException || e isa StackOverflowError) && rethrow()   # #472
-    _pg_element_invalid(k, x)
-  end
+  # #1954: the scalar's parser (Django's `parse_date`); the element is stripped as before.
+  d = _date_of_text(String(strip(x)))
+  d isa Date || _pg_element_invalid(k, x)
+  return d
 end
 
 # Both spellings a timestamp element arrives in: PostgreSQL's `2024-03-02 14:00:00.25+00` (a space, a

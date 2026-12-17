@@ -1332,6 +1332,47 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# A declared time default with microseconds, and a date default in Django's shape, converge on every engine (#1954)
+# What: `TimeField(default = Time(9, 30, 0, 123, 456))`, `TimeField(default = "9:5")` and `DateField(default = "2024-1-5")`.
+#   Plan → apply → read → replan, the #1929 pattern, against the real catalog.
+# Expected: each default reads back as the value its declaration holds, and nothing is planned against the table just
+#   created.
+# Why: the catalog reader read a time with `Time(::String)`, which takes at most three fraction digits, so a
+#   microsecond default was warned about and dropped, and every `makemigrations` planned `SET DEFAULT` again (PostgreSQL
+#   `time`, MySQL `TIME(6)` and SQLite's text alike). The reader now uses the write's parser.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "A declared time default with microseconds and a yyyy-m-d date default converge on every engine's catalog (#1954)" begin
+  pool = PormG.config[PORMG_DB_FOLDER].connections
+  M1954 = PormG.Models
+  tbl = "pormg_it_1954"
+  ddl(sql) = PormG.ConnectionPool.fetch(pool, sql)
+  drop1954!() = drop_scratch_tables!(pool, tbl)
+  model1954 = M1954.Model(tbl; id = M1954.IDField(),
+    lights_out = M1954.TimeField(null = true, default = Time(9, 30, 0, 123, 456)),
+    pit_open   = M1954.TimeField(null = true, default = "9:5"),
+    race_day   = M1954.DateField(null = true, default = "2024-1-5"))
+  schema1954 = Dict{Symbol, Dict{Symbol, Union{Bool, PormG.PormGModel}}}(
+    Symbol(tbl) => Dict{Symbol, Union{Bool, PormG.PormGModel}}(:model => model1954, :exist => false))
+  settings1954 = (s = PormG.Configuration.Settings(); s.change_db = true; s)
+  plan1954(live) = PormG.Migrations.get_migration_plan(live, schema1954, pool, settings1954; interactive = false)
+
+  drop1954!()
+  try
+    for (_, sql) in get(plan1954(PormG.Migrations.LiveTable[]), Symbol(tbl), [])
+      foreach(ddl, split_statements(sql))
+    end
+    live = only(PormG.Migrations.read_live_schema(pool; include_table = [tbl]))
+    @test live.columns["lights_out"].default == PormG.LiteralDefault(Time(9, 30, 0, 123, 456))
+    @test live.columns["pit_open"].default == PormG.LiteralDefault(Time(9, 5))
+    @test live.columns["race_day"].default == PormG.LiteralDefault(Date(2024, 1, 5))
+    # THE convergence assertion: nothing is planned against the table just created.
+    @test isempty(get(plan1954([live]), Symbol(tbl), Dict()))
+  finally
+    drop1954!()
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # An expression default the deparser re-spells converges through its ownership marker (#1037)
 # PostgreSQL prints `lower('OPEN')` back as `lower('OPEN'::text)`, so the text compare planned
 # `SET DEFAULT` on every run. PormG now stamps `pormg:default:<declared>:<live>` in the column comment

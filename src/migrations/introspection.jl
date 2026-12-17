@@ -269,8 +269,8 @@ function _coerce_default(value, ctype::CanonicalType)
     # the converter refuses.
     return Models.normalize_datetime_default(value)
   elseif ctype isa CTime
-    value isa Time && return value
-    value isa AbstractString && return Time(String(value))
+    # #1954: `TimeField`'s converter, so a microsecond default reads back rather than being dropped.
+    value isa Union{Time, AbstractString} && return Models.normalize_time_default(value)
   elseif ctype isa CUUID
     return Models.format_uuid_sql(String(value))
   elseif ctype isa CInet

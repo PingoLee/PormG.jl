@@ -9,10 +9,11 @@
 
 ### What changed
 
-`TimeField` has its own formatter, `format_time_sql`. A value is a `Time`, or a time-of-day string
-(`HH:MM`, or `HH:MM:SS` with up to nine fraction digits, ASCII digits; read by PormG's own parser, since
-`Dates.Time` takes at most three fraction digits), and it is bound as the text `string(::Time)` gives: `"9:30"`,
-`"09:30"` and `"09:30:00.000"` are all `"09:30:00"`. Anything else is refused with `InvalidValueError`, located on the
+`TimeField` has its own formatter, `format_time_sql`. A value is a `Time`, or a time-of-day string in
+Django's `parse_time` shape (#1954): a one- or two-digit hour and minute, optional one- or two-digit seconds, and
+up to nine fraction digits after a `.` or a `,`, ASCII digits; read by PormG's own parser, since `Dates.Time` takes
+at most three fraction digits. It is bound as the text `string(::Time)` gives: `"9:30"`, `"09:30"` and
+`"09:30:00.000"` are all `"09:30:00"`; `"9:5"` is `"09:05:00"` and `"09:30:00,5"` is `"09:30:00.5"`. Anything else is refused with `InvalidValueError`, located on the
 field, never quoting the value.
 
 A write was already checked by this rule, but a **filter** was not: the column's formatter was the text formatter, so a

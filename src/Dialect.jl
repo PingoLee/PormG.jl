@@ -83,6 +83,7 @@ import PormG.Models: Migration, get_model_pk_field, format_model_name, field_db_
 # (`parse_timestamp_text`, #1927) — this module only consumes it.
 import PormG.Models: read_zoned_timestamp
 import PormG.Models: _time_of_text   # #1910: the one reading of a time string, the write's and this reader's
+import PormG.Models: _date_of_text   # #1954: the one reading of a date string, likewise
 import PormG: Models   # #1130: the duration readers MySQL's BIGINT-of-microseconds formatter shares
 # #742: declared table CHECKs, and the ownership marker rendered beside each one.
 import PormG.Models: declared_check_constraints, CheckConstraint
@@ -393,13 +394,10 @@ the class of defect #564 exists to surface.
 """
 function _parse_sqlite_date(v::Any)
     v isa AbstractString || return v
-    occursin(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", v) || return v
-    try
-      return Date(v)
-    catch e
-      (e isa InterruptException || e isa StackOverflowError) && rethrow()
-      return v                                   # a well-shaped but impossible date (2023-02-29)
-    end
+    # #1954: the write's own parser, as `_parse_sqlite_time` uses the time one (#1910); a well-shaped but
+    # impossible date (2023-02-29) and any other text come back as they are.
+    d = _date_of_text(v isa String ? v : String(v))
+    return d isa Date ? d : v
 end
 
 """

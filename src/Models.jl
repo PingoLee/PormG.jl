@@ -4565,6 +4565,9 @@ end
 # string, which the constructor reads back exactly: as a bare literal it would load as a `Float64`.
 _source_literal(v) = format_string(v)
 _source_literal(v::Decimals.Decimal) = format_string(_pg_decimal_text(v))
+# A `Date`/`Time` default (#1954: a microsecond time default now reads back from the catalog) as its text, which the
+# constructor reads back: bare, `default=2024-01-05` is a subtraction and `default=09:30:00.123456` a range.
+_source_literal(v::Union{Dates.Date, Dates.Time}) = format_string(string(v))
 
 function _model_to_str_general(field_name, field, struct_name, sets, fields)
   stadard_field = getfield(@__MODULE__, struct_name)()
@@ -5153,28 +5156,45 @@ function format_date_sql(value::AbstractString)
   # `occursin` and `Date` both accept any `AbstractString`, so this method never had the #598
   # dispatch bug — but it returned the ARGUMENT, so the caller's string type reached the parameter
   # binder while the four sibling arms above all returned a `String`. `String(...)` on the way out
-  # makes this arm agree with them; it does not change which values are accepted, and
-  # `String(s::String) === s`, so the common path allocates nothing.
+  # makes this arm agree with them. (Since #1954 the text returned is the date's own, `string(::Date)`.)
   #
   # Narrow on purpose: this is about THIS function's arms agreeing, not a family-wide contract.
   # `format_number_sql` still returns the `SubString` its `strip` produces, and `format_text_sql`
   # returns its argument verbatim — both deliberate, both on hotter paths, and neither feeds a
   # downstream regex. Widening either is a separate change with a separate justification.
-  if occursin(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", value)
-    try
-        # Validate that it's a real calendar date (e.g. not 2023-02-29)
-        Date(value)
-        return String(value)
-    catch e
-        # #472, as in `format_json_sql`: `DateField` is exercised by every expression-default
-        # fixture (`d DATE DEFAULT CURRENT_DATE`), so this is squarely on the path the guard
-        # depends on not disguising a cancelled import.
-        (e isa InterruptException || e isa StackOverflowError) && rethrow()
-        throw(InvalidValueError("The date is invalid: it is not a calendar date in the format YYYY-MM-DD", :format))
-    end
-  else
-    throw(InvalidValueError("The date is invalid", :format))
-  end  
+  #
+  # #1954: the shape is Django's `parse_date` (`_date_of_text`), and the text bound is the date's own
+  # (`string(::Date)`), so `"2024-1-5"` is stored and compared as `"2024-01-05"`, as SQLite keeps a date.
+  d = _date_of_text(String(value))
+  d isa Date && return string(d)
+  d === :range &&
+    throw(InvalidValueError("The date is invalid: it is not a calendar date in the format YYYY-MM-DD", :format))
+  throw(InvalidValueError("The date is invalid", :format))
+end
+
+# A date string's shape, its fields captured: Django's `parse_date` (#1954), a four-digit year and a one- or
+# two-digit month and day, as `DateTimeField`'s grammar reads a date (#1927). `[0-9]`, not `\d` (#1898); `\z`, not
+# `$`, which matches before a final newline.
+const _DATE_TEXT = r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})\z"
+
+"""
+    _date_of_text(s) -> Union{Date, Symbol}
+
+The one reading of a date string (#1954): a write's and a filter's (`format_date_sql`), a `DateField`'s
+`default=` and a catalog date default (`normalize_date_default`), a date array element, and SQLite's
+reader of the stored text (`Dialect._parse_sqlite_date`). It returns the `Date`, or why it has none:
+`:format` for a string that is not `yyyy-m-d`, `:range` for a month or a day out of range (`2024-02-30`).
+"""
+function _date_of_text(s::String)::Union{Date, Symbol}
+  m = match(_DATE_TEXT, s)
+  m === nothing && return :format
+  return try
+    Date(parse(Int, m.captures[1]), parse(Int, m.captures[2]), parse(Int, m.captures[3]))
+  catch e
+    (e isa InterruptException || e isa StackOverflowError) && rethrow()
+    e isa ArgumentError || rethrow()
+    :range
+  end
 end
 function format_date_sql(value)
   throw(InvalidValueError("The date must be a Date, DateTime, ZonedDateTime or a string in the format YYYY-MM-DD", :type))
@@ -5183,8 +5203,9 @@ end
 """
     format_time_sql(value) -> Union{String, Missing, Vector{String}}
 
-`TimeField`'s formatter (#1904): a `Dates.Time`, or a time-of-day string (`HH:MM`, `HH:MM:SS`, or
-`HH:MM:SS` with up to nine fraction digits, ASCII only), written as the text `string(::Time)` gives, so
+`TimeField`'s formatter (#1904): a `Dates.Time`, or a time-of-day string in Django's `parse_time` shape (#1954:
+one- or two-digit hour, minute and second, the seconds optional, up to nine fraction digits after `.` or `,`,
+ASCII only), written as the text `string(::Time)` gives, so
 `"9:30"`, `"09:30"` and `"09:30:00.000"` are all `"09:30:00"`, and `format_time_sql(string(t)) ==
 string(t)` for every `t`. `nothing`/`missing` is `missing`, and an array is mapped. Anything else is
 refused with `InvalidValueError`: a number or a `Bool` (no unit, #885: `Time(5)` reads 5 as the hour),
@@ -5208,10 +5229,13 @@ a call into one compiled body, not a body per value type the filter walk names (
   return _refuse_time_type(value)
 end
 
-# A time string's shape, its fields captured: `[0-9]`, not `\d`, which under Julia's PCRE (UCP) matches
-# every Unicode decimal digit (#1898). It ends at `\z`, not `$`, which also matches before a final newline:
-# the fields are read from the captures, so with `$` `"09:30\n"` became 09:30 where `Time(::String)` refused it.
-const _TIME_TEXT = r"^([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?\z"
+# A time string's shape, its fields captured: Django's `parse_time` (#1954), one or two digits for the hour, the
+# minute and the second, the seconds optional, a `.` or a `,` before the fraction; with PormG's checks on top. The
+# fraction takes up to nine digits, a `Time`'s nanoseconds (Django keeps six, microseconds; PormG never truncates
+# what it stores). `[0-9]`, not `\d`, which under Julia's PCRE (UCP) matches every Unicode decimal digit (#1898).
+# It ends at `\z`, not `$`, which also matches before a final newline: the fields are read from the captures, so
+# with `$` `"09:30\n"` became 09:30 where `Time(::String)` refused it.
+const _TIME_TEXT = r"^([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:[.,]([0-9]{1,9}))?)?\z"
 
 # The fields are read here rather than by `Dates.Time(::String)`, which takes at most three fraction digits: a
 # `Time` holds nanoseconds, and `string(::Time)` writes up to nine, so `format_time_sql(string(t))` is `string(t)`
@@ -5220,7 +5244,7 @@ const _TIME_TEXT = r"^([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?
 #
 # The one reading of a time string, for the write and filter rule below and for SQLite's reader of the stored
 # text (`Dialect._parse_sqlite_time`, #1910), so a value a write stores always reads back. It returns the `Time`,
-# or why it has none: `:format` for a string that is not `HH:MM[:SS[.f…]]`, `:range` for a field out of range.
+# or why it has none: `:format` for a string that is not `h:m[:s[.f…]]` (`.` or `,`), `:range` for a field out of range.
 function _time_of_text(s::String)::Union{Dates.Time,Symbol}
   m = match(_TIME_TEXT, s)
   m === nothing && return :format

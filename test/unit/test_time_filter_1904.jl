@@ -124,7 +124,9 @@ const TF_FILTERS = (
     end
     @test fmt(nothing) === missing && fmt(missing) === missing
     @test fmt(["9:30", Time(10)]) == ["09:30:00", "10:00:00"]
-    for x in ("25:99", "24:00", "09:60", "09:30:60", "9:5", "not a time", "", "٠٩:٣٠", "09:30:00.1234567891", " 09:30")
+    # #1954: Django's `parse_time` takes a one-digit minute, so `"9:5"` is 09:05 now (refused before).
+    @test fmt("9:5") == "09:05:00"
+    for x in ("25:99", "24:00", "09:60", "09:30:60", "9", "009:30", "not a time", "", "٠٩:٣٠", "09:30:00.1234567891", " 09:30")
       e = try; fmt(x); nothing; catch err; err; end
       @test (x, e isa InvalidValueError && e.kind === :format) == (x, true)
       e isa InvalidValueError && @test !occursin(x, e.reason) || isempty(x)

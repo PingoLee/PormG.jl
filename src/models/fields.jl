@@ -2413,7 +2413,9 @@ end
     normalize_date_default(value)
 
 The converter every `DateField` default goes through: a `Date` as it is, a `DateTime` or
-`ZonedDateTime` reduced to its calendar date, a string parsed by `Date(::AbstractString)`.
+`ZonedDateTime` reduced to its calendar date, a string read by the write's own parser (`_date_of_text`,
+Django's `parse_date`: `yyyy-m-d`, #1954). Before #1954 a string went through `Date(::AbstractString)`,
+which also took `"2024"`, `"2024-01"`, `"-2024-01-01"` and `"02024-01-01"`, texts a write refuses.
 
 Module-level for `normalize_datetime_default`'s reason (#522) — `Migrations._coerce_default`'s
 `CDate` arm calls THIS function, so the live side lands on the value a declaration stores. Until
@@ -2440,33 +2442,41 @@ function normalize_date_default(value)
   elseif value isa Union{DateTime, ZonedDateTime}
     Date(value)
   elseif value isa AbstractString
-    try
-      Date(String(value))
-    catch e
-      # #472, as in `normalize_datetime_default` below: a program-state failure is not "this value
-      # is not a valid default". `DateField` is exercised by every expression-default fixture
-      # (`d DATE DEFAULT CURRENT_DATE`), so this sits squarely on the path introspection's
-      # warn-and-drop guard depends on not disguising a cancelled import.
-      (e isa InterruptException || e isa StackOverflowError) && rethrow()
-      throw(_fielderr("Invalid default value for DateField. The date $(value) is invalid: " *
-                      "$(_one_line_date_error(e))"))
-    end
+    d = _date_of_text(String(value))
+    d isa Date && return d
+    throw(_fielderr("Invalid default value for DateField. The date $(repr(String(value))) is invalid: " *
+                    (d === :range ? "it is not a calendar date." : "it is not a date in the form yyyy-m-d.")))
   else
     throw(_fielderr("Invalid default value for DateField. Expected a Date, DateTime, " *
                     "ZonedDateTime, or a parseable date string such as \"2024-07-28\"."))
   end
 end
 
-# Kept beside the only caller: the message above quotes the parse failure so a wrong SEPARATOR and a
-# wrong CALENDAR DATE ("2023-02-29") read differently, and `sprint(showerror, e)` on an
-# `ArgumentError` can carry a newline that would break the single-line error convention.
-#
-# That message is NOT what a `DateField(default = "nope")` caller sees — `validate_default` wraps
-# the converter in a bare `catch` and substitutes its own "Expected type: …" text, the same known
-# imprecision the `format2int64` block in `Models.jl` records. It is written for the caller that
-# does see it: `Migrations._coerce_default` invokes this directly, and `_default_or_drop` logs the
-# message into its warn-and-drop line, where naming the offending date is the whole value.
-_one_line_date_error(e)::String = replace(sprint(showerror, e), r"\s*\n\s*" => " ")
+# The message above says why a date string is refused, a wrong shape or a wrong calendar date ("2023-02-29"), so
+# the two read differently. It is NOT what a `DateField(default = "nope")` caller sees — `validate_default` wraps
+# the converter in a bare `catch` and substitutes its own "Expected type: …" text, the same known imprecision the
+# `format2int64` block in `Models.jl` records. It is written for the caller that does see it:
+# `Migrations._coerce_default` invokes this directly, and `_default_or_drop` logs the message into its
+# warn-and-drop line, where naming the offending date is the whole value.
+
+"""
+    normalize_time_default(value)
+
+The converter every `TimeField` default goes through, and `Migrations._coerce_default`'s for a `CTime`
+column, so the catalog side lands on the value a declaration stores (#1954): a `Time` as it is, a
+string read by the write's own parser (`_time_of_text`, Django's `parse_time` with up to nine fraction
+digits), any other value as `Dates.Time` takes it (`Hour(5)`: the unit is named). Before #1954 a string
+went through `Dates.Time(::String)`, which took `"9"` and `"009:30"`, texts a write refuses, and refused
+more than three fraction digits, so a microsecond default was refused and a catalog's was dropped.
+"""
+function normalize_time_default(value)::Time
+  value isa Time && return value
+  value isa AbstractString || return Time(value)
+  t = _time_of_text(String(value))
+  t isa Time && return t
+  throw(_fielderr("Invalid default value for TimeField. The time $(repr(String(value))) is invalid: " *
+                  (t === :range ? "a field is out of range." : "it is not a time in the form h:m[:s[.f]].")))
+end
 
 """
     normalize_datetime_default(value)
@@ -3108,7 +3118,7 @@ function TimeField(; kwargs...)
   if default isa Real
     throw(_fielderr("TimeField: 'default' must be a Dates.Time or an ISO time string such as \"00:01:30\", got $(typeof(default)) ($(default)). A number has no unit here — `Time(5)` reads 5 as the hour, 05:00; spell the time you mean, e.g. `Time(0, 0, 5)` or `Hour(5)`."))
   end
-  default = validate_default(default, Union{Time, Nothing}, "TimeField", x -> Time(x))
+  default = validate_default(default, Union{Time, Nothing}, "TimeField", normalize_time_default)
   # Return the field instance
   return sTimeField(
     verbose_name,

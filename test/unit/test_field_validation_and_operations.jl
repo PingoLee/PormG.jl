@@ -1431,8 +1431,10 @@ end
         # Test 8: Invalid ISO format with time (should fail because DateField is date-only)
         @test_throws PormGError validate_field_data(DateFormatModel, "event_date", "2024-06-15T14:30:00", "insert")
 
-        # Test 9: Invalid malformed string (should fail)
-        @test_throws PormGError validate_field_data(DateFormatModel, "event_date", "2024-6-15", "insert")
+        # Test 9: a one-digit month and day, Django's `parse_date` shape (#1954): accepted, bound as the date's own text
+        @test validate_field_data(DateFormatModel, "event_date", "2024-6-15", "insert") === true
+        @test PormG.Models.format_date_sql("2024-6-15") == "2024-06-15"
+        @test_throws PormGError validate_field_data(DateFormatModel, "event_date", "2024-06", "insert")
 
         # Test 10: Invalid malformed string (not a date at all)
         @test_throws PormGError validate_field_data(DateFormatModel, "event_date", "not-a-date", "insert")

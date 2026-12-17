@@ -173,10 +173,20 @@ const _Ev = _YmTestEvent
   #   different rows.
   # =========================================================================
   @testset "A bucket with a trailing newline is refused under every operator (#1948)" begin
-    @test_throws PormG.InvalidValueError format_yyyy_mm("1991-10\n")
-    @test_throws PormG.InvalidValueError _Ev.objects.filter("happened__@yyyy_mm" => "1991-10\n").list(show_query=:dict)
-    @test_throws PormG.InvalidValueError _Ev.objects.filter("happened__@yyyy_mm__@in" => ["1991-10\n"]).list(show_query=:dict)
-    @test_throws PormG.InvalidValueError _Ev.objects.filter("logged_at__@yyyy_mm__@lt" => "1991-10\n").list(show_query=:dict)
+    # Each refusal is the shape's own, not some other InvalidValueError.
+    for build in (() -> format_yyyy_mm("1991-10\n"),
+                  () -> _Ev.objects.filter("happened__@yyyy_mm" => "1991-10\n").list(show_query=:dict),
+                  () -> _Ev.objects.filter("happened__@yyyy_mm__@in" => ["1991-10\n"]).list(show_query=:dict),
+                  () -> _Ev.objects.filter("logged_at__@yyyy_mm__@lt" => "1991-10\n").list(show_query=:dict))
+      err = try
+        build()
+        nothing
+      catch e
+        e
+      end
+      @test err isa PormG.InvalidValueError
+      @test err isa PormG.InvalidValueError && occursin("must be in the format YYYY-MM", sprint(showerror, err))
+    end
     res_in = _Ev.objects.filter("happened__@yyyy_mm__@in" => ["1991-10"]).list(show_query=:dict)
     @test occursin("to_char", lowercase(res_in[:sql_text]))
     @test occursin("= ANY(\$1)", res_in[:sql_text])

@@ -1,0 +1,144 @@
+# First-call check (#1945): what a fresh process pays for its first queries, on main against the latest
+# release, so a regression is seen the week it lands and not when an application reports it.
+#
+# Each job runs test/performance/first_call.jl (#1853) on both checkouts: one process per first call,
+# the checkouts alternating cell by cell, so the runner's speed cancels out of the comparison. SQLite
+# alone, which needs no service. Two jobs, because each sees what the other cannot:
+#   * no preload: PormG's own precompile workloads. A lost or broken workload shows here as 25x to 900x
+#     (the scratch demo for #1945 removed the SQLite extension's workload: typed 28.1 s against 1.14 s,
+#     count 25.3 s against 0.05 s);
+#   * `--preload HTTP,DataFrames` (#1930, #1943): an application that loads them before PormG, where an
+#     invalidation shows. Those packages already discard most of PormG's compiled code on both sides
+#     (10-27 s per first call), so a lost workload barely moves this job: it is not the job for that.
+#
+# Deciding rows: the typed read, `count`, `bulk_insert` and `bulk_update`. Each job prints its table to
+# the summary every time and fails when one of them is more than RATIO times slower on main than on the
+# release AND slower by more than FLOOR_S seconds.
+#   * RATIO = 2 without a preload: first calls there are hundredths of a second to about a second, a
+#     shared runner moves them by tens of percent, and the regressions this job watches for cost 10x and
+#     more. 2x is far above the noise and far below them.
+#   * RATIO = 3 with the preload: its bulk_insert ran at 1.98x and 2.07x of the release on two runs of
+#     the same commit, so at 2x the job would fail on noise. An invalidation the job is for costs more
+#     than that (#1930: 0.03 s became 14.5 s).
+#   * FLOOR_S = 0.5: a cell already compiled is a few hundredths of a second, where a ratio is a
+#     rounding effect. A first call that is slower by less than half a second is not what this guards.
+#
+# Not on pull requests: first-call times on shared runners are too noisy to gate a merge. LibPQ is not
+# timed here (performance work runs on Postgres.jl, SQLite and MySQL). Postgres.jl with a PostgreSQL
+# service container is a follow-up (#1945).
+name: First-call check
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'   # Mondays, 05:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  first-call:
+    name: First call — main against the latest release (SQLite, preload ${{ matrix.preload }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preload: 'none'
+            ratio: '2'
+          - preload: 'HTTP,DataFrames'
+            ratio: '3'
+    env:
+      RATIO: ${{ matrix.ratio }}
+      FLOOR_S: '0.5'
+      SHAPES: typed,count,bulk_insert,bulk_update
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the release tags
+
+      # The newest `v*` tag by version, checked out beside this one. `--detach`: a worktree needs no branch.
+      - name: Check out the latest release
+        id: release
+        run: |
+          tag=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          test -n "$tag" || { echo "no v* tag found" >&2; exit 1; }
+          git worktree add --detach "$RUNNER_TEMP/release" "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "head=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.13'
+
+      - uses: julia-actions/cache@v2
+
+      # The script's own environment: test/integration carries the drivers it pins in each checkout's
+      # environment. Its Manifest is gitignored, hence the instantiate.
+      - name: Instantiate the integration environment
+        run: julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'
+
+      - name: Measure (main first, then the release, alternating)
+        env:
+          PRELOAD_ARG: ${{ matrix.preload != 'none' && format('--preload {0}', matrix.preload) || '' }}
+        run: |
+          julia --project=test/integration test/performance/first_call.jl \
+            --checkout main=. --checkout "${{ steps.release.outputs.tag }}=$RUNNER_TEMP/release" \
+            --drivers sqlite --shapes "$SHAPES" $PRELOAD_ARG -n 3 \
+            --max-load 3 --work "$RUNNER_TEMP/first_call" | tee "$RUNNER_TEMP/first_call.md"
+
+      - name: Compare the deciding rows
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          HEAD_SHA: ${{ steps.release.outputs.head }}
+          PRELOAD: ${{ matrix.preload }}
+        run: |
+          julia --startup-file=no -e '
+            using Statistics
+            work = joinpath(ENV["RUNNER_TEMP"], "first_call")
+            tsvs = filter(f -> startswith(f, "results-") && endswith(f, ".tsv"), readdir(work))
+            length(tsvs) == 1 || error("expected one results TSV in $(work), found $(tsvs)")
+            lines = readlines(joinpath(work, only(tsvs)))
+            col = Dict(c => i for (i, c) in enumerate(split(lines[1], "\t")))
+            times = Dict{Tuple{String, String}, Vector{Float64}}()
+            for line in lines[2:end]
+              f = split(line, "\t")
+              t = tryparse(Float64, f[col["first_s"]])
+              t === nothing && continue
+              push!(get!(times, (String(f[col["checkout"]]), String(f[col["shape"]])), Float64[]), t)
+            end
+            tag, ratio, floor_s = ENV["TAG"], parse(Float64, ENV["RATIO"]), parse(Float64, ENV["FLOOR_S"])
+            out = IOBuffer()
+            println(out, "## First-call check: main ($(ENV["HEAD_SHA"])) against $(tag), SQLite, preload: $(ENV["PRELOAD"])\n")
+            println(out, "Median first call in seconds over 3 fresh processes. Fails above $(ratio)x and $(floor_s) s slower.\n")
+            println(out, "| shape | main | $(tag) | main / $(tag) | |")
+            println(out, "|---|--:|--:|--:|---|")
+            bad = String[]
+            for shape in split(ENV["SHAPES"], ",")
+              m, r = get(times, ("main", shape), Float64[]), get(times, (tag, shape), Float64[])
+              if isempty(m) || isempty(r)
+                println(out, "| $(shape) | $(isempty(m) ? "n/a" : round(median(m); digits = 3)) | $(isempty(r) ? "n/a" : round(median(r); digits = 3)) | | not compared |")
+                isempty(m) && push!(bad, "$(shape): no result on main")
+                continue
+              end
+              mm, rr = median(m), median(r)
+              slow = mm > ratio * rr && mm - rr > floor_s
+              slow && push!(bad, "$(shape): $(round(mm; digits = 3)) s on main, $(round(rr; digits = 3)) s on $(tag)")
+              println(out, "| $(shape) | $(round(mm; digits = 3)) | $(round(rr; digits = 3)) | $(round(mm / rr; digits = 2)) | $(slow ? "**slower**" : "ok") |")
+            end
+            println(out, "\n<details><summary>first_call.jl output</summary>\n")
+            println(out, read(joinpath(ENV["RUNNER_TEMP"], "first_call.md"), String))
+            println(out, "</details>")
+            summary = String(take!(out))
+            open(io -> write(io, summary), ENV["GITHUB_STEP_SUMMARY"], "a")
+            print(summary)
+            if !isempty(bad)
+              println(stderr, "First call slower on main than on $(tag):")
+              foreach(b -> println(stderr, "  ", b), bad)
+              exit(1)
+            end'

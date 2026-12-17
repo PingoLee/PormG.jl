@@ -36,9 +36,11 @@ end
 _ip_maxbits(family::Int)::Int = family == 4 ? 32 : 128
 
 # `[0-9]`, not `\d`, which matches every Unicode digit. No leading zero: `010` is ten to PostgreSQL
-# and eight to `inet_aton`, so the spelling is ambiguous and is refused rather than guessed.
-const _IP_DECIMAL = r"^(?:0|[1-9][0-9]{0,2})$"
-const _IPV6_GROUP = r"^[0-9A-Fa-f]{1,4}$"
+# and eight to `inet_aton`, so the spelling is ambiguous and is refused rather than guessed. Each piece ends
+# at `\z`, not `$`, which also matches before a final newline (#1956): `"10.0.0\n.1"` split into `"0\n"`, the
+# pattern took it, and `parse` skipped the newline, so the field stored `10.0.0.1`.
+const _IP_DECIMAL = r"^(?:0|[1-9][0-9]{0,2})\z"
+const _IPV6_GROUP = r"^[0-9A-Fa-f]{1,4}\z"
 
 _ip_invalid(raw, why::AbstractString) =
   throw(InvalidValueError("Invalid IP address: $why.", :format))

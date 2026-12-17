@@ -312,6 +312,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "SQLite Reads Back Every Time a Write Can Store (#1910)" include("unit/test_sqlite_time_read_1910.jl")
     @testset "A DecimalField Default Is the Exact Decimal Its Text Spells, Read Alike by the Catalog and Array Elements (#1955)" include("unit/test_decimal_default_1955.jl")
     @testset "DateField and TimeField Text Follows Django's parse_date and parse_time on Every Path (#1954)" include("unit/test_date_time_grammar_1954.jl")
+    @testset "A Boolean's Text Has One Reading; an IP Address Piece Ends at z (#1956)" include("unit/test_boolean_inet_text_1956.jl")
     @testset "A Literal on the Left of an F, Joined, CTE or Function Comparison Is the Right-Hand Form, Mirrored (#1908)" include("unit/test_f_literal_left_1908.jl")
     @testset "The Write Residue Writes as Before (#1599, #1694)" include("unit/test_write_residue_trim_1694.jl")
     @testset "The Bulk Upsert Paths and the Render's Build Call Answer as Before (#1599, #1694)" include("unit/test_bulk_upsert_trim_1694.jl")

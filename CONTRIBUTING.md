@@ -177,7 +177,10 @@ there), never the suite's F1 database. `db_2` is read from `--db-root`, this che
 `test/integration` by default; from a worktree without the connection files, point it at a checkout
 that has them. A workload or walk change also adds `--precompile`, which times PormG's precompile with
 every driver. A change to code that an application's own packages invalidate adds
-`--preload HTTP,DataFrames`, which loads them in each child before PormG, as such an application does (#1930).
+`--preload HTTP,DataFrames`, which loads them in each child before PormG, as such an application does (#1930). Before a
+release, `test/performance/app_workload_check.jl` (its header says how to run it) checks that an application package
+whose workload calls `PormG.precompile_queries` still gets its first query under a second with HTTP and DataFrames
+loaded (#1958).
 
 **Compat floors.** The `Floor resolve` workflow (`.github/workflows/floor-resolve.yml`) resolves
 every `[compat]` range at its minimum and runs the unit suite there (#574). It runs when a release is

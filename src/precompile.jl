@@ -167,10 +167,10 @@ _workload_precompile(@nospecialize(f), @nospecialize(sig::Tuple))::Nothing =
 # `finally` leaves the module inert and removes the key from `config`, so no model, no registration
 # record (#1607) and no offline entry reaches the extension's image.
 #
-# Each entry is the `Settings` `register_offline` builds, written out: `register_offline` builds the
-# LibPQ pool only, and it refuses to run while a non-incremental image (a sysimage, a `juliac` build)
-# is being built, which also runs extension workloads. `register_offline` has no MySQL adapter; the MySQL
-# entry is written out the same way, with the settings `_offline_config_settings(:mysql, nothing)` builds.
+# Each entry is the one `register_offline` builds (`Configuration._offline_settings`), on a pool built
+# here: `register_offline` builds the LibPQ pool only, it has no MySQL adapter, and it refuses to run
+# while a non-incremental image (a sysimage, a `juliac` build) is being built, which also runs extension
+# workloads. `PormG.precompile_queries` (#1945) builds its entries the same way, for the same reasons.
 #
 # test/performance/offline_first_calls.jl measures the PostgreSQL first calls this is for; #1855's first-call
 # script measures them on every engine.
@@ -187,11 +187,8 @@ end
 function _offline_terminal_workload(mod::Module, key::String,
                                     pool::Union{ConnectionPool.PostgresConnectionPool, ConnectionPool.MySQLConnectionPool},
                                     adapter::Symbol)
-  config[key] = Configuration.Settings(
-    app_env = Configuration.DEV, db_def_folder = key,
-    # `"offline" => true` is what refuses a connect on this key (`ensure_before_connect!`).
-    db_config_settings = Configuration._offline_config_settings(adapter, nothing),
-    change_data = true, connections = pool)
+  # `"offline" => true` in the entry is what refuses a connect on this key (`ensure_before_connect!`).
+  config[key] = Configuration._offline_settings(key, adapter, nothing, pool)
   try
     # Plain globals, unlike an application's typed ones (#1650): the `finally` resets them to
     # `nothing`, and `set_models` does not warn while output is being generated.

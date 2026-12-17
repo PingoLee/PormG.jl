@@ -1286,6 +1286,52 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# A declared decimal default keeps every digit and converges on every engine (#1955)
+# What: `DecimalField(default = …)` columns: a text with more digits than a `Float64` holds (15 on SQLite, whose
+#   `max_digits` is capped there, #648; 23 elsewhere), a text with a trailing zero (`"1.50"`), and a float (`1.0e-5`).
+#   Plan → apply → read → replan, the #1929 pattern, against the real catalog.
+# Expected: each default reads back as the exact `Decimal` its declaration holds, every digit, and nothing is planned
+#   against the table just created.
+# Why: the default was a `Float64` on both sides until #1955, so the column was created with the `Float64`'s text
+#   (`DEFAULT 1.2345678901234567e19`) and read back as that `Float64`: it converged, on the wrong value. The catalog
+#   prints a decimal default at the column's scale (`1.50`), which must still read as the declared `1.5`.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "A declared DecimalField default keeps every digit and converges on every engine's catalog (#1955)" begin
+  pool = PormG.config[PORMG_DB_FOLDER].connections
+  M1955 = PormG.Models
+  tbl = "pormg_it_1955"
+  ddl(sql) = PormG.ConnectionPool.fetch(pool, sql)
+  drop1955!() = drop_scratch_tables!(pool, tbl)
+  wide, digits = by_engine(postgres = false, sqlite = true, mysql = false) ? ("123456789012.345", 15) :
+                                                                          ("12345678901234567890.123", 23)
+  model1955 = M1955.Model(tbl; id = M1955.IDField(),
+    purse = M1955.DecimalField(max_digits = digits, decimal_places = 3, null = true, default = wide),
+    bonus = M1955.DecimalField(max_digits = 10, decimal_places = 2, null = true, default = "1.50"),
+    share = M1955.DecimalField(max_digits = 10, decimal_places = 6, null = true, default = 1.0e-5))
+  schema1955 = Dict{Symbol, Dict{Symbol, Union{Bool, PormG.PormGModel}}}(
+    Symbol(tbl) => Dict{Symbol, Union{Bool, PormG.PormGModel}}(:model => model1955, :exist => false))
+  settings1955 = (s = PormG.Configuration.Settings(); s.change_db = true; s)
+  plan1955(live) = PormG.Migrations.get_migration_plan(live, schema1955, pool, settings1955; interactive = false)
+
+  drop1955!()
+  try
+    for (_, sql) in get(plan1955(PormG.Migrations.LiveTable[]), Symbol(tbl), [])
+      foreach(ddl, split_statements(sql))
+    end
+    live = only(PormG.Migrations.read_live_schema(pool; include_table = [tbl]))
+    exact(text) = PormG.LiteralDefault(M1955.format2decimal(text))
+    @test live.columns["purse"].default == exact(wide)
+    @test M1955._pg_decimal_text(live.columns["purse"].default.value) == wide
+    @test live.columns["bonus"].default == exact("1.5")
+    @test live.columns["share"].default == exact("0.00001")
+    # THE convergence assertion: nothing is planned against the table just created.
+    @test isempty(get(plan1955([live]), Symbol(tbl), Dict()))
+  finally
+    drop1955!()
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # An expression default the deparser re-spells converges through its ownership marker (#1037)
 # PostgreSQL prints `lower('OPEN')` back as `lower('OPEN'::text)`, so the text compare planned
 # `SET DEFAULT` on every run. PormG now stamps `pormg:default:<declared>:<live>` in the column comment

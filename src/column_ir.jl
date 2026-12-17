@@ -210,12 +210,30 @@ Base.hash(::GeneratedExpression, h::UInt) = hash(:GeneratedExpression, h)
 # `isequal`, not `==`: a `missing` default would make `==` return `missing`, and `if missing` throws.
 # The old attribute loop in `_alter_table_fields` had no `catch` around its `!=`, so that was a live
 # (if unlikely) crash path; the IR closes it rather than inheriting it.
-Base.:(==)(a::LiteralDefault, b::LiteralDefault)::Bool = isequal(a.value, b.value)
+import Decimals
+Base.:(==)(a::LiteralDefault, b::LiteralDefault)::Bool = _default_eq(a.value, b.value)
+_default_eq(x, y)::Bool = isequal(x, y)
+# Two `Decimal` defaults by their exact value (#1955): Decimals 0.4's `==` compares 20 fraction digits and tells
+# `-0` from `0` by its sign, so `isequal` was both coarser than the hash below and finer than the value.
+_default_eq(x::Decimals.Decimal, y::Decimals.Decimal)::Bool = _default_hash_key(x) == _default_hash_key(y)
 # Every custom `==` in this file carries a matching `hash`. Julia's default hash is field-wise, so a
 # type whose `==` ignores a field (or compares it with `isequal`) breaks the `a == b ⇒ hash(a) ==
 # hash(b)` contract and misbehaves the moment one lands in a `Set` or a `Dict` key. Phase 1 wrote
 # these while nothing hashed a spec; phase 2 keys plan actions off the delta, so they now earn it.
-Base.hash(d::LiteralDefault, h::UInt) = hash(d.value, hash(:LiteralDefault, h))
+Base.hash(d::LiteralDefault, h::UInt) = hash(_default_hash_key(d.value), hash(:LiteralDefault, h))
+# A `Decimal` default (#1955) hashes by its value: Decimals 0.4 defines no `hash` for it (a `MethodError`), and
+# `isequal` calls `1.50` and `1.5` equal, so the key is the value with its trailing zeros folded into the exponent.
+_default_hash_key(v) = v
+function _default_hash_key(d::Decimals.Decimal)
+  c = BigInt(d.c)
+  iszero(c) && return (:decimal, false, BigInt(0), 0)
+  q = Int(d.q)
+  while iszero(c % 10)
+    c = div(c, 10)
+    q += 1
+  end
+  return (:decimal, d.s == 1, c, q)
+end
 
 # True when `s` is ONE parenthesized group, i.e. the outer `(` closes on the final character.
 # Balance-checked rather than regex-anchored: the `r"^\((.+)\)$"` this replaces rewrote `(a) + (b)`

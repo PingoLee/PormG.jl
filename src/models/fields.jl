@@ -342,7 +342,11 @@ function _literal_default_hint(field_type::AbstractString, read_back, quoted::Bo
              _is_sql_literal_token(text) ? something(tryparse(Int64, text), tryparse(Float64, text), Some(nothing)) :
              nothing
     numeric = endswith(field_type, "IntegerField") || field_type in ("FloatField", "DecimalField")
-    if quoted && !numeric
+    if field_type == "DecimalField"
+      # #1955: an integer as it is, anything else as its text, which a `DecimalField` holds exactly; a `Float64`
+      # would declare another value.
+      parsed isa Integer && push!(candidates, parsed); push!(candidates, text)
+    elseif quoted && !numeric
       push!(candidates, text); parsed === nothing || push!(candidates, parsed)
     else
       parsed === nothing || push!(candidates, parsed); push!(candidates, text)
@@ -2505,7 +2509,7 @@ mutable struct sDecimalField <: PormGField
   null::Bool
   db_index::Bool
   db_column::Union{String, Nothing}
-  default::Union{Float64, Nothing}
+  default::Union{Decimals.Decimal, Nothing}   # #1955: exact, as Django's `DecimalField` holds a `Decimal`
   editable::Bool
   max_digits::Int
   decimal_places::Int
@@ -2525,7 +2529,10 @@ A field for storing decimal numbers with fixed precision and scale.
 - `blank::Bool`: If `true`, allows empty values in forms/validation. Default: `false`
 - `null::Bool`: If `true`, allows NULL values in the database. Default: `false`
 - `db_index::Bool`: If `true`, creates a database index for faster queries. Default: `false`
-- `default::Union{Float64, Nothing}`: Default value for the field. Default: `nothing`
+- `default`: Default value for the field, held as an exact `Decimals.Decimal` (#1955): a number's text
+  (`"12345678901234567890.123"`, `"1.5e3"`, on the grammar a write takes), a `Decimal`, an integer, or a
+  float (taken as the decimal its shortest text spells: `0.1` is `0.1`). The DDL renders every digit.
+  Default: `nothing`
 - `db_default::Union{String, NamedTuple, Nothing} = nothing`: A database-side expression default, rendered verbatim into the DDL (#496). `"CURRENT_TIMESTAMP"` and `"CURRENT_DATE"` render on every engine; any other expression must name its engine — `(postgres = "now()",)`, with `sqlite` and `mysql` keys beside it — and raises `BackendCapabilityError` on an engine it does not name rather than emitting DDL that engine would reject. Mutually exclusive with `default`. Full rules: the *Column defaults* section of the Schema Conventions guide
 - `editable::Bool`: If `true`, field can be edited in forms. Default: `false`
 - `max_digits::Int`: Maximum number of digits allowed (including decimal places). Default: `10`.
@@ -2543,8 +2550,8 @@ price = DecimalField(max_digits=10, decimal_places=2)
 # High precision scientific values
 measurement = DecimalField(max_digits=15, decimal_places=6)
 
-# Percentage with 4 decimal places
-rate = DecimalField(max_digits=7, decimal_places=4, default=0.0)
+# Percentage with 4 decimal places; the default is the exact `Decimal` 0.1250
+rate = DecimalField(max_digits=7, decimal_places=4, default="0.1250")
 
 # Financial calculation field
 amount = DecimalField(
@@ -2578,7 +2585,10 @@ function DecimalField(; kwargs...)
 
   
   # Validate default using validate_default
-  default = validate_default(default, Union{Float64, Nothing}, "DecimalField", format2float64)
+  # A `Decimal` goes through the converter as well (#1955): `validate_default` keeps a value of the slot's type as
+  # given, so a `Decimal` past a write's range, or a negative zero, would be stored unchecked.
+  default isa Decimals.Decimal && (default = format2decimal(default))
+  default = validate_default(default, Union{Decimals.Decimal, Nothing}, "DecimalField", format2decimal)
   # #646: width keywords, not defaults — `validate_default` paired `Int` with an `Int64` converter.
   max_digits = _int_kwarg("DecimalField", "max_digits", max_digits; strings = true)
   decimal_places = _int_kwarg("DecimalField", "decimal_places", decimal_places; strings = true)

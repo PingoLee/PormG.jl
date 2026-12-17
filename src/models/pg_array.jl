@@ -223,14 +223,13 @@ function pg_array_element_value(k::CDecimal, x)
   (x isa Bool || !(x isa Union{Real, AbstractString})) && _pg_element_invalid(k, x)
   x isa AbstractFloat && !isfinite(x) &&
     throw(InvalidValueError("A NaN or infinite value cannot be stored in a numeric array element: PormG reads numeric arrays as Decimal, which has no NaN or infinity.", :range))
-  text = x isa AbstractString ? String(strip(x)) : string(x)
-  occursin(r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$", text) || _pg_element_invalid(k, x)
-  return try
-    parse(Decimals.Decimal, text)
-  catch e
-    (e isa InterruptException || e isa StackOverflowError) && rethrow()   # #472
-    _pg_element_invalid(k, x)
-  end
+  # #1955: the decimal reader a `DecimalField(default=)` uses, so an element takes every exponent and keeps
+  # every digit. A number is read from its own text, as before (a `Float32` from `"0.1"`, not its `Float64`
+  # widening); a `Rational` has no such text and stays refused.
+  text = x isa AbstractString ? x : x isa Union{Integer, AbstractFloat} ? string(x) : _pg_element_invalid(k, x)
+  d = _decimal_of_text(text)
+  d === nothing && _pg_element_invalid(k, x)
+  return d
 end
 
 function pg_array_element_value(k::CBool, x)

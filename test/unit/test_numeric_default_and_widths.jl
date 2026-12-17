@@ -171,19 +171,21 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "default= takes any non-Bool Real on the float fields (#614)" begin
   for (name, ctor) in _FLOAT_FIELDS614
+    # #1955: a `DecimalField` holds its default as an exact `Decimal` (the same value); a `FloatField` as a `Float64`.
+    stored(v, x) = name == "DecimalField" ? (v isa Decimal && v == x) : v === x
     for probe in (Int32(5), UInt8(5), big(5), Float32(5.0), 5.0, Decimal(0, 5, 0))
       @testset "$name / $(typeof(probe))" begin
-        @test _stored614(ctor, probe, :default) === 5.0
+        @test stored(_stored614(ctor, probe, :default), 5.0)
       end
     end
 
     # A Rational is a Real and converts exactly here; it was refused before.
-    @test ctor(1//4).default === 0.25
+    @test stored(ctor(1//4).default, 0.25)
     # Decimals with a scale, so the `Decimal` arm is not passing only on integral values.
-    @test ctor(Decimal(0, 5, -1)).default === 0.5
+    @test stored(ctor(Decimal(0, 5, -1)).default, 0.5)
 
-    @test ctor(5).default === 5.0
-    @test ctor("5.5").default === 5.5
+    @test stored(ctor(5).default, 5.0)
+    @test stored(ctor("5.5").default, 5.5)
     @test ctor(nothing).default === nothing
 
     # Bool stays refused on the float side too — `Bool <: Real`, so it needs its own carve-out.
@@ -203,7 +205,13 @@ end
     # `Float64` satisfies `validate_default`s `default isa expected_type` check and never reaches
     # a converter, so `Inf` is still storable by that one spelling. #614 did not open it and does
     # not close it; this row exists so closing it later is a visible change, not a surprise.
-    @test ctor(Inf).default === Inf
+    # #1955 closed it on `DecimalField`, whose slot is a `Decimal`: a `Float64` reaches the converter,
+    # which refuses a non-finite value.
+    if name == "DecimalField"
+      @test_throws PormG.FieldValidationError ctor(Inf)
+    else
+      @test ctor(Inf).default === Inf
+    end
 
     @test_throws PormG.FieldValidationError ctor(:five)
     @test_throws PormG.FieldValidationError ctor("not a number")

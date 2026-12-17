@@ -2175,6 +2175,10 @@ function _format_default_sql_value(default_value)
     return "'$(format_timezone_sql(default_value))'"
   elseif default_value isa Union{Date, Time}
     return "'$default_value'"
+  elseif default_value isa Decimals.Decimal
+    # #1955: every digit, in plain fixed-point text. `string` spells a `Decimal` differently under the two
+    # Decimals majors PormG supports; this is the text the array literal uses.
+    return Models._pg_decimal_text(default_value)
   end
 
   return string(default_value)

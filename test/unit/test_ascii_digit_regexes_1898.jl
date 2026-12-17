@@ -258,8 +258,9 @@ const ASC_DATETIME_MSG = "Not a timestamp PormG reads: expected `yyyy-mm-dd`, op
   #   read parsers, introspection, migration headers) are not value paths.
   @testset "guard: the value-path parsers spell digits [0-9]" begin
     value_path_parsers = (
+      # #1955: `_DECIMAL_TEXT_PARTS`, the number grammar in parts, which the exact decimal reader takes apart.
       "src/Models.jl" => ("function _duration_string_nanoseconds(", "function format_number_sql(value::AbstractString)",
-                          "const _BASE10_NUMBER", "function format_date_sql(value::AbstractString)",
+                          "const _BASE10_NUMBER", "const _DECIMAL_TEXT_PARTS", "function format_date_sql(value::AbstractString)",
                           "function format_yyyy_mm(value::AbstractString", "const _TIME_TEXT"),
       # #1927: `normalize_sqlite_datetime_string` (2 regexes) is gone and `validate_timezone` kept 1 of its 3; #1929
       # removed that one (its `±hh:mm` range check), so `validate_timezone` has no regex left to list. The timestamp
@@ -277,7 +278,7 @@ const ASC_DATETIME_MSG = "Not a timestamp PormG reads: expected `yyyy-mm-dd`, op
     @test scan.missing_defs == String[]
     @test filter(p -> p.second == 0, scan.per_def) == Pair{String,Int}[]
     # The count the reader finds today; a fall means a regex left a listed parser, a rise one joined it: review both.
-    @test sum(last, scan.per_def) == 14   # 15 until #1929 removed `validate_timezone`'s offset regex
+    @test sum(last, scan.per_def) == 15   # 15 until #1929 removed `validate_timezone`'s offset regex; 15 again with #1955's `_DECIMAL_TEXT_PARTS`
     @test scan.offenders == String[]
   end
 end

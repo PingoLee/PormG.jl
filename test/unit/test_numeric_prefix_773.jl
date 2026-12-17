@@ -260,10 +260,10 @@ end
         @test ctor(v).default === Int64(16)
     end
     @test Models.IntegerField(default = "-16").default === Int64(-16)
-    for (_, ctor) in _FLOAT_DEFAULTS780
-        @test ctor("12.5").default === 12.5
-        @test ctor(" .5e2 ").default === 50.0
-        @test ctor("16").default === 16.0
+    # The same values on both float fields; a `DecimalField` holds them as an exact `Decimal` since #1955.
+    for (name, ctor) in _FLOAT_DEFAULTS780, (text, value) in ("12.5" => 12.5, " .5e2 " => 50.0, "16" => 16.0)
+        d = ctor(text).default
+        @test name == "DecimalField" ? (d isa Models.Decimal && d == value) : d === value
     end
     for (_, kw, ctor) in _WIDTHS780
         field = ctor(" 8 ")

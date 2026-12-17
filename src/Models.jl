@@ -6678,6 +6678,10 @@ end
 # `is_base10_number` accepted the text, which is what rules out "" and ".".
 const _DECIMAL_TEXT_PARTS = r"^([+-]?)([0-9]*)(?:\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?\z"
 
+# PostgreSQL's `NUMERIC` limits, digits before and after the point: no column holds more.
+const _NUMERIC_WHOLE_DIGITS = 131072
+const _NUMERIC_FRACTION_DIGITS = 16383
+
 """
     _decimal_of_text(text) -> Union{Decimals.Decimal, Nothing}
 
@@ -6691,10 +6695,6 @@ the work an exponent asks for. Every digit is kept: the `Decimal` is built from 
 catalog's `1.5` are one value. A `DecimalField`'s `default=` and a catalog decimal default (`format2decimal`,
 which adds a write's range rule) and a numeric array element read it (#1955).
 """
-# PostgreSQL's `NUMERIC` limits, digits before and after the point: no column holds more.
-const _NUMERIC_WHOLE_DIGITS = 131072
-const _NUMERIC_FRACTION_DIGITS = 16383
-
 function _decimal_of_text(x::AbstractString)::Union{Decimals.Decimal, Nothing}
   s = String(strip(x))
   is_base10_number(s) || return nothing

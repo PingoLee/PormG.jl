@@ -45,6 +45,32 @@ Why each piece is there:
   command. Without Revise it does nothing. Do not switch to `@import_models` for development:
   in a package body it runs at precompile time and gets no reload.
 
+**A slow first query in an application that loads HTTP or DataFrames.** A package loaded before
+PormG can invalidate PormG's compiled query code, so the application's first query compiles again
+(10–20 s). The answer is in the application: render its own queries in its package's
+`@compile_workload`, through `PormG.precompile_queries`, which runs the block on an offline key and
+puts the key back as it was:
+
+```julia
+using HTTP, DataFrames                       # loaded by THIS package, before PormG
+using PormG, LibPQ
+using PrecompileTools: @compile_workload
+# … the boot above …
+@compile_workload begin
+    PormG.precompile_queries("db"; adapter = :postgres) do   # :postgres also covers Postgres.jl
+        models.Result.objects.filter("driverid__surname" => "Senna").count(; show_query = :sql)
+        models.Result.objects.filter("raceid__year" => 1991).values("driverid__surname", "points").list(; show_query = :sql)
+    end
+end
+```
+
+- Every query in the block says `show_query = :sql`; one without it is refused on the offline key.
+- The package holding the workload must load the invalidating packages itself; loaded by the
+  script that starts the application, they invalidate the code again.
+- It covers building and rendering; decoding rows into a `list(T)` type stays first-call work.
+- Adapters: `:postgres` (either driver), `:sqlite` (with `server_version` for bulk writes), `:mysql`.
+  Details: `docs/src/backends.md` → "Packages your application loads before PormG".
+
 **In a REPL or a one-off script** the short form is fine:
 
 ```julia

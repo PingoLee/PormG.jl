@@ -1,5 +1,6 @@
 
-# User-facing lifecycle helpers: `setup`, `install_ai_skills`, `upgrade_guide`, `import_models`.
+# User-facing lifecycle helpers: `setup`, `install_ai_skills`, `upgrade_guide`, `import_models`,
+# `precompile_queries`.
 # Included last in PormG.jl — this file consumes the layers above and nothing depends on it.
 #
 # `_emsg` used to live here, which forced this file to be included before Models/QueryBuilder even
@@ -32,6 +33,93 @@ function import_models(path::AbstractString; into::Module = Main)::Module
         "import_models: $(repr(path)) must define a models module (`module models … end`)."))
     Base.invokelatest(Utils._setup_imported_models!, mod, resolved)
     return mod
+end
+
+"""
+    precompile_queries(f, key::String; adapter::Symbol = :postgres, server_version = nothing)
+
+Run `f()` with `key` registered as an offline connection (one that renders SQL and never connects),
+then put `key` back as it was: absent, the offline entry it held, or the live connection it held. It
+is for an application's own precompile workload (#1945), where the queries it renders with
+`show_query = :sql` compile the query build and render into the application's package image:
+
+```julia
+module RaceControl
+
+using HTTP, DataFrames     # the packages that invalidate PormG's code, loaded by this package itself
+using PormG, LibPQ
+using PrecompileTools: @compile_workload
+
+const APP_ROOT = normpath(joinpath(@__DIR__, ".."))
+_load_config() = PormG.Configuration.load("db"; root = APP_ROOT, env = get(ENV, "RACECONTROL_ENV", "dev"))
+
+_load_config()
+PormG.@import_models "../db/models.jl" models
+
+@compile_workload begin
+    PormG.precompile_queries("db"; adapter = :postgres) do   # "db" is offline inside, live again after
+        models.Result.objects.filter("driverid__surname" => "Senna").count(; show_query = :sql)
+        models.Result.objects.filter("raceid__year" => 1991).
+            values("driverid__surname", "points").order_by("-points").list(; show_query = :sql)
+    end
+end
+
+__init__() = _load_config()
+
+end
+```
+
+- **Each query says `show_query = :sql`.** The helper changes the key, not what a terminal does: a
+  query without it tries to run, and the offline key refuses with `InvalidConfigurationError`.
+- **The package that holds the workload must load the packages that invalidate PormG's code** (HTTP,
+  DataFrames, …) as its own dependencies, before the workload runs. Loaded some other way, they can
+  still invalidate the compiled code when the application starts.
+- **What it covers:** building and rendering each query. Decoding rows into the caller's types
+  (`list(T)`) needs a result, so that stays first-call work.
+- **`adapter`:** `:postgres` (the SQL is the same for LibPQ and Postgres.jl, and a workload on this
+  key covers an application on either driver, #1944), `:sqlite` or `:mysql`. `server_version` is
+  SQLite's packed version (`3_045_000`), as `Configuration.register_offline` takes it; a SQLite query
+  whose SQL depends on the version (a bulk write, `NULLS FIRST`) needs it.
+- **The key comes back as it was, in a `finally`,** also when `f` throws. A live entry is put back
+  as the same object, its pool never closed or reopened; calls on one key nest. The registry is not
+  locked: call it where nothing else uses PormG's configuration (a precompile workload, a script's
+  start), and not from two tasks at once, which can leave the key offline.
+
+It needs no database and opens no connection. Outside precompilation it does the same thing: `f`
+runs, its renders return SQL text, and the key comes back. Unlike `register_offline`, it also runs
+while a sysimage or a `juliac --trim` image is built: no configuration is read, the entry holds no
+credentials, and the `finally` leaves `PormG.config` as it found it, so no configuration entry
+reaches the image. Models `f` binds stay bound to `key`, as a binding outside it would.
+"""
+function precompile_queries(f::F, key::String; adapter::Symbol = :postgres,
+                            server_version::Union{Nothing, Integer} = nothing) where {F}
+    adapter in (:postgres, :sqlite, :mysql) || throw(InvalidConfigurationError(
+        "precompile_queries: `adapter` must be :postgres, :sqlite or :mysql. A PostgreSQL application " *
+        "uses :postgres with either driver."))
+    Configuration._check_offline_server_version("precompile_queries", adapter, server_version, "PostgreSQL and MySQL")
+    previous = get(config, key, nothing)   # `nothing`, or the entry to put back unchanged
+    config[key] = _precompile_offline_entry(key, adapter, server_version)
+    try
+        return f()
+    finally
+        if previous === nothing
+            delete!(config, key)
+        else
+            config[key] = previous
+        end
+    end
+end
+
+# `register_offline`'s entry (`Configuration._offline_settings`), without its refusal while an image is
+# written (#1606): that refusal keeps a loaded configuration's credentials out of the image, and this entry
+# holds none.
+function _precompile_offline_entry(key::String, adapter::Symbol,
+                                   server_version::Union{Nothing, Integer})::Configuration.Settings
+    C = Configuration
+    pool = adapter === :postgres ? ConnectionPool.PostgresConnectionPool(C._OFFLINE_CONNECTION; pool_size = 1) :
+           adapter === :sqlite   ? ConnectionPool.SQLiteConnectionPool(C._OFFLINE_CONNECTION; pool_size = 1) :
+                                   ConnectionPool.MySQLConnectionPool(C._OFFLINE_CONNECTION; pool_size = 1)
+    return C._offline_settings(key, adapter, server_version, pool)
 end
 
 """

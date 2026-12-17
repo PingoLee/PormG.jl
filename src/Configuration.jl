@@ -2696,14 +2696,7 @@ function register_offline(key::String; adapter::Symbol = :postgres,
   adapter in (:postgres, :sqlite) || throw(InvalidConfigurationError(
     "register_offline: `adapter` must be :postgres or :sqlite."))
   # #1452: the version an offline SQLite key renders for. Checked before anything is replaced.
-  if server_version !== nothing
-    adapter === :sqlite || throw(InvalidConfigurationError(
-      "register_offline: `server_version` applies to `adapter = :sqlite` only; the SQL PormG renders for " *
-      "PostgreSQL depends on no server version."))
-    server_version > 0 || throw(InvalidConfigurationError(
-      "register_offline: `server_version` is SQLite's packed version number and must be positive " *
-      "(`3_045_000` for SQLite 3.45.0)."))
-  end
+  _check_offline_server_version("register_offline", adapter, server_version, "PostgreSQL")
   if haskey(config, key)
     _is_offline(config[key]) || throw(InvalidConfigurationError(   # refusal-value-ok: a connection key, not a configured value
       "Cannot register \"$(key)\" offline: that key is already registered as a live connection. " *
@@ -2713,15 +2706,39 @@ function register_offline(key::String; adapter::Symbol = :postgres,
   CP = getfield(parentmodule(@__MODULE__), :ConnectionPool)
   pool = adapter === :postgres ? CP.PostgresConnectionPool(_OFFLINE_CONNECTION; pool_size = 1) :
                                  CP.SQLiteConnectionPool(_OFFLINE_CONNECTION; pool_size = 1)
-  config[key] = Settings(
+  config[key] = _offline_settings(key, adapter, server_version, pool;
+                                  django_prefix = django_prefix, change_data = change_data)
+  return key
+end
+
+# The `server_version` an offline key states (#1452), checked for `register_offline` and
+# `PormG.precompile_queries` (#1945): SQLite's only, and a packed version, so positive. `others` names the
+# engines whose rendered SQL depends on no server version, for the message.
+function _check_offline_server_version(caller::String, adapter::Symbol,
+                                       server_version::Union{Nothing, Integer}, others::String)::Nothing
+  server_version === nothing && return nothing
+  adapter === :sqlite || throw(InvalidConfigurationError(
+    "$(caller): `server_version` applies to `adapter = :sqlite` only; the SQL PormG renders for " *
+    "$(others) depends on no server version."))
+  server_version > 0 || throw(InvalidConfigurationError(
+    "$(caller): `server_version` is SQLite's packed version number and must be positive " *
+    "(`3_045_000` for SQLite 3.45.0)."))
+  return nothing
+end
+
+# The one builder of an offline entry, for `register_offline`, `PormG.precompile_queries` (#1945) and the
+# extensions' precompile workloads (#1737): each builds its pool, and the entry around it is the same.
+function _offline_settings(key::String, adapter::Symbol, server_version::Union{Nothing, Integer}, pool::_SQLEngine;
+                           django_prefix::Union{Nothing, AbstractString} = nothing,
+                           change_data::Bool = true)::Settings
+  return Settings(
     app_env = DEV,                # a constant (#1256): an offline entry has no environment to select
     db_def_folder = key,          # `set_models(mod, key)` resolves to it like a loaded folder
-    db_config_settings = _offline_config_settings(adapter, server_version),
+    db_config_settings = _offline_config_settings(adapter, server_version),   # `"offline" => true`
     change_data = change_data,
     connections = pool,
     django_prefix = django_prefix === nothing ? nothing : String(django_prefix),
   )
-  return key
 end
 
 # #1622 wall 3: typed by the concrete `Settings`. The lease path (`ensure_before_connect!`) reached it with

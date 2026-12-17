@@ -1191,7 +1191,7 @@ dropped connection when you vouch it is safe to repeat
 
 ### Utilities & lifecycle
 `upgrade_guide`, `register_ignore_tables!`, `@import_models`, `@models_module`, `@pormg_debug`, `close_all!`,
-`trim_entrypoints`
+`trim_entrypoints`, `PormG.precompile_queries`
 
 `close_all!()` closes every registered pool, the call PormG's exit hook makes; it is
 `Configuration.close_all!` (#1229), exported since #1599. A program built with `juliac --trim` runs
@@ -1208,12 +1208,19 @@ nothing (#1599, [Static Compilation](static_compilation.md#A-trimmed-application
 script or a REPL that compares several databases: it includes the models file at `path` (relative to
 `pwd()`), registers its models like the macro, and returns the models module.
 
+`PormG.precompile_queries(f, key; adapter = :postgres, server_version = nothing)` runs `f` with `key`
+registered offline and then puts the key back as it was (absent, offline or live), also when `f`
+throws (#1945). It is for an application's own `@compile_workload`, whose queries render with
+`show_query = :sql` and so compile into the application's image
+([Packages your application loads before PormG](backends.md#Packages-your-application-loads-before-PormG)).
+
 `Configuration.connection(key)` returns the pool registered under `key`, positionally like
 `get_settings(key)`, `ping(key)` and `status(key)`; the keyword form `connection(; key)` is legacy.
 
-!!! note "`setup`, `install_ai_skills` and `import_models` are qualified-call-only"
+!!! note "`setup`, `install_ai_skills`, `import_models` and `precompile_queries` are qualified-call-only"
     The one-off lifecycle helpers `PormG.setup()` (interactive project wizard),
-    `PormG.install_ai_skills()` and `PormG.import_models(...)` are deliberately **not exported** —
+    `PormG.install_ai_skills()`, `PormG.import_models(...)` and `PormG.precompile_queries(...)` are
+    deliberately **not exported** —
     their generic names would otherwise land in every `using PormG` namespace. Call them qualified,
     exactly as shown throughout these docs.
 

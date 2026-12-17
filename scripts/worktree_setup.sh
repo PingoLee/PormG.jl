@@ -191,6 +191,16 @@ if ! git -C "$WT" diff --quiet -- test/integration/Project.toml 2>/dev/null; the
   fi
 fi
 
+# The Julia version and the integration environment's driver versions, with a warning when either
+# drifts from CI's (#1947): a newer 1.13.x on CI (#1942) or a stale Manifest (#1930) went unnoticed.
+# A warning never fails the setup; `scripts/env_check.jl --strict` does, run on its own.
+STEP="check the environment against CI's"
+echo
+if ! julia --startup-file=no "$WT/scripts/env_check.jl" --root "$WT"; then
+  echo "  ! scripts/env_check.jl could not run; run it alone: julia scripts/env_check.jl" >&2
+fi
+echo
+
 echo "done — worktree ready for unit + SQLite(db_sl) tests:"
 echo "  full unit suite   julia -O0 --project=. -e 'using Pkg; Pkg.test()'"
 echo "  one test file     julia --project=test/integration test/unit/test_<name>.jl"

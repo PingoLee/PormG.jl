@@ -97,6 +97,12 @@ that is a rescue for a wrong invocation, not a spelling to use or document —
 julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'
 ```
 
+**Environment check.** `scripts/worktree_setup.sh` ends by running `scripts/env_check.jl` (also
+runnable alone; `--strict` exits non-zero on a warning), which prints the Julia version and the
+versions `test/integration` resolves for the drivers, HTTP and DataFrames, to paste beside a result,
+and warns when the Julia minor is not CI's, a newer patch of it exists, or the integration Manifest is
+missing, stale or behind a release its compat allows (#1947).
+
 **Threads per engine.** `db_2` (PostgreSQL) and `db_my` (MySQL) under `-t auto`; `db_sl` (SQLite)
 **always `-t 1`** — SQLite does not tolerate `-t auto` (see `test/integration/common_setup.jl`).
 Julia's one-thread default hides an omitted `-t 1` until `JULIA_NUM_THREADS` is set, so write it

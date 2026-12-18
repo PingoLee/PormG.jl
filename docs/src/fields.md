@@ -1075,7 +1075,10 @@ PostgreSQL's `numeric(2, 2)` does.
 - Accepts `Date` directly.
 - Also accepts `DateTime` and `ZonedDateTime`, coercing them to the calendar date. A `ZonedDateTime`
   yields its *local* calendar date.
-- Accepts `YYYY-MM-DD` strings.
+- Accepts a date string in Django's `parse_date` shape, `yyyy-m-d` (a four-digit year and a one- or two-digit
+  month and day, ASCII digits): `"2024-01-05"` and `"2024-1-5"` are the same date, written as `"2024-01-05"`. A
+  write, a filter, `default=` and a default read from the database all take this one shape (#1954): `"2024"`,
+  `"2024-01"` and `"2024-02-30"` are refused.
 - This means `DateField` is permissive about the *input* spelling; it does not reject datetime
   values automatically. It is not permissive about what it *stores* — every accepted spelling lands
   on a `Date`.
@@ -1234,8 +1237,8 @@ Store_order::Models.ModelType = Models.Model(
 
 **Format**: HH:MM:SS
 
-`default=` accepts a `Time`, an `HH:MM:SS` string, a `DateTime` (its time of day) or a time
-period whose unit is named, and stores a `Time` for each:
+`default=` accepts a `Time`, a time-of-day string (the shape below), a `DateTime` (its time of day) or a
+time period whose unit is named, and stores a `Time` for each:
 
 ```julia
 Models.TimeField(default = Time(0, 1, 30))   # Time(0, 1, 30)
@@ -1247,8 +1250,11 @@ A `Bool` or a bare number is refused with `FieldValidationError`. `default = 5` 
 and `default = true` 01:00, because `Time(5)` reads a number as the hour; spell the time you mean
 instead.
 
-A value written to the column or compared with it in a filter is a `Time` or a time-of-day string
-(`HH:MM`, or `HH:MM:SS` with up to nine fraction digits), and it is bound as the text `string(::Time)` gives, so
+A value written to the column or compared with it in a filter is a `Time` or a time-of-day string in
+Django's `parse_time` shape (#1954): a one- or two-digit hour and minute, optional one- or two-digit seconds, and
+up to nine fraction digits after a `.` or a `,` (kept to the nanosecond). `default=` and a default read from the
+database take the same shape, so a microsecond default declares and reads back exactly. A time is bound as the
+text `string(::Time)` gives, so
 `"9:30"`, `"09:30"` and `Time(9, 30)` all write and match `09:30:00`. This matters on SQLite, which
 keeps a time as text and compares text. Any other value (a number, a `Bool`, a date or timestamp, a
 string that is not a time of day) raises `InvalidValueError` before any SQL, naming the field. The same

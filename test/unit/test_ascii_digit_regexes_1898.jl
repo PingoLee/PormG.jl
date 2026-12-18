@@ -260,7 +260,7 @@ const ASC_DATETIME_MSG = "Not a timestamp PormG reads: expected `yyyy-mm-dd`, op
     value_path_parsers = (
       # #1955: `_DECIMAL_TEXT_PARTS`, the number grammar in parts, which the exact decimal reader takes apart.
       "src/Models.jl" => ("function _duration_string_nanoseconds(", "function format_number_sql(value::AbstractString)",
-                          "const _BASE10_NUMBER", "const _DECIMAL_TEXT_PARTS", "function format_date_sql(value::AbstractString)",
+                          "const _BASE10_NUMBER", "const _DECIMAL_TEXT_PARTS", "const _DATE_TEXT",
                           "function format_yyyy_mm(value::AbstractString", "const _TIME_TEXT"),
       # #1927: `normalize_sqlite_datetime_string` (2 regexes) is gone and `validate_timezone` kept 1 of its 3; #1929
       # removed that one (its `±hh:mm` range check), so `validate_timezone` has no regex left to list. The timestamp
@@ -269,8 +269,8 @@ const ASC_DATETIME_MSG = "Not a timestamp PormG reads: expected `yyyy-mm-dd`, op
       "src/querybuilder/value_validation.jl" => ("function _string_uses_scientific_notation(",
                                                  "function _expand_scientific_notation(",
                                                  "function _validate_float_value("),
-      "src/models/pg_array.jl" => ("const _PG_ARRAY_BOUNDS", "function pg_array_element_value(k::CDate,",
-                                   "const _PG_TIMESTAMP_TEXT"),
+      # #1954: the date shape left `format_date_sql` and the date array element for `_DATE_TEXT`, which both call.
+      "src/models/pg_array.jl" => ("const _PG_ARRAY_BOUNDS", "const _PG_TIMESTAMP_TEXT"),
       "src/models/network_address.jl" => ("const _IP_DECIMAL",),
       "src/Dialect.jl" => ("_is_json_array_index(segment::AbstractString)",),
     )
@@ -278,7 +278,7 @@ const ASC_DATETIME_MSG = "Not a timestamp PormG reads: expected `yyyy-mm-dd`, op
     @test scan.missing_defs == String[]
     @test filter(p -> p.second == 0, scan.per_def) == Pair{String,Int}[]
     # The count the reader finds today; a fall means a regex left a listed parser, a rise one joined it: review both.
-    @test sum(last, scan.per_def) == 15   # 15 until #1929 removed `validate_timezone`'s offset regex; 15 again with #1955's `_DECIMAL_TEXT_PARTS`
+    @test sum(last, scan.per_def) == 14   # 15 until #1929 removed `validate_timezone`'s offset regex; 15 with #1955's `_DECIMAL_TEXT_PARTS`; 14 since #1954 made two date regexes one (`_DATE_TEXT`)
     @test scan.offenders == String[]
   end
 end
@@ -393,11 +393,12 @@ end
   #   stored value.
   @testset "guard: the readers of stored text spell digits [0-9]" begin
     # `_parse_sqlite_time` holds no regex of its own since #1910: it reads the text with `Models._time_of_text`,
-    # so the regex it reads by, `_TIME_TEXT`, is listed here too, under this guard's wider digit check.
+    # so the regex it reads by, `_TIME_TEXT`, is listed here too, under this guard's wider digit check. So does
+    # `_parse_sqlite_date` since #1954 (`Models._date_of_text`, `_DATE_TEXT`).
     readers = (
-      "src/Dialect.jl" => ("const _SQLITE_NAIVE_TS", "function _parse_sqlite_date(",
+      "src/Dialect.jl" => ("const _SQLITE_NAIVE_TS",
                            "const _MYSQL_DATETIME_TEXT", "const _MYSQL_TIME_TEXT", "const _SQLITE_INTERVAL"),
-      "src/Models.jl" => ("const _TIME_TEXT",),
+      "src/Models.jl" => ("const _TIME_TEXT", "const _DATE_TEXT"),
       "ext/PormGMySQLExt.jl" => ("const _DECIMAL_TEXT", "function PormG.backend_mysql_version("),
       # #1916: the readers of the server's own text, `\d` until then (#1909 listed them as exceptions).
       "ext/PormGPostgresExt.jl" => ("const _NUMERIC_TEXT", "const _TIMESTAMP_TEXT", "const _TIMESTAMPTZ_TEXT"),

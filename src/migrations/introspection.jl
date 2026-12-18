@@ -205,7 +205,7 @@ end
     _coerce_default(value, ctype::CanonicalType)
 
 The Julia value a DECLARED field stores for this default — the coercion each field constructor's
-`validate_default` converter applies (`format2int64`, `parse(Bool, …)`, `normalize_date_default`,
+`validate_default` converter applies (`format2int64`, `normalize_bool_default`, `normalize_date_default`,
 `normalize_datetime_default`, `format_uuid_sql`, …), keyed on the canonical type instead of on a
 struct, so the live side lands on exactly the value the declared side holds and `LiteralDefault`'s
 `isequal` is a real comparison (#522). Throws `FieldValidationError` for a literal the type cannot
@@ -234,8 +234,8 @@ function _coerce_default(value, ctype::CanonicalType)
     # #1955: the exact `Decimal` `DecimalField(default=)` holds, through its converter.
     value isa Union{Real, AbstractString} && return Models.format2decimal(value)
   elseif ctype isa CBool
-    value isa Bool && return value
-    return parse(Bool, lowercase(strip(string(value))))
+    # #1956: `BooleanField`'s converter, so the catalog takes the text a declaration takes.
+    return Models.normalize_bool_default(value)
   elseif ctype isa CVarChar
     # `CharField` stringifies a numeric default and refuses one longer than `max_length`.
     str = value isa AbstractString ? String(value) : string(value)

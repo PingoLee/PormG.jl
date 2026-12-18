@@ -5137,6 +5137,25 @@ function format_bool_sql(value)
     throw(InvalidValueError("A boolean value must be true, false, 0 or 1. Got a $(typeof(value)).", :type))
 end
 
+"""
+    _bool_of_text(s) -> Union{Bool, Nothing}
+
+The one reading of a boolean's text (#1956), for a `BooleanField`'s `default=`, a catalog boolean
+default (after the SQLite and MySQL catalog cleaners) and a boolean array element: Django's set,
+`BooleanField.to_python`'s. `"true"`, `"t"` (any case) and the exact `"1"` are `true`; `"false"`,
+`"f"` (any case) and the exact `"0"` are `false`; anything else is `nothing`, refused by the caller:
+`"01"`, `" true"`, `"yes"`. A write and a filter take no text at all (`format_bool_sql`).
+"""
+function _bool_of_text(s::AbstractString)::Union{Bool, Nothing}
+  (s == "1" || _ascii_lower_is(s, "true") || _ascii_lower_is(s, "t")) && return true
+  (s == "0" || _ascii_lower_is(s, "false") || _ascii_lower_is(s, "f")) && return false
+  return nothing
+end
+# `s` equal to `word` (lowercase ASCII) in any ASCII case. Not `lowercase(s) == word`, which also folds a
+# non-ASCII letter that lowercases to an ASCII one (the Kelvin sign `K`, `İ`).
+_ascii_lower_is(s::AbstractString, word::String)::Bool =
+  ncodeunits(s) == ncodeunits(word) && isascii(s) && lowercase(s) == word
+
 function format_date_sql(value::Date)
     # return string("'", value, "'")    
   return value |> string

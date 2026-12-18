@@ -235,10 +235,11 @@ end
 function pg_array_element_value(k::CBool, x)
   x isa Bool && return x
   x isa AbstractString || _pg_element_invalid(k, x)
-  t = lowercase(strip(x))
-  t in ("t", "true") && return true
-  t in ("f", "false") && return false
-  _pg_element_invalid(k, x)
+  # #1956: the scalar default's reading, Django's set, unstripped: `" true"` is refused, as a default is.
+  # (An unquoted element of an array literal arrives already trimmed by `parse_pg_array_literal`.)
+  b = _bool_of_text(x)
+  b === nothing && _pg_element_invalid(k, x)
+  return b
 end
 
 function pg_array_element_value(k::Union{CText, CVarChar}, x)

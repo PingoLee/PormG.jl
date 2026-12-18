@@ -2149,11 +2149,13 @@ User::Models.ModelType = Models.Model(
 ```
 
 # Boolean Values and Conversion
-The field handles various input formats:
+A `default` is one of (#1956, Django's `BooleanField.to_python` set):
 - **Julia Bool**: `true`, `false`
 - **Integers**: `1` (true), `0` (false)
-- **Strings**: `"true"`, `"false"`, `"1"`, `"0"`, `"yes"`, `"no"`
+- **Strings**: `"true"`, `"t"` (any case) or exactly `"1"` for true; `"false"`, `"f"` (any case) or exactly
+  `"0"` for false. Anything else, `"01"`, `" true"` or `"yes"`, is refused with `FieldValidationError`.
 - **NULL**: When `null=true`, accepts `NULL`/`nothing`
+A value written or filtered on is a `Bool` or the integer `0`/`1`; text is refused there.
 """
 function BooleanField(; kwargs...)
   (; verbose_name, unique, blank, null, db_index, db_column, editable, db_default) =
@@ -2162,7 +2164,7 @@ function BooleanField(; kwargs...)
   default = get(kwargs, :default, nothing)
 
   # Validate default
-  default = validate_default(default, Union{Bool, Nothing}, "BooleanField", x -> parse(Bool, string(x)))
+  default = validate_default(default, Union{Bool, Nothing}, "BooleanField", normalize_bool_default)
   # Return the field instance
   return sBooleanField(
     verbose_name,
@@ -2458,6 +2460,25 @@ end
 # `format2int64` block in `Models.jl` records. It is written for the caller that does see it:
 # `Migrations._coerce_default` invokes this directly, and `_default_or_drop` logs the message into its
 # warn-and-drop line, where naming the offending date is the whole value.
+
+"""
+    normalize_bool_default(value)
+
+The converter every `BooleanField` default goes through, and `Migrations._coerce_default`'s for a
+`CBool` column (#1956): a `Bool` as it is, the integer `0` or `1`, or a text `_bool_of_text` reads.
+Before #1956 a default went through `parse(Bool, string(x))`, which took `"01"` and `" true"` and refused
+`"t"` and `"TRUE"`, and the catalog through `parse(Bool, lowercase(strip(…)))`, which disagreed with it.
+"""
+function normalize_bool_default(value)::Bool
+  value isa Bool && return value
+  value isa Integer && value in (0, 1) && return value == 1
+  if value isa AbstractString
+    b = _bool_of_text(value)
+    b === nothing || return b
+  end
+  throw(_fielderr("Invalid default value for BooleanField: $(value isa AbstractString ? repr(String(value)) : typeof(value)). " *
+                  "Use true or false, the integer 0 or 1, or the text \"true\", \"t\", \"1\", \"false\", \"f\" or \"0\"."))
+end
 
 """
     normalize_time_default(value)

@@ -4555,11 +4555,16 @@ function _field_kwarg_sets!(sets, field, baseline; skip = (), pinned::Bool = fal
     sfield === :formatter && continue
     sfield in skip && continue
     if _slot_in_call(field, baseline, sfield)
-      push!(sets, """$sfield=$(getfield(field, sfield) |> format_string)""")
+      push!(sets, """$sfield=$(getfield(field, sfield) |> _source_literal)""")
     end
   end
   return sets
 end
+
+# A slot's value as source text. A `Decimal` (`DecimalField`'s default, #1955) is written as its digits in a
+# string, which the constructor reads back exactly: as a bare literal it would load as a `Float64`.
+_source_literal(v) = format_string(v)
+_source_literal(v::Decimals.Decimal) = format_string(_pg_decimal_text(v))
 
 function _model_to_str_general(field_name, field, struct_name, sets, fields)
   stadard_field = getfield(@__MODULE__, struct_name)()
@@ -6538,8 +6543,8 @@ end
 # `test_field_validation_and_operations.jl`: a Decimal is a valid integer VALUE, not a valid
 # integer DEFAULT, because only the default has to agree with what introspection reads back.
 #
-# `format2float64(::Real)` is deliberately UNTOUCHED: `Decimal <: Real`, so `FloatField` and
-# `DecimalField` still take one, and `_coerce_default`'s `CFloat64`/`CDecimal` arm always did. The
+# `format2float64(::Real)` is deliberately UNTOUCHED: `Decimal <: Real`, so `FloatField` takes one (and
+# `DecimalField` did, until #1955 gave it `format2decimal`), and `_coerce_default`'s `CFloat64` arm always did. The
 # two families differ because the columns differ — a float column can hold a scaled value and an
 # integer column cannot — so this is the asymmetry being correct, not a second gap.
 #
@@ -6603,7 +6608,7 @@ function format2float64(x::Real)::Float64
   # by a signature that reads as though it accepts "an integer".
   #
   # `Real` also admits `Decimals.Decimal` (`Decimal <: Real`, and `Float64(::Decimal)` is defined),
-  # which is new latitude on `FloatField`/`DecimalField` and closes an asymmetry: `format2int64`
+  # which is new latitude on `FloatField` (and was on `DecimalField` before #1955) and closes an asymmetry: `format2int64`
   # has had a `Decimal` method since long before this, and its float sibling had none.
   x isa Bool && throw(FieldValidationError("a boolean is not a numeric default"))
   v = Float64(x)
@@ -6620,6 +6625,75 @@ function format2float64(x::Real)::Float64
   isfinite(v) || throw(FieldValidationError("$(x) is out of range for a 64-bit float"))
   return v
 end
+
+# ── `DecimalField` defaults: an exact `Decimal` (#1955) ─────────────────────────────────────────
+# A decimal default was a `Float64` (`format2float64`), while a write binds the caller's text as written
+# (`format_number_sql`), so `DecimalField(default = "12345678901234567890.123")` held 1.2345678901234567e19
+# and its DDL rendered that. Django's `DecimalField.to_python` gives a `decimal.Decimal`; so does this.
+#
+# `_BASE10_NUMBER`'s spelling in parts: sign, whole digits, fraction digits, exponent. Read only after
+# `is_base10_number` accepted the text, which is what rules out "" and ".".
+const _DECIMAL_TEXT_PARTS = r"^([+-]?)([0-9]*)(?:\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?\z"
+
+# PostgreSQL's `NUMERIC` limits, digits before and after the point: no column holds more.
+const _NUMERIC_WHOLE_DIGITS = 131072
+const _NUMERIC_FRACTION_DIGITS = 16383
+
+"""
+    _decimal_of_text(text) -> Union{Decimals.Decimal, Nothing}
+
+The exact `Decimals.Decimal` a number's text spells, or `nothing` for a text that is not a base-10 number
+(`_BASE10_NUMBER`: an optional sign, ASCII digits with at most one point, an optional exponent) or one no
+`NUMERIC` column holds (PostgreSQL's limits: 131072 digits before the point, 16383 after), which also bounds
+the work an exponent asks for. Every digit is kept: the `Decimal` is built from the digits, not through
+`parse(Decimals.Decimal, …)`, which under Decimals 0.4 cuts a long fraction to 20 digits and refuses
+`"1.23456789e6"`. The form is the one the server readers build (`_pg_numeric`,
+`Dialect._parse_sqlite_decimal`): no trailing fractional zeros, never a positive exponent, so `"1.50"` and a
+catalog's `1.5` are one value. A `DecimalField`'s `default=` and a catalog decimal default (`format2decimal`,
+which adds a write's range rule) and a numeric array element read it (#1955).
+"""
+function _decimal_of_text(x::AbstractString)::Union{Decimals.Decimal, Nothing}
+  s = String(strip(x))
+  is_base10_number(s) || return nothing
+  m = match(_DECIMAL_TEXT_PARTS, s)::RegexMatch
+  fraction = something(m[3], "")
+  c = parse(BigInt, something(m[2], "") * fraction)
+  iszero(c) && return Decimals.Decimal(0, BigInt(0), 0)
+  exponent = m[4] === nothing ? 0 : tryparse(Int, m[4])
+  exponent === nothing && return nothing   # a nonzero mantissa past Int's exponent: no column holds it
+  q = exponent - length(fraction)
+  while q < 0 && iszero(c % 10)
+    c = div(c, 10)
+    q += 1
+  end
+  if q > 0
+    ndigits(c) + q > _NUMERIC_WHOLE_DIGITS && return nothing
+    c *= big(10)^q
+    q = 0
+  end
+  -q > _NUMERIC_FRACTION_DIGITS && return nothing
+  return Decimals.Decimal(m[1] == "-" ? 1 : 0, c, q)
+end
+
+# The `DecimalField(default=)` converter, and `_coerce_default`'s for a `CDecimal` column (#1955). It takes the
+# values a write takes: the number's text on a write's grammar and range rule (`format_number_sql` refuses a value
+# a `Float64` cannot hold finitely, so this does too), a `Decimal` or an integer within that range, or a float.
+function format2decimal(x::AbstractString)::Decimals.Decimal
+  s = _base10_or_refuse(x, "number")
+  f = tryparse(Float64, s)
+  (f === nothing || !isfinite(f)) && throw(FieldValidationError("the value '$x' is not a finite number"))
+  return _decimal_of_text(s)::Decimals.Decimal
+end
+# Through its digits: the same range rule, and the canonical form (`-0` is `0`).
+format2decimal(x::Decimals.Decimal)::Decimals.Decimal = format2decimal(_pg_decimal_text(x))
+function format2decimal(x::Integer)::Decimals.Decimal
+  x isa Bool && throw(FieldValidationError("a boolean is not a numeric default"))
+  isfinite(Float64(x)) || throw(FieldValidationError("$(x) is out of range for a finite number"))
+  return Decimals.Decimal(x < 0 ? 1 : 0, BigInt(abs(BigInt(x))), 0)
+end
+# A float is the decimal its shortest text spells (`0.1` is 0.1, not 0.1000000000000000055…), the value its
+# `Float64` default rendered before. Any other `Real` is taken as a `Float64`, as before.
+format2decimal(x::Real)::Decimals.Decimal = _decimal_of_text(repr(format2float64(x)))::Decimals.Decimal
 
 
 """

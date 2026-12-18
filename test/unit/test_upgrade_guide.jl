@@ -160,7 +160,9 @@ const PRE_0_2_HISTORY = Set([
         # populated path — the scope header, with `to` defaulted
         full = sprint(io -> PormG.upgrade_guide(io; from = v"0.1.0"))
         @test occursin("→ Unreleased", full)
-        @test !occursin("1000000", full)
+        # The sentinel's printed form, exactly: an entry may quote a number with these digits (#1955 quotes
+        # `0.1000000000000000055511151231257827`), which is not the sentinel leaking.
+        @test !occursin("1000000.0.0", full)
 
         # empty path — from == to == sentinel is an empty range by construction
         empty = sprint(io -> PormG.upgrade_guide(io; from = PormG._UNRELEASED_VERSION))

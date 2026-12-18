@@ -226,10 +226,13 @@ function _coerce_default(value, ctype::CanonicalType)
     value isa Bool && throw(FieldValidationError("a boolean is not an integer default"))
     value isa Integer && return Int64(value)
     value isa AbstractString && return Models.format2int64(value)
-  elseif ctype isa Union{CFloat64, CDecimal}
+  elseif ctype isa CFloat64
     value isa Bool && throw(FieldValidationError("a boolean is not a numeric default"))
     value isa Real && return Float64(value)
     value isa AbstractString && return Models.format2float64(value)
+  elseif ctype isa CDecimal
+    # #1955: the exact `Decimal` `DecimalField(default=)` holds, through its converter.
+    value isa Union{Real, AbstractString} && return Models.format2decimal(value)
   elseif ctype isa CBool
     value isa Bool && return value
     return parse(Bool, lowercase(strip(string(value))))

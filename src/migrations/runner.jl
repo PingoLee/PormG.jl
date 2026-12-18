@@ -277,6 +277,9 @@ end
 _fp_literal(io::IO, v::AbstractString) = _fp_term(io, v)
 _fp_literal(io::IO, v::AbstractVector{UInt8}) = print(io, bytes2hex(v))
 _fp_literal(io::IO, v::ZonedDateTime) = print(io, Dates.format(DateTime(v, Dates.UTC), dateformat"yyyy-mm-ddTHH:MM:SS.sss"))
+# A `Decimal` (`DecimalField`'s default, #1955) as its plain digits: `string` spells it differently under the two
+# Decimals majors PormG supports (`1E-7` against `0.0000001`).
+_fp_literal(io::IO, v::Models.Decimal) = print(io, Models._pg_decimal_text(v))
 _fp_literal(io::IO, v) = print(io, string(v))
 function _fp_term(io::IO, d::LiteralDefault)
   print(io, "LiteralDefault(", nameof(typeof(d.value)), ':')

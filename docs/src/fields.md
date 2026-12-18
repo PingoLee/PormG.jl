@@ -1007,6 +1007,21 @@ width); `DECIMAL(max_digits, decimal_places)` on SQLite and MySQL.
     accepts any width. See
     [Divergences between the engines](postgres.md#Divergences-between-the-engines).
 
+**`default`** is held as an exact `Decimals.Decimal`, as Django's `DecimalField` holds a
+`decimal.Decimal` (#1955). Give it the number's text, which keeps every digit, a `Decimal` or an integer;
+a float is taken as the decimal its shortest text spells (`0.1` is `0.1`). The text takes the spellings a
+value does (an optional sign, base-10 digits, an optional exponent: `"1.5e3"` is `1500`), and the column's
+`DEFAULT` is rendered with every digit. A default read from the database is the same `Decimal`, so a
+declared default plans no `SET DEFAULT` on the next run.
+
+```julia
+Race_prize::Models.ModelType = Models.Model(
+    raceid = Models.IDField(),
+    purse = Models.DecimalField(max_digits = 23, decimal_places = 3, default = "12345678901234567890.123"),
+)
+Race_prize.fields["purse"].default   # Decimal(0, 12345678901234567890123, -3), every digit
+```
+
 ```julia
 # Financial data
 Sponsor_invoice::Models.ModelType = Models.Model(

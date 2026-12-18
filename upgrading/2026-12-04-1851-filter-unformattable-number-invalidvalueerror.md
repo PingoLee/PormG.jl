@@ -1,6 +1,6 @@
 ## A filter value no number formatter takes raises `InvalidValueError`, not a raw `MethodError` (#1851)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1851 ; `src/querybuilder/filter_nodes.jl` (`_format_literal_value`, `_NUMBER_FORMATTABLE`, `_refuse_unformattable_number`, `format_pattern_number_sql`)
 - **Recorded**: 2026-12-04
 - **Severity**: behavior change. A different error type for a filter whose value cannot be a number. No value that

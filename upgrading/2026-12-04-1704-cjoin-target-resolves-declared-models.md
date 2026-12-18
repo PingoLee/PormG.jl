@@ -1,6 +1,6 @@
 ## `cjoin_on("<name>")` and `cjoin(field => "<name>")` resolve the name among the declared models; an unresolved name's refusal lists them (#1704)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1704, #1879 ; `src/querybuilder/join_conditions.jl` (`_cjoin_on`, `_cjoin`, `_require_bound_model`), `src/querybuilder/build_joins.jl` (`_forward_join_model`), `src/Models.jl` (`fk_target_table`)
 - **Recorded**: 2026-12-04
 - **Severity**: behavior change. A target named by its model name (or by a binding that differs from it) that was

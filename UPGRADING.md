@@ -100,7 +100,8 @@ PormG at HEAD is running them, and `upgrade_guide` surfaces them by default.
 
 | Train | Cut |
 |---|---|
-| Unreleased — next `0.12.0` | — |
+| Unreleased — next `0.13.0` | — |
+| `0.12.0` | 2026-12-18 |
 | `0.11.0` | 2026-11-30 |
 | `0.10.0` | 2026-11-09 |
 | `0.9.0` | 2026-10-28 |

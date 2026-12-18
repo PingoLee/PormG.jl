@@ -1,6 +1,6 @@
 ## A Ctrl-C during a query raises a bare `InterruptException`, not a `StatementError` wrapping it (#1723)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1723 ; `src/ConnectionPool.jl` (`_as_database_error`). #1866 ; `src/querybuilder/execution_bulk.jl`, `src/querybuilder/value_validation.jl`, `src/Models.jl` (`validate_timezone`)
 - **Recorded**: 2026-12-03
 - **Severity**: breaking for code that recognises an interrupt by `e isa DatabaseError && e.cause isa InterruptException`.

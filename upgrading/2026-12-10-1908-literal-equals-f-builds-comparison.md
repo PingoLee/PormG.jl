@@ -1,6 +1,6 @@
 ## A literal `==` or `!=` an `F`, `Joined`, `CTE` or function expression builds the comparison instead of answering a `Bool` (#1908)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1908 ; `src/querybuilder/operators.jl` (the left-hand literal methods, `_LiteralMirrored`, `_CompareLiteralNonText`)
 - **Recorded**: 2026-12-10
 - **Severity**: behavior change. `x == e` and `x != e` with a literal `x` and an expression `e` (`F(...)`,

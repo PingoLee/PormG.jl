@@ -1,6 +1,6 @@
 ## `DateField`/`TimeField` text takes Django's `parse_date`/`parse_time` grammar on the write, the filter, `default=` and the catalog alike (#1954)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1954 ; `src/Models.jl` (`_date_of_text`, `_DATE_TEXT`, `format_date_sql`, `_TIME_TEXT`), `src/models/fields.jl` (`normalize_date_default`, `normalize_time_default`), `src/migrations/introspection.jl` (`_coerce_default`), `src/Dialect.jl` (`_parse_sqlite_date`), `src/models/pg_array.jl` (`pg_array_element_value(::CDate, …)`)
 - **Recorded**: 2026-12-17
 - **Severity**: behavior change. A date or time text that a write refused and a `default=` took is refused as a

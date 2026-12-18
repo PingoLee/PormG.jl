@@ -1,6 +1,6 @@
 ## A boolean's text has one reading on `default=`, the catalog and array elements; an IP address with a newline inside is refused (#1956)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1956 ; `src/Models.jl` (`_bool_of_text`), `src/models/fields.jl` (`BooleanField`, `normalize_bool_default`), `src/migrations/introspection.jl` (`_coerce_default`), `src/models/pg_array.jl` (`pg_array_element_value(::CBool, …)`), `src/models/network_address.jl` (`_IP_DECIMAL`, `_IPV6_GROUP`)
 - **Recorded**: 2026-12-17
 - **Severity**: behavior change. `BooleanField(default = "01")`, `" true"` and a few other texts that loaded are refused,

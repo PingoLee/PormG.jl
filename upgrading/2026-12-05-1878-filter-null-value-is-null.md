@@ -1,6 +1,6 @@
 ## A `nothing`/`missing` filter value is the NULL test, in a list too; an unsupported value type raises `FilterError`; a range tuple of two numbers promotes; an `@nin` subquery leaves its NULLs out; MySQL reads a sliced membership subquery (#1878, #1885, #1892, #1893, #1899)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1878, #1885, #1892, #1893, #1899 ; `src/querybuilder/filter_pairs.jl` (`_get_pair_to_oper`, `_range_pair_of_two_types`, `_membership_has_null`, `_membership_with_null`), `src/querybuilder/filter_nodes.jl` (`_nin_members`, `_refuse_correlated_slice_mutation`), `src/querybuilder/engine_facts.jl` (`_derived_table_reads_outer_row`, `_mutation_rereads_correlated_derived_table`, `_refuses_limit_in_membership`), `src/querybuilder/object_manager.jl` (`_refuse_null_lookup`)
 - **Recorded**: 2026-12-05
 - **Severity**: behavior change. A filter that raised Base's `MethodError` now returns rows (an exact match with

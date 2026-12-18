@@ -1,6 +1,6 @@
 ## PostgreSQL: a duration with a sub-microsecond part is refused in a `DurationField` write, a filter on one and date arithmetic, where it was rounded silently (#1877, #1886, #1894)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1877, #1886, #1894 ; `src/value_repr.jl` (`_written_duration`, `_pg_interval_period`, `_check_filter_duration`, `_check_alias_duration`, `_arith_period`), `src/querybuilder/value_validation.jl` (`_written_value`), `src/querybuilder/filter_nodes.jl` (`_guarded_format`), `src/querybuilder/projection_types.jl` (`_check_alias_duration_located`), `src/querybuilder/expression_render.jl` (`_duration_value_sql`, `_render_date_period_arithmetic`), `src/querybuilder/execution_bulk.jl` (`_copy_duration`)
 - **Recorded**: 2026-12-05
 - **Severity**: behavior change. On PostgreSQL a `DurationField` write (`create`, `update`, `bulk_insert`,

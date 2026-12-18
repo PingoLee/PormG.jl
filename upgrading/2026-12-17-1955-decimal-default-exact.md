@@ -58,6 +58,7 @@ Code that reads a decimal field's default as a `Float64`:
 
 ```
 grep -rn "\.default" --include=*.jl . | grep -i decimal
+grep -rnE '\.default::Float64|fields\[[^]]*\]\.default' --include=*.jl .
 ```
 
 ### Migrate your app

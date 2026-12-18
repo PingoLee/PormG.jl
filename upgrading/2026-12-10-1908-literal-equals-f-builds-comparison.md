@@ -63,6 +63,6 @@ M.Result.objects.filter(F("points") == 1.5).count()
 M.Result.objects.filter(1.5 == F("points")).count()   # the same query
 
 # A test for "is this the same F handle" asks `isequal` or `===`, never `==` or `in`.
-isequal(handle, F("points"))
+isequal(handle, other_handle)   # identity: a freshly built F("points") is another handle
 any(h -> h === handle, handles)
 ```

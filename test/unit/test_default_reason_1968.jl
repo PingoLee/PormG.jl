@@ -72,6 +72,8 @@ end
 # What it tests: a converter's non-PormG exception (`InexactError` for an IntegerField default past Int64, a
 #   MethodError) keeps the generic "Expected type: …" text; an `InterruptException` or `StackOverflowError`
 #   from a converter propagates as itself, not as a FieldValidationError.
+# Expected: "Invalid default value for IntegerField. Expected type: …" for the first two; "Invalid default value for
+#   IntegerField: the value 'x' is out of range" for an InvalidValueError; the interrupt types unchanged.
 # Why it matters: only a PormGError is a reason written for the caller; a raw Julia exception's text is not,
 #   and #472's carve-out keeps a Ctrl-C during `convert_schema_to_models` from being reported as a bad default.
 # ─────────────────────────────────────────────────────────────────────────────

@@ -49,7 +49,7 @@ end
 # spellings; the generic re-check can only say that the converter returned the wrong type.
 #
 # `BinaryField` rejects non-byte defaults itself, before calling `validate_default`, so that this
-# message survives — `validate_default`'s bare `catch` would otherwise replace it.
+# message survives — `validate_default`'s `catch` replaced it until #1968, and still replaces a non-PormG exception.
 # Composes the MESSAGE, not the exception: the call sites throw `_fielderr(...)` themselves, which
 # is the convention `test_docs_error_type_drift.jl` pins — a helper that merely maps a message to a
 # type is an alias, not an abstraction, and hiding the `throw` inside invites the mirror-image
@@ -94,8 +94,8 @@ end
 # mistake than an intent, and `"true"` is not a useful thing to have stored silently.
 #
 # Called DIRECTLY rather than handed to `validate_default`, which is why the message below is the
-# one the user sees. `validate_default` wraps its converter in a bare `catch` that replaces any
-# message with "Expected type: Union{Nothing, String}" — accurate before #612, misleading now that
+# one the user sees. `validate_default` wrapped its converter in a `catch` that replaced any message
+# with "Expected type: Union{Nothing, String}" (since #1968 only a non-PormG exception's) — accurate before #612, misleading now that
 # an `Integer` is accepted, and it is the layer whose relabelling hid the dead `parse` for this
 # long. Nothing here can throw from inside a slow call, so the #472 `InterruptException` carve-out
 # that `catch` exists for has nothing to guard.
@@ -140,8 +140,8 @@ end
 # carve-out `max_length = true` would silently become a one-character column.
 #
 # Called directly rather than through `validate_default` — same reason as `_default_string`. These
-# messages name the keyword and the type that arrived; `validate_default`'s bare `catch` would
-# replace them with "Expected type: Int64", which is the wording this fix exists to stop producing.
+# messages name the keyword and the type that arrived; `validate_default`'s `catch` replaced them with
+# "Expected type: Int64" until #1968 (it keeps a `PormGError`'s text now), the wording this fix exists to stop producing.
 function _int_kwarg(field_type::AbstractString, name::AbstractString, value; strings::Bool = false)
   # The bound is `Int`'s, which is word-size dependent, so the message names both ends rather than
   # asserting a width (#646). The value is an argument, not captured: `value` is reassigned below, and
@@ -3131,8 +3131,8 @@ function TimeField(; kwargs...)
   # #885: `Time(x)` takes any real number as the HOUR (`Bool <: Integer <: Real`), so
   # `default = true` was 01:00 and `default = 5` or `5.0` was 05:00 — silently, and `5` could as
   # well mean seconds or minutes.
-  # Refused before `validate_default`, whose bare `catch` would replace this message with its
-  # generic "Expected type" one (the #612 / BinaryField pattern). `Hour(5)` stays: the unit is named.
+  # Refused before `validate_default`, whose `catch` replaced this message with its generic "Expected type" one until
+  # #1968 (the #612 / BinaryField pattern), and still would for `Time(5)`'s own error. `Hour(5)` stays: the unit is named.
   if default isa Real
     throw(_fielderr("TimeField: 'default' must be a Dates.Time or an ISO time string such as \"00:01:30\", got $(typeof(default)) ($(default)). A number has no unit here — `Time(5)` reads 5 as the hour, 05:00; spell the time you mean, e.g. `Time(0, 0, 5)` or `Hour(5)`."))
   end
@@ -3238,8 +3238,8 @@ function BinaryField(; kwargs...)
   max_length = get(kwargs, :max_length, nothing)
 
   # Validate default (#296). The reject case is checked HERE rather than left to
-  # `validate_default`, whose bare `catch` discards the converter's exception and substitutes a
-  # generic "Expected type: …" message — the same reason UUIDField and JSONField pre-check their
+  # `validate_default`, whose `catch` discarded the converter's exception for a generic "Expected type: …" message
+  # until #1968 (it keeps a `PormGError`'s text now) — the same reason UUIDField and JSONField pre-check their
   # string defaults. `validate_default` still runs, to normalize the other byte-vector spellings
   # (`codeunits`, reinterpreted buffers, views) into a plain `Vector{UInt8}`.
   #
@@ -3459,8 +3459,8 @@ end
 
 # A `default=` for either network field: normalized by the field's own formatter, so the declared
 # default is stored in the same text a written value is, and re-raised as FieldValidationError — the
-# UUIDField pattern (#239). Called directly rather than through `validate_default`, whose bare `catch`
-# would replace the formatter's message with "Expected type: …".
+# UUIDField pattern (#239). Called directly rather than through `validate_default`, whose `catch` replaced the
+# formatter's message with "Expected type: …" until #1968.
 function _network_default(field_type::AbstractString, value, formatter::Function, protocol::AbstractString = "both")
   value === nothing && return nothing
   value isa Union{AbstractString, Sockets.IPAddr} ||
@@ -4132,8 +4132,8 @@ function JSONField(; kwargs...)
 
   # Validate JSON format for string defaults (validate_default won't invoke the
   # converter when the value already matches Union{String, Nothing}). A collection default takes the
-  # same arm (#954), so a NUL is reported with its reason: `validate_default`'s bare `catch` would
-  # call it "Expected type: …", a reason the caller cannot act on.
+  # same arm (#954), so a NUL is reported with its reason: `validate_default`'s `catch` called it "Expected type: …"
+  # until #1968, a reason the caller cannot act on.
   if default isa Union{AbstractString, AbstractDict, AbstractVector, NamedTuple}
     # `format_json_sql` raises InvalidValueError — correct on the insert/update path, but here the
     # caller's mistake is the `default=` kwarg at model-definition time. Re-raise as

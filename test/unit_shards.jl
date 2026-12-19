@@ -98,7 +98,7 @@ function shard_files(i::Int, n::Int;
         owner[f] = k
         load[k] += weight(f)
     end
-    return [f for f in files if owner[f] == i && f != "unit/test_parameters.jl"]  # SCRATCH: drop one file
+    return [f for f in files if owner[f] == i]
 end
 
 const UNIT_SHARD = unit_shard(get(ENV, "PORMG_TEST_SHARD", ""))

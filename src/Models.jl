@@ -31,6 +31,7 @@ import PormG: _fk_targets_equal
 #   FieldValidationError — `validate_default`, which despite living here is called only from
 #                          field constructors in src/models/fields.jl to check a `default=` kwarg.
 import PormG: ModelDefinitionError, InvalidValueError, FieldValidationError, InvalidConfigurationError
+import PormG: PormGError, error_message  # `validate_default` keeps a converter's own refusal (#1968)
 # #496's `db_default` vocabulary and normaliser (Kernel, layer 1). The field constructors validate a
 # declared `db_default` here, at include step 107 — which is why these live in Kernel rather than in
 # `Dialect` (step 118) beside the renderer that also reads them.
@@ -6591,11 +6592,11 @@ end
 # two families differ because the columns differ — a float column can hold a scaled value and an
 # integer column cannot — so this is the asymmetry being correct, not a second gap.
 #
-# These throws are mostly invisible: `validate_default` wraps the converter in a bare `catch` and
-# substitutes its own "Expected type: …" text. That imprecision is known and deliberate here — an
-# out-of-range `IntegerField(default = big(2)^70)` still reports a type mismatch rather than a
-# magnitude one (#614 kept `validate_default` untouched). The `Migrations` callers above invoke
-# these directly and DO see the message.
+# Since #1968 a constructor shows these throws: `validate_default` keeps a converter's `PormGError` text behind
+# "Invalid default value for <Field>: ". What it still relabels with its generic "Expected type: …" text is a
+# non-PormG exception — an out-of-range `IntegerField(default = big(2)^70)` raises `InexactError` in
+# `format2int64(::Integer)` below and still reports a type mismatch rather than a magnitude one. The
+# `Migrations` callers above invoke these directly and see the message as it is.
 #
 # #780: the two `AbstractString` arms are base 10, on #773's grammar. Julia's `parse` reads `0x`/`0b`/
 # `0o` prefixes and hex floats (`"0x1p4"`), a space after the sign (`"+ 1"`) and, for floats,
@@ -6604,8 +6605,7 @@ end
 # value does. The float arm is also where the `isfinite` check in the `Real` arm below was missing:
 # `FloatField(default = Inf)` was refused and `FloatField(default = "Inf")` stored `Inf`.
 # `_base10_or_refuse` names the prefix, matching #773's refusal text — for the callers that see it,
-# the migration readers. On the constructor path `validate_default` relabels it like every other
-# converter throw (the imprecision described above).
+# the migration readers, and since #1968 the constructor too, behind the field's name.
 function _base10_or_refuse(x::AbstractString, what::AbstractString)::String
   s = String(strip(x))
   has_non_decimal_prefix(s) &&
@@ -6778,6 +6778,10 @@ function validate_default(default, expected_type::Type, field_name::String, conv
     # as `_fk_default_or_warn` and the `Model_to_str` render-failure path.
     (e isa InterruptException || e isa StackOverflowError) && rethrow()
     @pormg_debug false
+    # #1968: a converter that refuses with a `PormGError` knows why (the grammar, a range, `NUMERIC`'s limits,
+    # #1954–#1956), so its text is the message, behind the field's name. Anything else it raises is not a
+    # reason written for the caller, and keeps the generic text.
+    e isa PormGError && throw(FieldValidationError(_default_refusal(field_name, error_message(e))))
     throw(FieldValidationError("Invalid default value for $field_name. Expected type: $expected_type, got: $(typeof(default)). Please provide a value of type $expected_type."))
   end
 
@@ -6808,6 +6812,21 @@ function validate_default(default, expected_type::Type, field_name::String, conv
                              "$(typeof(converted)), which $expected_type cannot hold. The value " *
                              "$(repr(default)) was accepted but could not be stored; this is a " *
                              "PormG bug, please report it."))
+end
+
+"""
+    _default_refusal(field_name, reason) -> String
+
+The message of a `default=` a converter refused with a reason (#1968): `"Invalid default value for
+<field_name>: <reason>"`. The converters written for a default (`normalize_date_default`,
+`normalize_time_default`, `normalize_bool_default`, …) already open with that phrase, because
+`Migrations._coerce_default` logs their text into its warn-and-drop line, where it stands alone; theirs is
+kept as it is, so the phrase is never said twice.
+"""
+function _default_refusal(field_name::String, reason::String)
+  prefix = "Invalid default value for $field_name"
+  startswith(reason, prefix) && return reason
+  return "$prefix: $reason"
 end
 
 function validate_timezone(value::AbstractString, format::AbstractString)

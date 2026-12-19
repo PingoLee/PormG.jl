@@ -2374,11 +2374,10 @@ function DateTimeField(; kwargs...)
   #TIMESTAMPTZ
   type = get(kwargs, :type, "TIMESTAMPTZ") |> uppercase
 
-  # Validate default. A string goes to the converter directly (#1929): `validate_default` rewraps a converter's
-  # refusal as "Expected type: …, got: String", which says nothing about the text, and the converter's own
-  # `FieldValidationError` names the reason (not the shape, an offset out of range, a date that does not exist), as
-  # the write's `InvalidValueError` does. The converter throws nothing else and no interrupt passes through it.
-  default isa AbstractString && (default = normalize_datetime_default(default))
+  # Validate default. A refused string names the write's reason (#1929: not the shape, an offset out of range, a
+  # date that does not exist), as the write's `InvalidValueError` does: `validate_default` keeps the converter's
+  # `FieldValidationError` text (#1968). #1929 called the converter ahead of it for that, while it still rewrapped
+  # every refusal as "Expected type: …, got: String".
   default = validate_default(default, Union{ZonedDateTime, DateTime, Nothing}, "DateTimeField", normalize_datetime_default)
   # #603: the `!(type isa String)` guard that stood here is gone, because the two lines around it
   # already cover everything it did. `type` is piped through `uppercase` above, which returns a
@@ -2455,11 +2454,9 @@ function normalize_date_default(value)
 end
 
 # The message above says why a date string is refused, a wrong shape or a wrong calendar date ("2023-02-29"), so
-# the two read differently. It is NOT what a `DateField(default = "nope")` caller sees — `validate_default` wraps
-# the converter in a bare `catch` and substitutes its own "Expected type: …" text, the same known imprecision the
-# `format2int64` block in `Models.jl` records. It is written for the caller that does see it:
-# `Migrations._coerce_default` invokes this directly, and `_default_or_drop` logs the message into its
-# warn-and-drop line, where naming the offending date is the whole value.
+# the two read differently. A `DateField(default = "nope")` caller sees it as it is (#1968: `validate_default` keeps
+# a converter's `PormGError` text), and so does `Migrations._coerce_default`, which invokes this directly:
+# `_default_or_drop` logs the message into its warn-and-drop line, where naming the offending date is the whole value.
 
 """
     normalize_bool_default(value)

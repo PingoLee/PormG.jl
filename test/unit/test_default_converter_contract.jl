@@ -268,9 +268,12 @@ end
     @test occursin("PormG bug", internal)
     @test !occursin("Expected type", internal)
 
-    # The control: an ordinary bad value still gets the ordinary message, not the internal one.
+    # The control: an ordinary bad value still gets the ordinary message, not the internal one. Since #1968 a
+    # converter that refuses with a `PormGError` has its reason kept (`"not a number"` now reads "the value 'not a
+    # number' is not a base-10 integer"), so the generic text is the one a converter's non-PormG exception gets:
+    # `format2int64(::Integer)` raises `InexactError` for a value past `Int64`.
     ordinary = try
-        IntegerField(default = "not a number")
+        IntegerField(default = big(2)^70)
     catch e
         sprint(showerror, e)
     end

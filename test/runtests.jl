@@ -211,6 +211,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "Constructor Surface Accepts Any AbstractString (#603)" include("unit/test_constructor_abstractstring.jl")
     @testset "Numeric default= and Integer Widths (#614)" include("unit/test_numeric_default_and_widths.jl")
     @testset "default= Converter Return Contract (#631)" include("unit/test_default_converter_contract.jl")
+    @testset "A Refused default= Names the Converter's Reason (#1968)" include("unit/test_default_reason_1968.jl")
     @testset "Typed Exceptions on Query Surface (#197)" include("unit/test_typed_exceptions.jl")
     @testset "Semantic Error Taxonomy (#231)" include("unit/test_error_taxonomy.jl")
     @testset "UsageError: the Umbrella for a Refused Call (#1238)" include("unit/test_usage_error.jl")

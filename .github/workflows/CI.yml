@@ -11,33 +11,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # TEMPORARY (#1960 step 1): the variants this PR measures, side by side in one run so that the
+  # `cancel-in-progress` group above never sets one variant against another. A later commit on the
+  # same PR reduces this matrix to the fast tier.
+  #   A   as today: coverage on (the action's default), the whole suite in one job
+  #   B   coverage off
+  #   C3  B, split into 3 shards (PORMG_TEST_SHARD, test/unit_shards.jl)
+  #   C4  B, split into 4 shards
+  # and Windows under B. Every job prints `[unit-time] <seconds> <file>` (PORMG_TEST_TIMES=1).
   test:
-    name: Julia ${{ matrix.julia-version }} — ${{ matrix.os }}
+    name: ${{ matrix.variant }} — ${{ matrix.os }}${{ matrix.shard != '' && format(' — shard {0}', matrix.shard) || '' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # The one supported version: the Project.toml `julia = "1.13"` floor, which is
-        # also the current stable (README → Requirements). The floor was 1.12 (#211, the
-        # world-age semantics hot reload needs) and moved to 1.13, so 1.12 is no longer
-        # tested; a second entry belongs here only when a newer minor is supported too.
-        #
-        # PINNED rather than spelled `'1'`: the floating alias made the check name
-        # ("Julia 1") not say which version actually ran, and let a new minor change
-        # what CI tested with no PR. The cost is that this list needs a bump when a new
-        # minor ships — which is the point: the bump is reviewable.
-        #
-        # Integration tests (test/integration/) require a live PostgreSQL database
-        # and are NOT part of this CI job — they run separately in a dev environment.
-        julia-version: ['1.13']
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { variant: A,  os: ubuntu-latest,  coverage: 'true',  shard: '' }
+          - { variant: B,  os: ubuntu-latest,  coverage: 'false', shard: '' }
+          - { variant: B,  os: windows-latest, coverage: 'false', shard: '' }
+          - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '1/3' }
+          - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '2/3' }
+          - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '3/3' }
+          - { variant: C4, os: ubuntu-latest,  coverage: 'false', shard: '1/4' }
+          - { variant: C4, os: ubuntu-latest,  coverage: 'false', shard: '2/4' }
+          - { variant: C4, os: ubuntu-latest,  coverage: 'false', shard: '3/4' }
+          - { variant: C4, os: ubuntu-latest,  coverage: 'false', shard: '4/4' }
+    env:
+      PORMG_TEST_SHARD: ${{ matrix.shard }}
+      PORMG_TEST_TIMES: '1'
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: julia-actions/setup-julia@v2
         with:
-          version: ${{ matrix.julia-version }}
+          version: '1.13'
 
       - uses: julia-actions/cache@v2
 
@@ -49,6 +57,7 @@ jobs:
       # extensions load and the SQLite-backed unit tests run.
       - uses: julia-actions/julia-runtest@v1
         with:
+          coverage: ${{ matrix.coverage }}
           # OFF DELIBERATELY (#599). The input's `auto` default means "true when the PR
           # was opened by Dependabot or CompatHelper" — and on those PRs it pins every
           # direct dependency to the TOP of its `[compat]` range. For
@@ -103,7 +112,7 @@ jobs:
       #     would report only the suite. Ubuntu only: one platform is enough to catch a lost
       #     workload or an invalidation, and the guard is not about the OS.
       - name: First-call trace guard (no coverage)
-        if: ${{ matrix.os == 'ubuntu-latest' && !cancelled() }}
+        if: ${{ matrix.variant == 'A' && !cancelled() }}
         run: |
           julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'
           julia --project=test/integration test/unit/test_precompile_hints.jl

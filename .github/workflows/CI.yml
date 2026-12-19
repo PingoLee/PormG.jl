@@ -18,7 +18,8 @@ jobs:
   #   B   coverage off
   #   C3  B, split into 3 shards (PORMG_TEST_SHARD, test/unit_shards.jl)
   #   C4  B, split into 4 shards
-  # and Windows under B. Every job prints `[unit-time] <seconds> <file>` (PORMG_TEST_TIMES=1).
+  # and Windows under B. Every job prints `[unit-time] <seconds> <file>` (PORMG_TEST_TIMES=1). Round 2 splits C3/C4 by
+  # test/unit_times.tsv (variant A's times in round 1).
   test:
     name: ${{ matrix.variant }} — ${{ matrix.os }}${{ matrix.shard != '' && format(' — shard {0}', matrix.shard) || '' }}
     runs-on: ${{ matrix.os }}
@@ -26,9 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { variant: A,  os: ubuntu-latest,  coverage: 'true',  shard: '' }
+          # Round 2: A and Windows were measured in round 1 (run 50542667732); B stays as this run's reference.
           - { variant: B,  os: ubuntu-latest,  coverage: 'false', shard: '' }
-          - { variant: B,  os: windows-latest, coverage: 'false', shard: '' }
           - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '1/3' }
           - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '2/3' }
           - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '3/3' }

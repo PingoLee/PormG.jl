@@ -18,7 +18,7 @@ using PormG.Models
 using PormG.QueryBuilder: object, Q, Qor
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
-const QB = PormG.QueryBuilder
+import PormG.QueryBuilder as QB   # an import, as every unit file binds it: a `const` beside another file's import fails in a shard (#1960)
 
 # Every concrete member of the taxonomy (the two get()-cardinality types included).
 const TAXONOMY_TYPES = (

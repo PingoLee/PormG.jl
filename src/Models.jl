@@ -6737,7 +6737,41 @@ end
 # A float is the decimal its shortest text spells (`0.1` is 0.1, not 0.1000000000000000055…), the value its
 # `Float64` default rendered before. Any other `Real` is taken as a `Float64`, as before.
 format2decimal(x::Real)::Decimals.Decimal = _decimal_of_text(repr(format2float64(x)))::Decimals.Decimal
+# A `Float32` or `Float16` is the decimal ITS shortest text spells (#1967): `Float32(0.1)` is `0.1`, as a write of it binds
+# (`string(0.1f0)`) and an array element takes it, not the `0.10000000149011612` of its widened `Float64`, a default with
+# 17 fraction digits that #1967's bounds would refuse. `format2float64` keeps the finite and range check.
+function format2decimal(x::Union{Float16, Float32})::Decimals.Decimal
+  format2float64(x)
+  return _decimal_of_text(string(x))::Decimals.Decimal
+end
 
+
+"""
+    _decimal_default_bounds(d::Decimal, max_digits, decimal_places) -> Union{Nothing, String}
+
+Why a `DECIMAL(max_digits, decimal_places)` column cannot hold the default `d` (#1967), or `nothing` when it
+can: more fraction digits than `decimal_places`, or more whole digits than `max_digits - decimal_places`. These
+are the bounds Django's `DecimalValidator` applies. The reason names both bounds. `d` is canonical (a
+`format2decimal` result), so a trailing zero is not a digit (`1.230` has two).
+
+PostgreSQL and MySQL round such a default when a row takes it, so the stored value is not the declared one; SQLite
+stores it as given, which the declared scale no longer describes; MySQL also rounds it in its catalog, so the
+plan re-emitted the `DEFAULT` on every run. `DecimalField` refuses one at declaration, on every engine, so `inspectdb` drops a catalog default that breaks the rule,
+with its warning. The planner reads such a default as it is and replaces it with the declared one.
+"""
+function _decimal_default_bounds(d::Decimals.Decimal, max_digits::Integer, decimal_places::Integer)::Union{Nothing, String}
+  # Through the typed reads `_pg_decimal_text` uses: under Decimals 0.4 `q` is an `Integer` slot (#1599).
+  c, q = BigInt(d.c), _decimal_exponent(d)
+  fraction = q < 0 ? -q : 0
+  whole = iszero(c) ? 0 : max(ndigits(c) + (q > 0 ? q : 0) - fraction, 0)
+  whole_max = max_digits - decimal_places
+  (fraction <= decimal_places && whole <= whole_max) && return nothing
+  text = _pg_decimal_text(d)
+  return "$text has $fraction fraction digit$(fraction == 1 ? "" : "s") and $whole whole digit$(whole == 1 ? "" : "s"), " *
+         "and the column holds at most $decimal_places fraction digit$(decimal_places == 1 ? "" : "s") " *
+         "(decimal_places = $decimal_places) and $whole_max whole digit$(whole_max == 1 ? "" : "s") " *
+         "(max_digits - decimal_places = $max_digits - $decimal_places)."
+end
 
 """
   validate_default(default, expected_type::Type, field_name::String, converter::Function)

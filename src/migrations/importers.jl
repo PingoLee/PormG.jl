@@ -4485,6 +4485,23 @@ end
 _py_looks_like_call(s::AbstractString)::Bool =
   (t = strip(s); occursin(r"^[A-Za-z_][\w.]*\s*\(", t) && endswith(t, ")"))
 
+# The one call whose value the importer knows (#1967): `Decimal('<text>')` or `decimal.Decimal('<text>')` with exactly
+# one string literal, Django's usual `DecimalField` default. Returns the literal's text when the decimal reader
+# (`Models._decimal_of_text`, the one `DecimalField(default=)` uses) reads it, else `nothing`, and the value stays a
+# call, reported and dropped like any other: `Decimal(0.1)` (a float's value, not its text), `Decimal(x)`, a keyword
+# argument, a second argument, a prefixed literal.
+const _PY_DECIMAL_CALL_RE = r"^(?:decimal\.)?Decimal\s*\((.*)\)$"s
+function _py_decimal_call_text(s::AbstractString)::Union{String, Nothing}
+  m = match(_PY_DECIMAL_CALL_RE, strip(s))
+  m === nothing && return nothing
+  arg = strip(something(m.captures[1], ""))
+  length(_py_split_top(arg, ',')) == 1 || return nothing
+  _py_quoted_literal(arg) || return nothing
+  text = _py_unquote(arg)
+  Models._decimal_of_text(text) === nothing && return nothing
+  return text
+end
+
 # The content of one Python string literal (as judged by `_py_quoted_literal`), escapes decoded.
 #
 # `nextind`/`prevind`, never `s[2:end-1]` (#475, #497). Those are BYTE offsets, so `end-1` lands on a
@@ -6390,6 +6407,13 @@ function parse_field_args(args_str::AbstractString, field_type::AbstractString, 
                              "`default=$(_one_line(value))`, which the importer cannot read as one " *
                              "string literal — kept verbatim as text. The stored default is that " *
                              "source text, not the value it denotes.")
+            elseif key == "default" && field_type == "DecimalField" &&
+                   (decimal_text = _py_decimal_call_text(value)) !== nothing
+              # #1967: `Decimal('0.00')` is a call whose value is known. Its text is the default, read by the
+              # constructor through the same decimal reader, so a value the column cannot hold (`decimal_places`,
+              # `max_digits`) is refused there and dropped with #342's warning and marker, like any refused default.
+              options[:default] = decimal_text
+              continue
             elseif key == "default" && _py_looks_like_call(value)
               # A CALL (#501). `default=uuid.uuid4` — the bare name — is reported above by
               # `_resolve_enum_reference`'s dotted branch; add the parentheses and that branch stops

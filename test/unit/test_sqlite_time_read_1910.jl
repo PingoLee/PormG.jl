@@ -83,7 +83,9 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "format_time_sql keeps its refusals (#1910)" begin
   msg(v) = try; PormG.Models.format_time_sql(v); ""; catch e; e isa PormG.InvalidValueError ? sprint(showerror, e) : "other: $(typeof(e))"; end
-  @test occursin("invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fffffffff", msg("not a time"))
+  # #1966: the refusal states the grammar `_time_of_text` reads (it said "HH:MM, HH:MM:SS or HH:MM:SS.fffffffff").
+  @test occursin("invalid time format; expected a time of day as h:m[:s[.f]]: hours, minutes and seconds of one or " *
+                 "two digits, the seconds optional, and up to nine fraction digits", msg("not a time"))
   @test occursin("invalid time of day; hours run 0-23 and minutes and seconds 0-59", msg("25:99"))
   @test occursin("invalid time of day", msg("24:00"))
   # A final newline is no time of day for the write either, as it was not before #1904 (`Time(::String)`).

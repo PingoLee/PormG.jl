@@ -5256,6 +5256,13 @@ end
 # It ends at `\z`, not `$`, which also matches before a final newline: the fields are read from the captures, so
 # with `$` `"09:30\n"` became 09:30 where `Time(::String)` refused it.
 const _TIME_TEXT = r"^([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?:[.,]([0-9]{1,9}))?)?\z"
+# `_TIME_TEXT` in words, for the refusals of a text it does not take (#1966): a write's or a filter's
+# (`_format_time_text`) and a `TimeField(default=)`'s (`normalize_time_default`). Before #1966 the write said
+# "HH:MM, HH:MM:SS or HH:MM:SS.fffffffff", which #1954 made wrong (`"9:5"` is a time).
+const _TIME_GRAMMAR_TEXT = "h:m[:s[.f]]: hours, minutes and seconds of one or two digits, the seconds optional, " *
+                           "and up to nine fraction digits after \".\" or \",\""
+# No example times in it: a refusal never repeats the caller's text (`test_time_filter_1904.jl`), and an example such
+# as `09:30` would read as if it did.
 
 # The fields are read here rather than by `Dates.Time(::String)`, which takes at most three fraction digits: a
 # `Time` holds nanoseconds, and `string(::Time)` writes up to nine, so `format_time_sql(string(t))` is `string(t)`
@@ -5285,7 +5292,7 @@ function _format_time_text(s::String)::String
   t = _time_of_text(s)
   t isa Dates.Time && return string(t)
   t === :format &&
-    throw(InvalidValueError("invalid time format; expected a time of day as HH:MM, HH:MM:SS or HH:MM:SS.fffffffff", :format))
+    throw(InvalidValueError("invalid time format; expected a time of day as " * _TIME_GRAMMAR_TEXT, :format))
   # The constructor's own text names the field's value, so it is replaced, not kept (#971).
   throw(InvalidValueError("invalid time of day; hours run 0-23 and minutes and seconds 0-59", :format))
 end
@@ -5659,14 +5666,18 @@ function format_yyyy_mm(value::AbstractString; ranged::Bool = true)
   # and the byte slices below threw a raw `StringIndexError` (#1091 review).
   # `\z`, not `$`, which also matches before a final newline (#1948): `"1991-03\n"` passed, its month
   # read from the slices below, and the text with its newline was bound where no rewrite ran.
+  # #1966: a one- or two-digit month, as a date's month is in Django's `parse_date` grammar (`"2024-1-5"` is a date,
+  # #1954), and the label returned is always the two-digit one: on a `DateTimeField` and under `@in` it is bound and
+  # compared as text against `to_char(…, 'YYYY-MM')`, which prints two digits, so `"2024-1"` is `"2024-01"`.
   s = String(value)
-  occursin(r"^[0-9]{4}-[0-9]{2}\z", s) ||
+  occursin(r"^[0-9]{4}-[0-9]{1,2}\z", s) ||
     throw(InvalidValueError("The value is invalid, it must be in the format YYYY-MM", :format))
-  1 <= parse(Int, s[6:7]) <= 12 ||
+  month = parse(Int, s[6:end])
+  1 <= month <= 12 ||
     throw(InvalidValueError("The value is not a valid YYYY-MM bucket: it is not a calendar month", :format))
   ranged && s[1:4] == "0000" &&
     throw(InvalidValueError("The year is out of the range a date bound can express (1-9999)", :range))
-  return s
+  return month < 10 ? string(s[1:4], "-0", month) : s
 end
 function format_yyyy_mm(value::Integer; ranged::Bool = true)
   value = string(value)

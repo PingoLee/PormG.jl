@@ -1954,18 +1954,6 @@ function _bulk_returning_key_value(numeric::Vector{Bool}, key_metas::Vector{Mode
   return parts
 end
 
-# A returned key's text as a decimal, or `nothing` when it is not one. Any parse failure is swallowed into
-# `nothing`, which means a non-numeric key compared as its text. An interrupt is not: it used to be swallowed
-# here too, and the call carried on after the Ctrl-C (#1866).
-function _parsed_key_decimal(text::AbstractString)::Union{Decimals.Decimal,Nothing}
-  try
-    return parse(Decimals.Decimal, text)
-  catch e
-    e isa InterruptException && rethrow()
-    return nothing
-  end
-end
-
 # A numeric column is one whose formatter is `format_number_sql` — integer, float, decimal and
 # foreign-key fields alike — and `field_canonical_kind` cannot say so (it knows the temporal kinds and
 # DECIMAL only). Read once per key column (#1836).
@@ -1977,15 +1965,21 @@ _bulk_key_numeric(key_metas::Vector{Models.AnyField})::Vector{Bool} =
 @noinline function _bulk_returning_key_text(numeric::Bool, @nospecialize(formatted))::String
   numeric || return _bulk_key_cell_text(formatted)
   formatted isa Integer && return _bulk_key_cell_text(formatted)
+  # A returned key the driver decoded (PostgreSQL's `Decimal`) is written by the decimal writer as it is: its text is
+  # already canonical, the text the arm below gives for the same value, so reading it back would only allocate.
+  formatted isa Decimals.Decimal && return Models._pg_decimal_text(formatted::Decimals.Decimal)
   text = strip(_bulk_key_cell_text(formatted))
   n = tryparse(Int128, text)
   n === nothing || return string(n)
-  # A parse failure means a non-numeric key, which compares as its text; a Ctrl-C is not one (#1866).
-  d = formatted isa Decimals.Decimal ? formatted::Decimals.Decimal : _parsed_key_decimal(text)
+  # The decimal reader `DecimalField(default=)` and the catalog use (#1966): every digit, and every exponent the write
+  # grammar spells (`"1.23456789e6"` meets `"1234567.89"`). A text it does not read (`nothing`) is a non-numeric key,
+  # compared as its text; the reader throws nothing, so no interrupt is absorbed here (#1866). Its result is canonical
+  # (no trailing zero, so `42.0` is the integer `42`), and it is written back with every digit by `_pg_decimal_text`:
+  # Decimals 0.4's `parse` cut a fraction at 20 digits, and its `normalize` before `string` did too, so two keys that
+  # differed past it compared equal.
+  d = Models._decimal_of_text(text)
   d === nothing && return _bulk_key_cell_text(formatted)
-  d = Decimals.normalize(d)
-  # An integral decimal (42.0 from a float column) is the integer, so it meets the Int arm above.
-  return d.q >= 0 ? string(Int128(d.s == 1 ? -d.c : d.c) * Int128(10)^d.q) : string(d)
+  return Models._pg_decimal_text(d)
 end
 
 # `string(formatted)`, at the formatted value's type (#1836): a formatter returns its value untyped, and `string` of an

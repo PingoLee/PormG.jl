@@ -2493,7 +2493,7 @@ function normalize_time_default(value)::Time
   t = _time_of_text(String(value))
   t isa Time && return t
   throw(_fielderr("Invalid default value for TimeField. The time $(repr(String(value))) is invalid: " *
-                  (t === :range ? "a field is out of range." : "it is not a time in the form h:m[:s[.f]].")))
+                  (t === :range ? "a field is out of range." : "it is not a time in the form " * _TIME_GRAMMAR_TEXT * ".")))
 end
 
 """

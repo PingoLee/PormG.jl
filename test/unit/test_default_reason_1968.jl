@@ -35,7 +35,8 @@ end
 #   the generic "Expected type".
 # Expected: e.g. `DecimalField(default = "abc")` → "Invalid default value for DecimalField: the value 'abc' is
 #   not a base-10 number"; `TimeField(default = "09:30:00.1234567891")` → "Invalid default value for
-#   TimeField. The time \"09:30:00.1234567891\" is invalid: it is not a time in the form h:m[:s[.f]]."
+#   TimeField. The time \"09:30:00.1234567891\" is invalid: it is not a time in the form h:m[:s[.f]]: …" (the grammar,
+#   `_TIME_GRAMMAR_TEXT`, since #1966)
 # Why it matters: before #1968 each of these read "Expected type: …, got: String", which says a String is the
 #   wrong type when a String is accepted, and names nothing the caller can fix.
 # ─────────────────────────────────────────────────────────────────────────────

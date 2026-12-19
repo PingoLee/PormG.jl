@@ -1,6 +1,6 @@
 ## A `TimeField` filter value is checked like a write and bound as the text a write stores; a string write stores that text too (#1904)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1904 ; `src/Models.jl` (`format_time_sql`), `src/models/fields.jl` (`TimeField`), `src/value_repr.jl` (`value_formatter(::CTime)`), `src/querybuilder/value_validation.jl` (`_validate_time_value`), `src/Dialect.jl` (`_parse_sqlite_time`, #1910), `src/querybuilder/expression_render.jl` (`_compares_as_time`, #1908)
 - **Recorded**: 2026-12-09
 - **Severity**: behavior change. Filter values that reached the server are refused before any SQL; on SQLite a filter

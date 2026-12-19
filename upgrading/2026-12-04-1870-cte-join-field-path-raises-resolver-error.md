@@ -1,6 +1,6 @@
 ## A bad CTE `join_field` path raises the path resolver's own error, not "Main table join_field column … not found" (#1870)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1870 ; `src/querybuilder/build_joins.jl` (`_cache_join`)
 - **Recorded**: 2026-12-04
 - **Severity**: behavior change. A different error type or message for a CTE `join_field` written as a path

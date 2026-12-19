@@ -1,6 +1,6 @@
 ## A `@range` over two fixed durations of different units filters; a declared-interval `Case` binds a `Quarter` default as months (#1871, #1877)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1871, #1877 ; `src/querybuilder/filter_pairs.jl` (`_range_pair_of_two_types`), `src/querybuilder/field_resolution.jl` (`_deferred_kwarg_sql_type`), `src/value_repr.jl` (`_pg_interval_period`)
 - **Recorded**: 2026-12-04
 - **Severity**: behavior change. A `@range`/`@nrange` pair of two types now builds or is refused with a different

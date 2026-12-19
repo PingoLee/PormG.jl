@@ -1,6 +1,6 @@
 ## A `DateTimeField` string takes Django's `parse_datetime` grammar; SQLite reads stored timestamps by a fixed-width subset (#1927)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1927, #1929 ; `src/Models.jl` (`parse_timestamp_text`, `validate_timezone`, `read_zoned_timestamp`; `parse_zoned_timestamp`, `normalize_sqlite_datetime_string` removed), `src/models/fields.jl` (`normalize_datetime_default`), `src/Dialect.jl` (`_parse_sqlite_timestamp`), `src/migrations/introspection.jl` (`_parse_catalog_timestamp` removed)
 - **Recorded**: 2026-12-13
 - **Severity**: behavior change. A timestamp string that was refused is accepted, and some that were accepted are

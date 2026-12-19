@@ -1,6 +1,6 @@
 ## An `Interval` literal binds the period it wraps, and on PostgreSQL a quarter binds as months and a nanosecond as microseconds: a projected duration reads back as an interval (#1867, #1877)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1867, #1877 ; `src/value_repr.jl` (`_pg_interval_period`), `src/querybuilder/parameters.jl` (`_add_parameter_on`), `src/querybuilder/field_resolution.jl` (`_infer_parameter_sql_type`), `src/querybuilder/filter_pairs.jl`
 - **Recorded**: 2026-12-04
 - **Severity**: behavior change. A different value, or a different error, for a query that uses `Interval(…)` as a

@@ -1,6 +1,6 @@
 ## A `__@yyyy_mm` filter value with a trailing newline raises `InvalidValueError` under every operator (#1948)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1948 ; `src/Models.jl` (`format_yyyy_mm`)
 - **Recorded**: 2026-12-16
 - **Severity**: behavior change, a bug fix. A value that matched no row under `@in` (and under `=` on a

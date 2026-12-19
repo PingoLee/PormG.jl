@@ -1,6 +1,6 @@
 ## `DecimalField(default = …)` and a catalog decimal default hold an exact `Decimal`, not a `Float64` (#1955)
 
-- **Version**: Unreleased
+- **Version**: 0.12.0
 - **PormG ref**: #1955 ; `src/Models.jl` (`_decimal_of_text`, `format2decimal`), `src/models/fields.jl` (`DecimalField`, `_literal_default_hint`), `src/migrations/introspection.jl` (`_coerce_default`), `src/Dialect.jl` (`_format_default_sql_value`), `src/models/pg_array.jl` (`pg_array_element_value(::CDecimal, …)`), `src/column_ir.jl` (`LiteralDefault` `==` and hash), `src/migrations/runner.jl` (the plan file's schema fingerprint)
 - **Recorded**: 2026-12-17
 - **Severity**: behavior change. `field.default` on a `DecimalField` is a `Decimals.Decimal` where it was a `Float64`; a
@@ -58,6 +58,7 @@ Code that reads a decimal field's default as a `Float64`:
 
 ```
 grep -rn "\.default" --include=*.jl . | grep -i decimal
+grep -rnE '\.default::Float64|fields\[[^]]*\]\.default' --include=*.jl .
 ```
 
 ### Migrate your app

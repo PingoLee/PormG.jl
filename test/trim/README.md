@@ -578,6 +578,36 @@ builds run side by side. Its triggers are the workflow's, which include `ext/Por
 extension both SQLite jobs build. A change under `src/` that could break the trimmed write is checked
 by running the workflow by hand on the branch, or by the next nightly run.
 
+## The containers entry (#1971)
+
+`tables.jl` probes the containers an application keeps typed rows in instead of a `DataFrame`, on SQLite and the
+fixture's models (`tools/containers.jl`). Its run directory is seeded by `prep.jl`, then `prep_tables.jl`, which creates
+the scratch table `ResultCopy` and five results of the 2008 Brazilian Grand Prix beside the Monaco one `prep.jl` seeds.
+Every step runs, and the exit code is the first that failed (70 rows, 71 the `NamedTuple` read, 72 the column table, 73
+the `StructArray`, 74 the bulk writes):
+
+1. `list(ResultRow)`, the 2008 results as a `Vector` of a struct, filtered and sorted;
+2. the same read as `list(@NamedTuple{…})`, a Tables.jl row table as it is, equal row by row;
+3. `Tables.columntable` of the `NamedTuple` read, read off its columns. The same call over the struct rows prints its
+   own line, `columntable_struct`: in a trimmed binary it raises a `MethodError` in Tables.jl's row-to-column builder
+   (`_buildcolumns` over a `RefValue{Any}`), reproduced with Tables.jl alone. The workflow checks that line, so the day
+   Tables.jl's path trims it changes;
+4. `StructArray(rows)`: `filter` the winners, `sort` by driver from the last, a column, and `StructArrays.components`;
+5. `bulk_insert` into `ResultCopy` from a `Vector` of `NamedTuple`s, from its `Tables.columntable`, from its
+   `StructArray`, and from a `StructArray` of a struct (a `Vector` of a struct is not a Tables.jl table), each read back
+   with `list(T)`, compared, and emptied with `delete(allow_delete_all = true)`.
+
+The probe found one wall in PormG, fixed with it: the unfiltered delete read the collected query untyped
+(`_entry_query`, `_entry_unfiltered`, `src/querybuilder/deletion.jl`). StructArrays is a dependency of `test/trim/Project.toml` only. The
+`Trim (juliac)` workflow's `containers` job builds and runs it.
+
+```
+julia --project=test/trim test/trim/prep.jl run && julia --project=test/trim test/trim/prep_tables.jl run
+julia --project=test/trim test/trim/tables.jl run          # the JIT control
+cd build && JULIA_CPU_TARGET=native juliac --project ../test/trim --output-exe tables \
+  --trim=unsafe-warn --experimental ../test/trim/tables.jl 2>&1 | tee build.log
+```
+
 ## The MySQL variant
 
 `mysql/` builds the same app with MySQL.jl in place of SQLite, to measure the MySQL extension

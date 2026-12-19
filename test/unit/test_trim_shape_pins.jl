@@ -3279,7 +3279,7 @@ else
     @test !occursin("deepcopy(", del_src)
     # (Four calls since #1599 layer 7: `prepare_related_query` copies a parent's query in its `ObjectHandler` arm, and
     # its open arm makes the same call.)
-    @test count("_terminal_copy(", del_src) == 4 && occursin("work = _mutation_copy(key[:objct].object)", del_src)
+    @test count("_terminal_copy(", del_src) == 4 && occursin("work = _mutation_copy(_entry_query(key))", del_src)
     # `plan` and `run_plan` are defined before `run_deletions`, which calls them: defined after, each was captured
     # in a `Core.Box` and called by run-time dispatch on the boxed value.
     @test findfirst("    plan = function", del_src).start < findfirst("    run_deletions = function", del_src).start
@@ -3348,6 +3348,24 @@ else
     # `_collector_predicate` returns was untyped (the DELETE text built from it had no target).
     @test only(Base.return_types(QB._collector_predicate, (CP.SQLiteConnectionPool, Vector{Dict{Symbol, Union{String, PormG.SQLObjectHandler}}}))) ==
           Tuple{String, QB.SQLiteParameterizedQuery, String}
+    # #1971: a collected entry's query is read at its type (`_entry_query`), and whether it is unfiltered by one function
+    # (`_entry_unfiltered`). Read off the `Union{String, SQLObjectHandler}` entry inline (`keys[1][:objct].object.filter`,
+    # or `objct = keys[1][:objct]` then `objct.object.filter`), the `filter` read was a run-time `getproperty`, and an
+    # unfiltered `delete(allow_delete_all = true)` raised a `MethodError` in a trimmed image (the `tables.jl` entry's
+    # `bulk_from` step). Both inline forms are gone, and the function that reads `filter` has no dynamic call: inline,
+    # the same read shows `Base.getproperty(…, :filter)` here.
+    @test !occursin("[:objct].object", del_src) && !occursin("objct = keys[1][:objct]", del_src)
+    @test isdefined(QB, :_entry_unfiltered)
+    if isdefined(QB, :_entry_unfiltered)
+      entry_t = Dict{Symbol, Union{String, PormG.SQLObjectHandler}}
+      @test isempty(_dynamic_calls(QB._entry_unfiltered, (entry_t,)))
+      # The accessor itself, which `_build_entry` and the keyless path also read through: the pin above sees only its
+      # own IR, so a dynamic read inside `_entry_query` that was not inlined would pass it.
+      @test isempty(_dynamic_calls(QB._entry_query, (entry_t,)))
+      # The control: the inline read this replaced is dynamic, so the pin above can tell the two apart.
+      inline_read(k) = isempty(k[:objct].object.filter)
+      @test !isempty(_dynamic_calls(inline_read, (entry_t,)))
+    end
     # The affected-row count takes the statement's result unspecialized, and SQLite's `SELECT changes();` is read at
     # its row type; any other result (a stand-in pool's) takes the old read, in the open arm.
     @test all(m -> m.nospecialize != 0, methods(QB._affected_row_count)) && isdefined(QB, :_affected_rows_other)
@@ -7075,7 +7093,7 @@ else
       @test (P, PormG.backend_trim_roots(P)) == (P, ())
     end
     trim = joinpath(pkgdir(PormG), "test", "trim")
-    for entry in ("main.jl", "read.jl", "fail.jl", joinpath("mysql", "main.jl"), joinpath("postgres", "main.jl"))
+    for entry in ("main.jl", "read.jl", "fail.jl", "tables.jl", joinpath("mysql", "main.jl"), joinpath("postgres", "main.jl"))
       @test (entry, occursin("PormG.trim_entrypoints(", read(joinpath(trim, entry), String))) == (entry, true)
     end
     by_hand = String[]

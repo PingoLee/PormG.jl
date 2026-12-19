@@ -82,6 +82,16 @@ CarTelemetry::Models.ModelType = Models.Model(
   pit_ip = Models.GenericIPAddressField()
 )
 
-Models.@models Circuit Race PitStop Driver Constructor Result Season CarTelemetry
+# A scratch copy of `Result`'s columns with no foreign keys (#1971): the containers entry (`../tables.jl`) bulk-writes
+# into it from a `Vector` of `NamedTuple`s, a column table and a `StructArray`, reads each back and empties it. Only
+# `../prep_tables.jl` creates its table.
+ResultCopy::Models.ModelType = Models.Model(
+  resultid = Models.IDField(),
+  raceid = Models.IntegerField(),
+  driverid = Models.IntegerField(),
+  position = Models.IntegerField()
+)
+
+Models.@models Circuit Race PitStop Driver Constructor Result Season CarTelemetry ResultCopy
 
 end

@@ -153,7 +153,7 @@ jobs:
       - name: Instantiate the integration environment
         run: julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'
       - name: First-call trace guard
-        run: echo "negative control - the guard file is not run"
+        run: julia --project=test/integration test/unit/test_precompile_hints.jl
 
   # Prove the loading contract: `using PormG` works with NO SQL driver present, and a
   # backend operation raises the friendly "load the driver" error instead of a missing

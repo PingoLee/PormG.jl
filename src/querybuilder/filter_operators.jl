@@ -221,13 +221,15 @@ function _render_network_operator(v::SQLTypeOper, column::String,
   # caller's `@year` spelling nor a path to quote, so its refusal names the column it transforms and
   # quotes no path, rather than one the caller never wrote or the SQL it renders.
   col = _oper_column(v)
-  label, subject = if operand_field !== nothing
+  # Both `String` (#1966): `col.field` is an `AbstractString`, and a message interpolated from it was a run-time
+  # `string` call, which a trimmed image ran only while another refusal happened to compile the same signature.
+  label::Union{Nothing, String}, subject::String = if operand_field !== nothing
     field_label, field_label
   elseif isa(col, SQLTypeField) && isa(col.field, AbstractString)
-    col.field, col.field
+    String(col.field), String(col.field)
   elseif isa(col, SQLTypeField) && isa(col.field, SQLTypeFunction) &&
          isa(col.field.column, AbstractString)
-    nothing, "$(col.field.column), under a transform,"
+    nothing, string(String(col.field.column), ", under a transform,")
   else
     column, column
   end

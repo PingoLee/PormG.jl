@@ -8117,5 +8117,21 @@ else
     f = () -> box[]()
     @test !isempty(_dynamic_calls(f, ()))
   end
+
+  # #1966: the network lookups' refusal text (`_render_network_operator`) interpolated `label`, read off
+  #   `col.field::AbstractString`, into `"Error in filter '…__@…'"`. The trimmed fixture's `lookup_refusals` step then
+  #   raised `MissingCodeError` for `string(::String, ×5)` (exit 50 on SQLite, PostgreSQL and MySQL): the image had held
+  #   that specialization only because the old time-format refusal compiled it too, and #1966 rewrote that text. The
+  #   JIT's typed code shows the call as static either way, so this pins the source: `label` and `subject` are declared
+  #   `String`s and built from `String(…)`. Reverting the declaration rebuilt the failing binary (exit 50); with it the
+  #   binary exits 0.
+  @testset "the network lookups' refusal text is built from String locals (#1966)" begin
+    fo = read(joinpath(pkgdir(PormG), "src", "querybuilder", "filter_operators.jl"), String)
+    s = findfirst("function _render_network_operator(", fo)
+    @test s !== nothing
+    body = s === nothing ? "" : fo[first(s):last(findnext("\nend\n", fo, first(s)))]
+    @test occursin("label::Union{Nothing, String}, subject::String = if", body)
+    @test occursin("String(col.field), String(col.field)", body)
+  end
 end
 end  # inlining on (#1729)

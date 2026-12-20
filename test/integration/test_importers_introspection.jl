@@ -1332,6 +1332,98 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# A DecimalField default the column cannot hold: refused at declaration, the bounds converge, a hand-written one is
+# replaced by the plan and dropped by inspectdb (#1967)
+# What: `DecimalField(max_digits = 5, decimal_places = 2, default = "1.234")` (and `"1234.5"`) at declaration; a table of
+#   defaults on the bounds (`"999.99"`, `"-999.99"`, `"0.01"`, `"1.230"`) through plan → apply → read → replan; a table
+#   whose `DECIMAL(5,2)` column has a hand-written `DEFAULT 1.234` (the plan's own CREATE with `1.23` edited to
+#   `1.234`: no declaration can now produce it), read back, written as a model by inspectdb, and planned against a
+#   model that declares no default.
+# Expected: both declarations raise `FieldValidationError` on every engine; the bounds read back as declared and nothing
+#   is planned against the table just created. The hand-written default reads back with no warning, as `1.234` on
+#   PostgreSQL and SQLite, whose catalogs keep it, and as `1.23` on MySQL, whose catalog rounds it; inspectdb drops
+#   the `1.234` with its warning naming both bounds; the plan drops the default, after which nothing is planned.
+# Why: the declaration was accepted, so PostgreSQL and MySQL rounded the default when a row took it and SQLite stored it
+#   unscaled; on MySQL the catalog held `1.23`, the declaration `1.234`, and the plan re-emitted the `DEFAULT` on every
+#   run. A default no column holds is now refused where it is written, and one already on a column is still read, so
+#   the plan can take it away.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "A DecimalField default the column cannot hold is refused, the bounds converge, a hand-written one is replaced (#1967)" begin
+  pool = PormG.config[PORMG_DB_FOLDER].connections
+  M1967 = PormG.Models
+  tbl, hand = "pormg_it_1967", "pormg_it_1967_hand"
+  ddl(sql) = PormG.ConnectionPool.fetch(pool, sql)
+  drop1967!() = drop_scratch_tables!(pool, tbl, hand)
+  exact(text) = PormG.LiteralDefault(M1967.format2decimal(text))
+
+  # At declaration, on every engine. On main both were accepted, and on MySQL the plan below never converged.
+  @test_throws PormG.FieldValidationError M1967.DecimalField(max_digits = 5, decimal_places = 2, null = true, default = "1.234")
+  @test_throws PormG.FieldValidationError M1967.DecimalField(max_digits = 5, decimal_places = 2, null = true, default = "1234.5")
+
+  model1967 = M1967.Model(tbl; id = M1967.IDField(),
+    top   = M1967.DecimalField(max_digits = 5, decimal_places = 2, null = true, default = "999.99"),
+    low   = M1967.DecimalField(max_digits = 5, decimal_places = 2, null = true, default = "-999.99"),
+    cent  = M1967.DecimalField(max_digits = 5, decimal_places = 2, null = true, default = "0.01"),
+    trail = M1967.DecimalField(max_digits = 5, decimal_places = 2, null = true, default = "1.230"))
+  schema1967(name, model) = Dict{Symbol, Dict{Symbol, Union{Bool, PormG.PormGModel}}}(
+    Symbol(name) => Dict{Symbol, Union{Bool, PormG.PormGModel}}(:model => model, :exist => false))
+  settings1967 = (s = PormG.Configuration.Settings(); s.change_db = true; s)
+  plan1967(live; name = tbl, model = model1967) =
+    get(PormG.Migrations.get_migration_plan(live, schema1967(name, model), pool, settings1967; interactive = false), Symbol(name), [])
+  apply1967!(steps) = for (_, sql) in steps; foreach(ddl, split_statements(sql)); end
+  read1967(name) = only(PormG.Migrations.read_live_schema(pool; include_table = [name]))
+
+  drop1967!()
+  try
+    apply1967!(plan1967(PormG.Migrations.LiveTable[]))
+    live = read1967(tbl)
+    @test live.columns["top"].default == exact("999.99")
+    @test live.columns["low"].default == exact("-999.99")
+    @test live.columns["cent"].default == exact("0.01")
+    @test live.columns["trail"].default == exact("1.23")
+    # THE convergence assertion: nothing is planned against the table just created.
+    @test isempty(plan1967([live]))
+
+    # The hand-written default: the plan's CREATE for `DEFAULT 1.23`, its one `1.23` edited to `1.234`.
+    hand_model(; kw...) = M1967.Model(hand; id = M1967.IDField(),
+      fine = M1967.DecimalField(; max_digits = 5, decimal_places = 2, null = true, kw...))
+    create = join((sql for (_, sql) in plan1967(PormG.Migrations.LiveTable[]; name = hand, model = hand_model(default = "1.23"))), ";\n")
+    @test length(collect(eachmatch(r"(?<![0-9.])1\.23(?![0-9])", create))) == 1
+    foreach(ddl, split_statements(replace(create, r"(?<![0-9.])1\.23(?![0-9])" => "1.234")))
+    logs, read_back = Test.collect_test_logs() do
+      read1967(hand)
+    end
+    # The planner's reader keeps it, whatever the bounds: no warning, no drop.
+    @test isempty([r for r in logs if r.level == Logging.Warn])
+    # MySQL rounds a default to the column's scale in its catalog; PostgreSQL and SQLite keep what was written.
+    held = by_engine(postgres = "1.234", sqlite = "1.234", mysql = "1.23")
+    @test read_back.columns["fine"].default == exact(held)
+    # inspectdb writes a declaration, and no declaration carries 1.234: it drops it, naming both bounds.
+    ilogs, inspected = Test.collect_test_logs() do
+      PormG.Migrations.model_from_live(read_back, pool)
+    end
+    iwarned = [r for r in ilogs if r.level == Logging.Warn && get(Dict(r.kwargs), :column, nothing) == "fine"]
+    if held == "1.234"
+      @test inspected.fields["fine"].default === nothing
+      @test length(iwarned) == 1
+      @test occursin("(decimal_places = 2)", string(Dict(iwarned[1].kwargs)[:reason]))
+    else
+      @test inspected.fields["fine"].default == M1967.format2decimal("1.23")
+      @test isempty(iwarned)
+    end
+    # A model that declares no default: the plan takes the default away, then has nothing left to do.
+    replan = plan1967([read_back]; name = hand, model = hand_model())
+    @test !isempty(replan)
+    apply1967!(replan)
+    after = read1967(hand)
+    @test after.columns["fine"].default == PormG.NoDefault()
+    @test isempty(plan1967([after]; name = hand, model = hand_model()))
+  finally
+    drop1967!()
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # A declared time default with microseconds, and a date default in Django's shape, converge on every engine (#1954)
 # What: `TimeField(default = Time(9, 30, 0, 123, 456))`, `TimeField(default = "9:5")` and `DateField(default = "2024-1-5")`.
 #   Plan → apply → read → replan, the #1929 pattern, against the real catalog.

@@ -31,7 +31,9 @@ struct Dec1955MockMy <: PormG.PormGMySQL end
 const D1955 = Decimals.Decimal
 dec1955(s, c, q) = D1955(s, BigInt(c), q)
 text1955(d) = Models._pg_decimal_text(d)
-field1955(v) = Models.DecimalField(max_digits = 30, decimal_places = 10, default = v)
+# Wide enough for every default below (#1967 refuses a default past `decimal_places` or `max_digits - decimal_places`):
+# 34 fraction digits, and 26 whole ones for `big(10)^25`. These testsets are about reading the digits exactly.
+field1955(v) = Models.DecimalField(max_digits = 80, decimal_places = 40, default = v)
 raised1955(thunk) = try thunk(); nothing catch e; e end
 
 # What: the default each spelling a write takes stores, as a `Decimal`, and its digits.
@@ -77,7 +79,7 @@ end
 # Why: a catalog default read as a `Float64` against a declared `Decimal` would re-plan `SET DEFAULT` on every run;
 #   PostgreSQL prints a default at the column's scale (`1.50`), which must still be the declared `1.5`.
 @testset "the catalog reads a decimal default to the declared Decimal (#1955)" begin
-  ctype = CDecimal(30, 10)
+  ctype = CDecimal(80, 40)   # the declarations' width (`field1955`)
   for (catalog, declared) in ("12345678901234567890.123" => "12345678901234567890.123",
                               "0.1000000000000000055511151231257827" => "0.1000000000000000055511151231257827",
                               "1.50" => "1.5", "1.5000000000" => 1.5, "1000" => "1e3", "-0.25" => "-.25")

@@ -641,7 +641,7 @@ Django parameters are automatically converted to PormG equivalents:
 | `null=True` | `null=true` | Boolean conversion |
 | `blank=True` | `blank=true` | Boolean conversion |
 | `unique=True` | `unique=true` | Boolean conversion |
-| `default=value` | `default=value` | Value conversion — `True`/`False`/`None`, numbers, and one quoted string literal, including one written across a line continuation. A value written as a string but not readable as one (a concatenation, an f-string, a raw or triple-quoted literal), and a **call** (`uuid.uuid4()`, `Decimal('0.00')`), are kept verbatim as text and reported. See [String defaults](#String-defaults). |
+| `default=value` | `default=value` | Value conversion — `True`/`False`/`None`, numbers, and one quoted string literal, including one written across a line continuation. A value written as a string but not readable as one (a concatenation, an f-string, a raw or triple-quoted literal), and a **call** (`uuid.uuid4()`), are kept verbatim as text and reported; `Decimal('<text>')` on a `DecimalField` is the one call read as its value. See [String defaults](#String-defaults). |
 | `db_default=value` | `default=value` or `db_default="CURRENT_TIMESTAMP"` | A literal becomes `default`, `Now()` becomes `CURRENT_TIMESTAMP`, anything else is reported and not imported — see [Database defaults](#Database-defaults) |
 | `on_delete=CASCADE` | `on_delete=CASCADE` | Direct mapping |
 | `choices=[…]` | `choices=(…)` | List to tuple; also resolves `TextChoices`/`IntegerChoices` — see [Choices](#Choices) |
@@ -1139,16 +1139,21 @@ ref_code = Models.TextField(default="'a' + 'b'")
 This matters most on `CharField` without `choices` and on `TextField`, the two types that accept any
 string: every other field type also rejects the value at construction and reports that separately.
 
-**A call is reported too.** `default=uuid.uuid4()`, `default=Decimal('0.00')` and
-`default=os.getenv('X')` are values that exist only at runtime, so the source text is what gets
-stored — and on the two types above that string is *accepted*, which makes
-`DEFAULT 'uuid.uuid4()'` what a later `migrate()` would write:
+**A call is reported too.** `default=uuid.uuid4()` and `default=os.getenv('X')` are values that
+exist only at runtime, so the source text is what gets stored — and on the two types above that
+string is *accepted*, which makes `DEFAULT 'uuid.uuid4()'` what a later `migrate()` would write:
 
 ```julia
 # PormG: field 'x' on 'SeasonTicket' has `default=uuid.uuid4()`, a call the importer cannot evaluate —
 #   kept verbatim as text. The stored default is that source text, not the value the call returns.
 x = Models.TextField(default="uuid.uuid4()")
 ```
+
+One call has a known value: on a `DecimalField`, `default=Decimal('0.00')` or
+`default=decimal.Decimal("12.50")` with one string literal imports as that value (#1967), read by
+the same decimal reader as any `DecimalField` default and written canonically: `default="0"`, `default="12.5"`. A value past the field's
+`decimal_places` or `max_digits` is refused there and dropped with a warning and a marker.
+`Decimal(0.1)` (a float's binary value), `Decimal(x)` and a keyword argument stay calls, reported.
 
 The bare `default=uuid.uuid4` — the same name without the parentheses — is reported too, in slightly
 different words, because it is a different claim: a reference PormG cannot evaluate rather than a

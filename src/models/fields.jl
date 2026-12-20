@@ -2625,6 +2625,12 @@ function DecimalField(; kwargs...)
   if decimal_places > max_digits
     throw(_fielderr("DecimalField 'decimal_places' ($decimal_places) cannot be greater than 'max_digits' ($max_digits)"))
   end
+  # #1967: a default the column cannot hold is refused here, on every engine, rather than rounded by the engine when a
+  # row takes it (and, on MySQL, in its catalog, so the plan never converged).
+  if default isa Decimals.Decimal
+    reason = _decimal_default_bounds(default, max_digits, decimal_places)
+    reason === nothing || throw(_fielderr("Invalid default value for DecimalField: " * reason))
+  end
 
   return sDecimalField(
     verbose_name,

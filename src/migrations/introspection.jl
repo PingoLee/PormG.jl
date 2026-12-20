@@ -232,6 +232,9 @@ function _coerce_default(value, ctype::CanonicalType)
     value isa AbstractString && return Models.format2float64(value)
   elseif ctype isa CDecimal
     # #1955: the exact `Decimal` `DecimalField(default=)` holds, through its converter.
+    # #1967: not checked against the column's bounds. A hand-written `DEFAULT 1.234` on `DECIMAL(5,2)` is read as it
+    # is, so the planner sees it and replaces it with the declared default (or drops it); read as no default, it would
+    # stay on the column for good. `inspectdb` drops it, with its warning, because `DecimalField` refuses it.
     value isa Union{Real, AbstractString} && return Models.format2decimal(value)
   elseif ctype isa CBool
     # #1956: `BooleanField`'s converter, so the catalog takes the text a declaration takes.

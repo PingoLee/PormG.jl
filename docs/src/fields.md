@@ -1014,6 +1014,13 @@ value does (an optional sign, base-10 digits, an optional exponent: `"1.5e3"` is
 `DEFAULT` is rendered with every digit. A default read from the database is the same `Decimal`, so a
 declared default plans no `SET DEFAULT` on the next run.
 
+A default must fit the column, by the two bounds a write is checked against below: at most `decimal_places`
+digits after the point and at most `max_digits - decimal_places` before it (#1967). One that does not is refused
+at declaration with a `FieldValidationError` naming both, on every engine, rather than rounded by the engine when
+a row takes it: `DecimalField(max_digits = 5, decimal_places = 2, default = "1.234")` is refused, `"1.230"` is
+`1.23` and fits. A column whose catalog holds such a default (written by hand) is written by `inspectdb` without it,
+with a warning; `makemigrations` still reads it, and replaces it with the declared default or drops it.
+
 ```julia
 Race_prize::Models.ModelType = Models.Model(
     raceid = Models.IDField(),

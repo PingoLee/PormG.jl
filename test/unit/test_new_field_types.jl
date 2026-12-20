@@ -18,7 +18,7 @@ using UUIDs
 using JSON
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
-const QB = PormG.QueryBuilder
+import PormG.QueryBuilder as QB   # an import, as every unit file binds it: a `const` beside another file's import fails in a shard (#1960)
 
 # Mock Postgres Dialect for inspection
 struct MockPostgresNewFields <: PormG.PormGPostgres end

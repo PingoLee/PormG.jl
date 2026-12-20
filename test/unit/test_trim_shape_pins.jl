@@ -20,8 +20,8 @@
 # split moved 303 failures to 289: about forty scans in this file read optimized code, each its own way. Inlining is
 # on by default and stays on under `--code-coverage` and `-O0` (Julia 1.13: `Base.JLOptions().can_inline == 1`),
 # and no CI job turns it off, so with inlining off the file is skipped with a message (just before its testset).
-# Coverage still changes what is inlined in places: CI's run (`julia-runtest`, `--code-coverage=user`) passes the file,
-# while an LCOV tracefile run (`--code-coverage=<file>`, which instruments Base too) failed 16 pins in 8 testsets on
+# Coverage still changes what is inlined in places: CI's run before #1960 (`julia-runtest`, `--code-coverage=user`;
+# its shards now run without coverage, at -O0) passed the file, while an LCOV tracefile run (`--code-coverage=<file>`, which instruments Base too) failed 16 pins in 8 testsets on
 # the same main. Pin with the default flags or CI's.
 #
 # A pin is added when a trim row is fixed. Each one names the row and the issue.

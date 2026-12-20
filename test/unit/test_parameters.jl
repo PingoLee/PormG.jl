@@ -5,7 +5,7 @@ using Logging
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
 # The internal types are not exported, so we access them via PormG.QueryBuilder
-const QB = PormG.QueryBuilder
+import PormG.QueryBuilder as QB   # an import, as every unit file binds it: a `const` beside another file's import fails in a shard (#1960)
 
 @testset "Contextual Buckets Strategy (SQLite)" begin
     # 1. Initialize a positional parameter object (SQLite)

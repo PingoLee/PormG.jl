@@ -3,6 +3,9 @@ using PormG
 # Activate the LibPQ/SQLite weakdep extensions (the unit suite runs against SQLite
 # `:memory:`). See test/load_drivers.jl for why this is robust across env types.
 include(joinpath(@__DIR__, "load_drivers.jl"))
+# `@unit "<testset>" "unit/<file>.jl"` registers a unit file; `PORMG_TEST_SHARD=i/N` runs one of N
+# shards of them (#1960). See test/unit_shards.jl.
+include(joinpath(@__DIR__, "unit_shards.jl"))
 
 const HAS_AQUA = let available = false
     try
@@ -29,7 +32,8 @@ delete!(ENV, "PORMG_POSTGRES_DRIVER")
 const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
 
 @testset "PormG Unit Tests" begin
-    if HAS_AQUA
+    # Aqua is not a file: it runs in shard 1 only, so the shards together run it once.
+    if HAS_AQUA && UNIT_SHARD[1] == 1
         @testset "Aqua Quality Checks" begin
             # stale_deps is ON: every [deps]/[weakdeps] entry is genuinely used by the
             # package. Profiling tools (SnoopCompile, etc.) live in [extras], which Aqua's
@@ -66,405 +70,406 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     end
 
     # Unit tests that don't require a live database
-    @testset "Contextual Buckets (SQLite)" include("unit/test_parameters.jl")
-    @testset "Execution Returns (show_query)" include("unit/test_execution_show.jl")
-    @testset "Complex Query Patterns" include("unit/test_complex_queries.jl")
-    @testset "Many-to-Many Relationships" include("unit/test_many_to_many.jl")
-    @testset "Reverse-accessor Namespace (#396)" include("unit/test_reverse_accessor_namespace.jl")
-    @testset "Composite Uniqueness (unique_together #19)" include("unit/test_unique_constraints.jl")
-    @testset "Composite Indexes (Meta.indexes #347)" include("unit/test_indexes.jl")
-    @testset "Composite Index Diff (#161)" include("unit/test_composite_diff.jl")
-    @testset "Duplicate One-Column Indexes and Derived Names (#1341)" include("unit/test_duplicate_one_column_indexes.jl")
-    @testset "Unmanaged Models (managed = false #741)" include("unit/test_managed_models.jl")
-    @testset "Check Constraints (CheckConstraint #742)" include("unit/test_check_constraints.jl")
-    @testset "Shared-state Read/Copy Path (#43)" include("unit/test_shared_state_readpath.jl")
-    @testset "custom_join Copy Isolation (#112)" include("unit/test_custom_join_copy.jl")
-    @testset "ModelType deepcopy Shares (#157)" include("unit/test_model_deepcopy.jl")
-    @testset "Model Field Order (#544)" include("unit/test_model_field_order.jl")
-    @testset "cjoin_on Anchor-less Joins (#45)" include("unit/test_cjoin_on.jl")
-    @testset "cjoin_on / cjoin Resolve a Name Through the Declared Models (#1704)" include("unit/test_cjoin_declared_target_1704.jl")
-    @testset "Relation Targets After #1704: cjoin field, blank names, to-string refusals (#1879)" include("unit/test_relation_targets_1879.jl")
-    @testset "Joined Reference — Joined(alias, path) (#481)" include("unit/test_joined_reference.jl")
-    @testset "Operator SQL Generation" include("unit/test_operators.jl")
-    @testset "Columns Named Like a Lookup (#1030)" include("unit/test_lookup_named_columns.jl")
-    @testset "F/Joined Date Operands (#494)" include("unit/test_f_date_operands.jl")
-    @testset "A Duration as an Interval Value (#1553)" include("unit/test_duration_value_1553.jl")
-    @testset "Interval Arithmetic With No Meaning Is Refused (#1572)" include("unit/test_interval_meaningless_1572.jl")
-    @testset "A Month or a Year Scales by a Whole Number Only (#1576)" include("unit/test_calendar_scale_1576.jl")
-    @testset "A CTE Interval on the Right, and Bitwise on an Interval (#1581)" include("unit/test_interval_cte_bitwise_1581.jl")
-    @testset "A Function's Interval Kind Keeps Its Calendar Part (#1621)" include("unit/test_function_interval_calendar_1621.jl")
-    @testset "A Duration Literal's Recorded Kind Keeps Its Calendar Part (#1665)" include("unit/test_literal_interval_calendar_1665.jl")
-    @testset "An Interval Literal Binds the Period It Wraps, in Every Position (#1867)" include("unit/test_value_interval_bind_1867.jl")
-    @testset "Interval-literal Edges: a Quarter Case Default, a Mixed Range (#1871)" include("unit/test_interval_literal_edges_1871.jl")
-    @testset "SQLite Interval Ordering (#894)" include("unit/test_sqlite_interval_order.jl")
-    @testset "pormg_lower UDF (#78)" include("unit/test_pormg_lower_udf.jl")
-    @testset "LPad/RPad String Padding (#122)" include("unit/test_lpad_rpad.jl")
-    @testset "Substr (#1332)" include("unit/test_substr.jl")
-    @testset "Aggregate Fan-out Guard (#74)" include("unit/test_aggregate_fanout.jl")
-    @testset "Date Bucket Operator (yyyy_mm)" include("unit/test_date_bucket_operator.jl")
-    @testset "Sargable Date Range Rewrite (#352)" include("unit/test_sargable_date_range.jl")
-    @testset "Date/Time Function SQL Parity (#25)" include("unit/test_date_functions_sql.jl")
-    @testset "Cast / output_field Type Names (#696)" include("unit/test_cast_type_validation.jl")
-    @testset "Transform Ladder Parity (#562)" include("unit/test_transform_ladder_parity.jl")
-    @testset "Pattern Lookup on a Number Column (#1168)" include("unit/test_pattern_number_column.jl")
-    @testset "Pattern Lookup on a Temporal, Boolean or Binary Column (#1183)" include("unit/test_pattern_temporal_column.jl")
-    @testset "Concat Operands With No Single Text (#1027)" include("unit/test_concat_textless_operands.jl")
-    @testset "Zero Scale Through Arithmetic and Case (#1550)" include("unit/test_zero_scale_through_arithmetic.jl")
-    @testset "Divergent Casts And Concat Operands (#1028)" include("unit/test_cast_divergent_operands.jl")
-    @testset "Expression Update Into a Scaled DecimalField (#1279)" include("unit/test_update_decimal_scale.jl")
-    @testset "Expression Update Into a DecimalField Checks Its Width (#1330)" include("unit/test_update_decimal_width.jl")
-    @testset "Non-Number Expression Update Into a Numeric Field (#1297)" include("unit/test_update_non_number.jl")
-    @testset "Expression Refused by Every Writer but update (#1283)" include("unit/test_write_expression_refusal.jl")
-    @testset "Joined, Subquery and Value Written by update (#1320)" include("unit/test_update_set_expressions.jl")
-    @testset "An update Joins What It Says (#1430, #1431)" include("unit/test_update_join_semantics.jl")
-    @testset "A Non-Boolean Refused by a BooleanField (#1290)" include("unit/test_boolean_field_value.jl")
-    @testset "Mixed Temporal Operands Refused (#1200)" include("unit/test_temporal_mix_refusal.jl")
-    @testset "Abs/Floor/Ceil Over an Integer Keep It (#1147)" include("unit/test_integer_floor_ceil_abs.jl")
-    @testset "Deep FK Traversal (3 hops)" include("unit/test_deep_fk_traversal.jl")
-    @testset "Window Function SQL Generation" include("unit/test_window_functions.jl")
-    @testset "Window Frame Grammar (#713)" include("unit/test_window_frame_validation.jl")
-    @testset "Q/Qor on an Aggregate Alias (#692)" include("unit/test_q_aggregate_alias.jl")
-    @testset "Filter Expression Containing an Aggregate (#895)" include("unit/test_filter_aggregate_expression.jl")
-    @testset "Aggregate or Window in a Join ON Clause (#917)" include("unit/test_join_condition_aggregate.jl")
-    @testset "Scalar Subquery as a Filter Value (#926)" include("unit/test_subquery_filter_value.jl")
-    @testset "Right-side F in a Join Condition (#958)" include("unit/test_join_condition_rhs_f.jl")
-    @testset "Left Side of a Join Condition (#961)" include("unit/test_join_condition_lhs_prefix.jl")
-    @testset "Join-Condition Matrix (#977)" include("unit/test_join_condition_matrix.jl")
-    @testset "Join-Cardinality Matrix (#1002)" include("unit/test_join_cardinality_matrix.jl")
-    @testset "Join Path Ending at a Relation (#1134)" include("unit/test_join_path_relation_terminal.jl")
-    @testset "Expression-Kind Matrix (#1034)" include("unit/test_expression_kind_matrix.jl")
-    @testset "Function Result Rules (#1034)" include("unit/test_expression_kind_rules.jl")
-    @testset "One Refusal Point for an Uncast JSON Key (#1531)" include("unit/test_json_key_refusal_point.jl")
-    @testset "CTE Handle on the Left of a Comparison (#1529)" include("unit/test_cte_left_comparison.jl")
-    @testset "Formatter From the Type Walk (#1034)" include("unit/test_formatter_from_walk.jl")
-    @testset "MySQL Interval Alias Filter Binds Microseconds (#1456)" include("unit/test_mysql_interval_alias_filter.jl")
-    @testset "Extract EPOCH Is a Decimal (#1457)" include("unit/test_extract_epoch_type.jl")
-    @testset "Temporal Arithmetic in the Type Walk (#1034)" include("unit/test_temporal_arithmetic_kind.jl")
-    @testset "Untyped Operand Beside a Temporal Value (#1310)" include("unit/test_untyped_temporal_operand.jl")
-    @testset "Number Function Over a Duration Refused (#1324)" include("unit/test_math_over_duration_refused.jl")
-    @testset "Number Function Over a Date, a Time or a UUID Refused (#1387)" include("unit/test_math_over_date_refused.jl")
-    @testset "Computed Number Read Kind (#1121)" include("unit/test_computed_number_read_kind.jl")
-    @testset "CTE Column Field From Its Meaning (#1034)" include("unit/test_cte_column_field.jl")
-    @testset "One Join-Path Resolver (#977)" include("unit/test_join_resolver_single.jl")
-    @testset "Join-Condition Column Recorder (#985)" include("unit/test_join_column_recorder.jl")
-    @testset "Aggregate Flag Through Wrappers (#702)" include("unit/test_aggregate_flag_propagation.jl")
-    @testset "Bare Literal Function Operands (#705)" include("unit/test_function_literal_operands.jl")
-    @testset "Greatest/Least Skip NULL on SQLite (#844)" include("unit/test_greatest_least_null.jl")
-    @testset "SQLite Literal Binding, Never a BLOB (#721)" include("unit/test_sqlite_literal_binding.jl")
-    @testset "SQLite Materializes a Result as Tables.rowtable Did (#1599)" include("unit/test_sqlite_materialize.jl")
-    @testset "Dedicated Inspection API" include("unit/test_inspect_query.jl")
-    @testset "select_for_update(of = …) Targets (#169)" include("unit/test_select_for_update_of.jl")
-    @testset "SQL Pretty-printing (#48)" include("unit/test_sql_format.jl")
-    @testset "EXPLAIN (#48)" include("unit/test_explain_query.jl")
-    @testset "Reserved-word Columns via db_column (#317)" include("unit/test_reserved_word_fields.jl")
-    @testset "Model_to_str Identifier Sanitizing (#317)" include("unit/test_model_to_str_identifiers.jl")
-    @testset "Field-name Case Preservation (#57)" include("unit/test_field_name_case.jl")
-    @testset "Model-name Case (#300)" include("unit/test_model_name_case.jl")
-    @testset "Mixed-case Model Binding in Reverse Joins (#343)" include("unit/test_reverse_join_mixed_case_binding.jl")
-    @testset "Reverse and ManyToMany Join Promotion (#1367)" include("unit/test_reverse_join_promotion.jl")
-    @testset "db_column Authoritative (#50)" include("unit/test_db_column.jl")
-    @testset "db_column Join Keys at Depth ≥ 2 (#68)" include("unit/test_db_column_deep_joins.jl")
-    @testset "db_table Authoritative (#59)" include("unit/test_db_table.jl")
-    @testset "Identifier Quoting Partition (#394)" include("unit/test_identifier_quoting.jl")
-    @testset "Unresolved ForeignKey Target Is Never Guessed (#388)" include("unit/test_fk_unresolved_target.jl")
-    @testset "SQLite Alignment Verification" include("unit/test_alignment_sqlite.jl")
-    @testset "Nested-render Parameter Alignment (#432)" include("unit/test_parameter_alignment_nested.jl")
-    @testset "Projection Name Collapse and Refusal (#441)" include("unit/test_projection_names.jl")
-    @testset "Projections Wider Than 60 (#1335)" include("unit/test_wide_projection.jl")
-    @testset "Multi-path Cascade Delete Alignment (#452)" include("unit/test_delete_multipath_alignment.jl")
-    @testset "Deletion Collector Traversal (#459)" include("unit/test_delete_collector_traversal.jl")
-    @testset "Mutation Fence Shape (#765)" include("unit/test_mutation_fence_shape.jl")
-    @testset "Delete Root Keys (#1342)" include("unit/test_delete_root_keys.jl")
-    @testset "Delete Root Own Table (#1370)" include("unit/test_delete_root_own_table.jl")
-    @testset "CTE Ergonomics F() Reference (#44)" include("unit/test_cte_ergonomics.jl")
-    @testset "CTE Columns Are Projection Aliases (#376)" include("unit/test_cte_db_column.jl")
-    @testset "A CTE join_field Path Raises What Went Wrong (#1870)" include("unit/test_cache_join_errors_1870.jl")
-    @testset "CTE Reference Namespace (#444/#431/#434)" include("unit/test_cte_reference.jl")
-    @testset "Relation Alias Namespace (#474/#447/#424)" include("unit/test_relation_alias_namespace.jl")
-    @testset "Memo Access Interface (#478)" include("unit/test_memo_interface.jl")
-    @testset "Render Scope Interface (#932)" include("unit/test_render_scope.jl")
-    @testset "F Comparison Immutability (#457)" include("unit/test_f_expression_immutability.jl")
-    @testset "Node Admission Invariant (#533)" include("unit/test_node_admission.jl")
-    @testset "OuterRef Inside Scalar Functions and Window Columns (#535)" include("unit/test_outer_ref_in_functions.jl")
-    @testset "OP Over a Function Column (#537)" include("unit/test_op_function_column.jl")
-    @testset "Column Expressions in Value Slots (#808)" include("unit/test_expression_kwarg_slots.jl")
-    @testset "Column Expressions on Value-Shaped Lookups (#811/#793)" include("unit/test_column_rhs_lookups.jl")
-    @testset "CTE Table Names & Alias Reservation (#479/#480)" include("unit/test_cte_table_name_and_alias_reservation.jl")
-    @testset "Nested CTE in subqueries (#433, #1292)" include("unit/test_nested_cte_guard.jl")
-    @testset "NotExists(q): the negated Exists, an anti-join that is not NOT IN (#1907)" include("unit/test_not_exists_1907.jl")
-    @testset "JSON Path Lookups (#27)" include("unit/test_json_lookups.jl")
-    @testset "JSON Containment Operators (#27)" include("unit/test_json_operators.jl")
-    @testset "Field Validation and Operations" include("unit/test_field_validation_and_operations.jl")
-    @testset "Formatters Accept Any AbstractString (#598)" include("unit/test_formatter_abstractstring.jl")
-    @testset "A Caller's Value Is Parsed With ASCII Digits Only (#1898)" include("unit/test_ascii_digit_regexes_1898.jl")
-    @testset "Text Values: Refuse Floats, Any Integer Width (#860)" include("unit/test_text_value_types.jl")
-    @testset "Dialect and Builder Accept Any AbstractString (#602)" include("unit/test_dialect_abstractstring.jl")
-    @testset "Backend Capability Table (#1129)" include("unit/test_capability_table.jl")
-    @testset "Engine Branches Are Reviewed (#1129)" include("unit/test_engine_branches.jl")
-    @testset "Concrete Types Ratchet (#1346)" include("unit/test_type_ratchet.jl")
-    @testset "Trim Shape Pins (#1599)" include("unit/test_trim_shape_pins.jl")
-    @testset "The Located Refusal and the Array Element Path, Typed, Equal the Old Code (#1844)" include("unit/test_trim_phase_close_1844.jl")
-    @testset "The Pool Through the Terminals (#1693)" include("unit/test_terminal_pool_barrier.jl")
-    @testset "Configuration Read At Run Time (#1606)" include("unit/test_image_build_config.jl")
-    @testset "Engine Facts Have No Fallback (#1129)" include("unit/test_engine_facts.jl")
-    @testset "Meaning Departures Classify Every Backend (#1170)" include("unit/test_meaning_departures.jl")
-    @testset "Constructor Surface Accepts Any AbstractString (#603)" include("unit/test_constructor_abstractstring.jl")
-    @testset "Numeric default= and Integer Widths (#614)" include("unit/test_numeric_default_and_widths.jl")
-    @testset "default= Converter Return Contract (#631)" include("unit/test_default_converter_contract.jl")
-    @testset "A Refused default= Names the Converter's Reason (#1968)" include("unit/test_default_reason_1968.jl")
-    @testset "A DecimalField Default the Column Cannot Hold Is Refused (#1967)" include("unit/test_decimal_default_bounds_1967.jl")
-    @testset "Typed Exceptions on Query Surface (#197)" include("unit/test_typed_exceptions.jl")
-    @testset "Semantic Error Taxonomy (#231)" include("unit/test_error_taxonomy.jl")
-    @testset "UsageError: the Umbrella for a Refused Call (#1238)" include("unit/test_usage_error.jl")
-    @testset "Database-error Boundary (#268)" include("unit/test_database_error_boundary.jl")
-    @testset "Error-contract Drift Guard (#239)" include("unit/test_docs_error_type_drift.jl")
-    @testset "Documented Error Types (#239)" include("unit/test_docs_error_types.jl")
-    @testset "Kernel Layering" include("unit/test_kernel_layering.jl")
-    @testset "No joinpath Splat in src/ (#1649)" include("unit/test_joinpath_splat_1649.jl")
-    @testset "Documented Test Commands (#624)" include("unit/test_documented_commands.jl")
-    @testset "Every Unit File Loads Its Drivers (#1658)" include("unit/test_unit_files_load_drivers.jl")
-    @testset "Only the Seeder Empties a Seeded F1 Table (#1764)" include("unit/test_seeded_fixture_deletes.jl")
-    @testset "Integration Files Load the Bulk Scratch Helpers They Use (#1783)" include("unit/test_bulk_scratch_guards.jl")
-    @testset "DateTime UTC Canonicalization (#79)" include("unit/test_datetime_canonicalization.jl")
-    @testset "Value Representation Table (#564)" include("unit/test_value_repr_table.jl")
-    @testset "Read Value Coercion (#564)" include("unit/test_read_value_coercion.jl")
-    @testset "SQLite numeric(p, s) Applied On Read (#1110)" include("unit/test_sqlite_decimal_overflow_1110.jl")
-    @testset "Value Representation Property (#564)" include("unit/test_value_repr_property.jl")
-    @testset "Column-wise Row Read (#1073)" include("unit/test_list_raw_columnwise_1073.jl")
-    @testset "Typed read: list(T) / first(T) / get(T) (#1352)" include("unit/test_typed_read_1352.jl")
-    @testset "getproperty overloads infer for a literal name (#1615)" include("unit/test_getproperty_inference_1615.jl")
-    @testset "Typed read decodes where the result is concrete (#1605)" include("unit/test_typed_read_decoder_1605.jl")
-    @testset "Untyped read keeps the old rows and error order (#1599 layer 6)" include("unit/test_untyped_read_order_1599.jl")
-    @testset "A projection is copied one level, per concrete type (#1612)" include("unit/test_projection_copy_1612.jl")
-    @testset "Function renderer options are typed and refuse a wrong type (#1610)" include("unit/test_fn_options_1610.jl")
-    @testset "Names chosen at run time dispatch through generated branches (#1611)" include("unit/test_named_dispatch_1611.jl")
-    @testset "Read terminals copy the handler once (#1589)" include("unit/test_read_path_one_copy_1589.jl")
-    @testset "The build writes nothing into the handler (#1624, #1625)" include("unit/test_build_writes_nothing_1624.jl")
-    @testset "Typed read decodes driver columns into T (#1544)" include("unit/test_typed_read_columns_1544.jl")
-    @testset "show_query = :struct: the struct a typed read needs (#1632)" include("unit/test_show_query_struct.jl")
-    @testset "Query as a Tables.jl Source (#1344)" include("unit/test_tables_source.jl")
-    @testset "No DataFrames or CSV in PormG; Internal Reads Use Rows (#1344)" include("unit/test_internal_rows_1344.jl")
-    @testset "Bulk Writers Take Any Tables.jl Table (#1344)" include("unit/test_bulk_tables_input_1344.jl")
-    @testset "Migrations applied_at Canonical Form (#570)" include("unit/test_migrations_applied_at.jl")
-    @testset "Migration History Writes Bind Values (#846)" include("unit/test_migration_history_binding.jl")
-    @testset "Reload Regressions" include("unit/test_reload.jl")
-    @testset "Plain Model Binding Warning (#1664)" include("unit/test_plain_model_binding_warning.jl")
-    @testset "Declared Model Set (#1602)" include("unit/test_declared_model_set.jl")
-    @testset "set_models by Key (#1606)" include("unit/test_set_models_key.jl")
-    @testset "JIT-only Reload and Include (#1608)" include("unit/test_jit_only_paths.jl")
-    @testset "Closed Field Set (#1604)" include("unit/test_closed_field_set.jl")
-    @testset "Configuration API" include("unit/test_configuration_api.jl")
-    @testset "Connection-String Redaction (#649)" include("unit/test_redact_secret.jl")
-    @testset "bulk_update Column Scope" include("unit/test_bulk_update_column_scope.jl")
-    @testset "Bulk Default-Fill Scope (#331)" include("unit/test_bulk_default_fill_scope.jl")
-    @testset "Bulk Fill-Column Collision (#335)" include("unit/test_bulk_fill_column_collision.jl")
-    @testset "Bulk No-Mutation Contract (#132)" include("unit/test_bulk_no_mutation.jl")
-    @testset "Bulk Parameter-Limit Chunking (#84)" include("unit/test_bulk_param_limit.jl")
-    @testset "bulk_update Per-Chunk Parameters (#73)" include("unit/test_bulk_update_chunk_parameters.jl")
-    @testset "bulk_update Handler Scope (#665)" include("unit/test_bulk_update_handler_scope.jl")
-    @testset "update() values() Projection (#668)" include("unit/test_update_values_projection.jl")
-    @testset "bulk_insert ON CONFLICT (#123)" include("unit/test_bulk_on_conflict.jl")
-    @testset "Bulk Row Counts (#670)" include("unit/test_bulk_row_counts.jl")
-    @testset "Bulk Copy Cell Errors (#869)" include("unit/test_bulk_copy_cell_errors.jl")
-    @testset "Bulk Copy Stream (#1344)" include("unit/test_bulk_copy_stream.jl")
-    @testset "Bulk Write Cell Errors (#875)" include("unit/test_bulk_write_cell_errors.jl")
-    @testset "A Ctrl-C While a Bulk Frame Is Formatted Leaves PormG Bare (#1866)" include("unit/test_bulk_interrupt_bare_1866.jl")
-    @testset "A NUL in a String Value Is Refused (#951)" include("unit/test_nul_in_string_values.jl")
-    @testset "Refusal Keeps an Explicit conn (#960)" include("unit/test_fetch_explicit_conn_refusal.jl")
-    @testset "A Passed conn Is Borrowed (#970)" include("unit/test_conn_ownership.jl")
-    @testset "A Refusal Never Prints the Value (#971)" include("unit/test_refusal_no_value.jl")
-    @testset "A Database Error Never Prints the Value (#984, #987)" include("unit/test_error_text_no_value.jl")
-    @testset "A NUL in a JSONField Value Is Refused (#954)" include("unit/test_json_nul_escape.jl")
-    @testset "A JSON Container Is Written by PormG's Walk, With JSON.jl's Bytes (#1737)" include("unit/test_json_container_writer_1737.jl")
-    @testset "bulk_insert returning= (#671)" include("unit/test_bulk_returning.jl")
-    @testset "bulk_insert returning = T (#1836)" include("unit/test_bulk_returning_typed_1836.jl")
-    @testset "PostgreSQL Bulk Column Arrays (#672)" include("unit/test_bulk_pg_unnest.jl")
-    @testset "Single-row Writers Refuse a Collection (#712)" include("unit/test_single_row_collection_value.jl")
-    @testset "validate_value Agrees with the Write Path (#1239)" include("unit/test_validate_value.jl")
-    @testset "update_or_create (#30)" include("unit/test_update_or_create.jl")
-    @testset "Fluent parity: get_or_create/last/aggregate/page (#208, #272)" include("unit/test_fluent_parity_208.jl")
-    @testset "create() returns PormGRow (#166)" include("unit/test_create_returns_pormgrow.jl")
-    @testset "The Insert's Read-Back Decodes as It Reads (#1599)" include("unit/test_insert_read_back_decoder.jl")
-    @testset "A Timestamp in PormG's Text Is Parsed at Concrete Types (#1599)" include("unit/test_timestamp_parser.jl")
-    @testset "bulk_insert's Typed Walks Return What They Replace (#1599)" include("unit/test_bulk_insert_trim_1694.jl")
-    @testset "Bulk-Write Validation Decides Each Column's Value Check Once (#1859)" include("unit/test_bulk_validator_per_column_1859.jl")
-    @testset "A Server Result Decodes as create Read It (#1599)" include("unit/test_server_write_trim_1614.jl")
-    @testset "A Comparison Filter and an order_by Render as Before (#1599)" include("unit/test_read_filters_trim_1599.jl")
-    @testset "The Bulk Error Pass Names the Same Cell (#1599)" include("unit/test_bulk_refusal_trim_1694.jl")
-    @testset "bulk_insert on the Servers Reads and Counts as Before (#1614)" include("unit/test_server_bulk_trim_1614.jl")
-    @testset "The Common Filter Lookups Bind as Before (#1599)" include("unit/test_read_lookups_trim_1599.jl")
-    @testset "A Comparison Against an Expression Renders as Before (#1599)" include("unit/test_read_exprs_trim_1599.jl")
-    @testset "A Function Read Answers as Before (#1599)" include("unit/test_read_functions_trim_1599.jl")
-    @testset "A Subquery Read Answers as Before (#1599)" include("unit/test_read_subqueries_trim_1599.jl")
-    @testset "A Join, CTE and Window Read Answers as Before (#1599)" include("unit/test_read_joins_trim_1599.jl")
-    @testset "A Cascading Delete Plans as Before (#1599, #1694)" include("unit/test_cascade_delete_trim_1694.jl")
-    @testset "The Upsert-Shaped Writes Write as Before (#1599, #1694)" include("unit/test_upsert_writes_trim_1694.jl")
-    @testset "atomic Answers as Its Vararg Form Did (#1599)" include("unit/test_atomic_callee_trim_1599.jl")
-    @testset "A CTE Body's Typed Copy Renders and Isolates as deepcopy Did (#1599)" include("unit/test_tree_copy_trim_1599.jl")
-    @testset ".copy() and a Filled Insert Map, Typed, Render and Isolate as deepcopy Did (#1684)" include("unit/test_typed_copy_1684.jl")
-    @testset "A Reverse Many-to-Many Hop Reads the Recorded Model (#1689)" include("unit/test_m2m_recorded_model_1689.jl")
-    @testset "A Filter on an Aggregate Alias, Typed, Formats and Binds as Before (#1846)" include("unit/test_trim_having_1846.jl")
-    @testset "A Filter on a Projection Alias Renders and Binds as Recorded (#1846)" include("unit/test_having_alias_matrix_1846.jl")
-    @testset "A Filter Value No Number Formatter Takes Is Refused as a Type Mismatch (#1851)" include("unit/test_filter_unformattable_number_1851.jl")
-    @testset "A nothing/missing Filter Value Is the NULL Test, an Unsupported Value Is Refused, a Range Tuple Promotes (#1878)" include("unit/test_filter_null_values_1878.jl")
-    @testset "NULL Takes No Part in @in/@nin; update_or_create Refuses a NULL Lookup (#1885)" include("unit/test_null_in_membership_1885.jl")
-    @testset "A Quarter Binds as Three Months and a Nanosecond as Microseconds on PostgreSQL, One Table Decides (#1877)" include("unit/test_quarter_interval_1877.jl")
-    @testset "PostgreSQL Refuses a Sub-Microsecond Duration in Filters, Strings and Date Arithmetic (#1886)" include("unit/test_pg_submicrosecond_1886.jl")
-    @testset "A TimeField Filter Value Passes the Write's Time Rule and Binds the Text a Write Stores (#1904)" include("unit/test_time_filter_1904.jl")
-    @testset "SQLite Reads Back Every Time a Write Can Store (#1910)" include("unit/test_sqlite_time_read_1910.jl")
-    @testset "A DecimalField Default Is the Exact Decimal Its Text Spells, Read Alike by the Catalog and Array Elements (#1955)" include("unit/test_decimal_default_1955.jl")
-    @testset "DateField and TimeField Text Follows Django's parse_date and parse_time on Every Path (#1954)" include("unit/test_date_time_grammar_1954.jl")
-    @testset "A Boolean's Text Has One Reading; an IP Address Piece Ends at z (#1956)" include("unit/test_boolean_inet_text_1956.jl")
-    @testset "A Literal on the Left of an F, Joined, CTE or Function Comparison Is the Right-Hand Form, Mirrored (#1908)" include("unit/test_f_literal_left_1908.jl")
-    @testset "The Write Residue Writes as Before (#1599, #1694)" include("unit/test_write_residue_trim_1694.jl")
-    @testset "The Bulk Upsert Paths and the Render's Build Call Answer as Before (#1599, #1694)" include("unit/test_bulk_upsert_trim_1694.jl")
-    @testset "The App's Read Shapes Answer as Before (#1599)" include("unit/test_app_reads_trim_1599.jl")
-    @testset "count() and the Raw SQLite Bind Answer as Before (#1599)" include("unit/test_app_terminals_trim_1599.jl")
-    @testset "An Empty RETURNING and an Unknown columns= Field Raise Typed Errors (#1694)" include("unit/test_app_writes_trim_1694.jl")
-    @testset "exists(), the Lookup Refusals and Q/Qor from 32 Arguments Answer as Before (#1599)" include("unit/test_trim_followups_1599.jl")
-    @testset "bulk_update Renders and Refuses as Recorded; an Empty SET Is Refused (#1841)" include("unit/test_bulk_update_matrix_1841.jl")
-    @testset "The JSON, Array and Network Lookups Bind as Recorded (#1599)" include("unit/test_lookup_bind_matrix_1599.jl")
-    @testset "A row read looks the stored key up first (#1592)" include("unit/test_row_lookup_fast_path_1592.jl")
-    @testset "ORDER BY NULL Placement (#75)" include("unit/test_order_by_nulls.jl")
-    @testset "SQLOrder Orientation Whitelist (#77)" include("unit/test_sqlorder_orientation.jl")
-    @testset "ORDER BY Join Emission (#404)" include("unit/test_order_by_joins.jl")
-    @testset "_query_select prints into the caller's buffer (#1594)" include("unit/test_query_select_buffer_1594.jl")
-    @testset "Typed Join Rows (#487)" include("unit/test_join_rows.jl")
-    @testset "ORDER BY a values() Alias (#423)" include("unit/test_order_by_alias.jl")
-    @testset "Aggregate/Window ORDER BY Term Not Grouped (#1115)" include("unit/test_order_by_aggregate_group.jl")
-    @testset "ORDER BY a Labelled Term Renders What It Holds (#1138)" include("unit/test_order_by_named_expression.jl")
-    @testset "PG Migration Fixture Isolated + Credential-free (#36)" include("unit/test_migration_pg_fixture.jl")
-    @testset "Pool Exhaustion Typed Error (#37)" include("unit/test_connection_pool_timeout.jl")
-    @testset "Connect-Failure Fast-Fail Typed Error (#72)" include("unit/test_connection_pool_connect_error.jl")
-    @testset "PostgreSQL Driver Is a Property of the Pool (#785)" include("unit/test_postgres_driver_seam.jl")
-    @testset "Postgres.jl Driver Extension (#788)" include("unit/test_postgres_ext.jl")
-    @testset "MySQL Driver Extension, Phase 1 (#1130)" include("unit/test_mysql_ext.jl")
-    @testset "A Statement's Task Is in the Caller's Threadpool (#1577)" include("unit/test_statement_threadpool.jl")
-    @testset "Writes Return the Declared Columns, Never * (#1490)" include("unit/test_write_returning_columns.jl")
-    @testset "Driver Internals the Extensions Read Are Pinned (#1494)" include("unit/test_driver_internals.jl")
-    @testset "LibPQ Reads a Negative Fractional Interval Exactly (#1568)" include("unit/test_libpq_interval_sign_1568.jl")
-    @testset "MySQL Query Builder, Phase 2a Reads (#1130)" include("unit/test_mysql_render.jl")
-    @testset "MySQL Migrations, Phase 4a (#1130, #1268)" include("unit/test_mysql_migrations.jl")
-    @testset "close_pool! Skips Non-pool Mocks (#147)" include("unit/test_close_pool_mock_skip.jl")
-    @testset "close_pool! Drains Leases, Closes Outside the Lock (#47)" include("unit/test_close_pool_drain.jl")
-    @testset "Discard Never Double-Closes a Taken-Out Handle (#585)" include("unit/test_discard_not_found_close.jl")
-    @testset "SQLite Pool + Async Worker Soak; Renewed-Handle Release (#128)" include("unit/test_sqlite_pool_soak.jl")
-    @testset "SQLite `:memory:` Pool Guards (#545)" include("unit/test_sqlite_memory_pool.jl")
-    @testset "Module Init & atexit Cleanup (#203)" include("unit/test_module_init.jl")
-    @testset "Failed Rollback → Connection Renewed/Discarded (#71)" include("unit/test_transaction_rollback_renewal.jl")
-    @testset "No Lost-Connection Retry Inside Transactions (#138)" include("unit/test_fetch_retry_transaction.jl")
-    @testset "Lost-Connection Retry Only When the Statement Never Ran (#1042)" include("unit/test_fetch_retry_safety.jl")
-    @testset "Transaction Context Scoped To Its Own Pool (#831)" include("unit/test_tx_context_pool_scope.jl")
-    @testset "Task Outliving Its Transaction Block (#839)" include("unit/test_tx_context_leaked_task.jl")
-    @testset "Abandoned Await Never Releases a Dirty Connection (#315)" include("unit/test_await_result_interrupt.jl")
-    @testset "Ctrl-C Reaches an Await While the Statement Runs (#1512)" include("unit/test_await_interrupt_delivery.jl")
-    @testset "Interrupted Transaction / Advisory Lock Recovers Its Connection (#322)" include("unit/test_transaction_interrupt.jl")
-    @testset "A Ctrl-C Leaves PormG as a Bare InterruptException (#1723)" include("unit/test_interrupt_bare_1723.jl")
-    @testset "Failed COMMIT Holds Conn Until Rollback (#139)" include("unit/test_commit_failure_release.jl")
-    @testset "Direct-Handoff Pool Wait (#124)" include("unit/test_connection_pool_handoff.jl")
-    @testset "Connect Runs Off the Pool Lock (#1540)" include("unit/test_connection_pool_connect_off_lock.jl")
-    @testset "An Idle MySQL Slot Is Pinged Before Use (#1548)" include("unit/test_connection_pool_idle_validation.jl")
-    @testset "Idle-Reaping + Max-Lifetime Pool (#125)" include("unit/test_connection_pool_reaping.jl")
-    @testset "Pool Stats Snapshot (#127)" include("unit/test_connection_pool_stats.jl")
-    @testset "Connection-Leak Detection (#127)" include("unit/test_connection_pool_leak.jl")
-    @testset "Pool Liveness After a Server-Side Kill (#442)" include("unit/test_connection_pool_liveness.jl")
-    @testset "No Decision Keys on a Localized Server Message (#1010)" include("unit/test_localized_server_text.jl")
-    @testset "Savepoint Naming (#26)" include("unit/test_savepoint_naming.jl")
-    @testset "Sequence Sync (Postgres + SQLite)" include("unit/test_sequence_sync.jl")
-    @testset "Sequence Resync as an Operation (#358)" include("unit/test_resync_sequences.jl")
-    @testset "Introspection PK Guards" include("unit/test_introspection_guards.jl")
-    @testset "Physical-column Identity (#325)" include("unit/test_column_equivalence.jl")
-    @testset "Canonical Column IR (#507)" include("unit/test_column_spec.jl")
-    @testset "db_default: a declarable expression DEFAULT (#496)" include("unit/test_db_default.jl")
-    @testset "Live schema readers compile to ColumnSpec (#522)" include("unit/test_live_schema_reader.jl")
-    @testset "Key Type Round Trip (#408/#409/#417)" include("unit/test_key_type_round_trip.jl")
-    @testset "OneToOneField Row Paths (#418)" include("unit/test_one_to_one_row_paths.jl")
-    @testset "Self-Heal Key Inference" include("unit/test_self_heal_inference.jl")
-    @testset "Dynamic Connections Refuse Folder Work (#683)" include("unit/test_dynamic_folder_refusal.jl")
-    @testset "Connect-key Resolution (#550)" include("unit/test_connect_key_resolution.jl")
-    @testset "load(…; root): short keys without cd (#857)" include("unit/test_load_root.jl")
-    @testset "Registry Public API (#1229)" include("unit/test_registry_api.jl")
-    @testset "precompile_queries (#1945)" include("unit/test_precompile_queries_1945.jl")
-    @testset "What an Offline Key Can Reach (#1466)" include("unit/test_offline_key_reach.jl")
-    @testset "Host-Library Primitives (#1230)" include("unit/test_host_primitives.jl")
-    @testset "Bootstrap Ergonomics (#1232)" include("unit/test_bootstrap_ergonomics.jl")
-    @testset "Swallowed Errors (#1668)" include("unit/test_swallowed_errors.jl")
-    @testset "Ignore-Tables Registry" include("unit/test_ignore_tables_registry.jl")
-    @testset "New Field Types (UUID, URL, Slug, JSON)" include("unit/test_new_field_types.jl")
-    @testset "Network Address Fields (#28)" include("unit/test_network_address_fields.jl")
-    @testset "Array Field (#28)" include("unit/test_array_field.jl")
-    @testset "Array Field Lookups (#28)" include("unit/test_array_lookups.jl")
-    @testset "Full-Text Search (#31)" include("unit/test_full_text_search.jl")
-    @testset "Generated columns in the migration engine (#1032)" include("unit/test_generated_columns.jl")
-    @testset "PostgreSQL server versions below 11 (#1162)" include("unit/test_pg_server_versions.jl")
-    @testset "UUIDField Pattern Lookups (#902)" include("unit/test_uuid_pattern_lookups.jl")
-    @testset "Field Kwargs Equivalence (#260)" include("unit/test_field_kwargs_equivalence.jl")
-    @testset "Unaccepted Field Keywords (#1333)" include("unit/test_field_unaccepted_kwargs.jl")
-    @testset "IDField Identity Keyword (#1334)" include("unit/test_idfield_identity_keyword.jl")
-    @testset "IDField(generated = false) On Every Engine (#1393)" include("unit/test_idfield_generated_key.jl")
-    @testset "Django Model Importer" include("unit/test_import_django_models.jl")
-    @testset "Django Multi-App Project Importer (#346)" include("unit/test_import_django_project.jl")
-    @testset "Django Custom Field Classes (#1041)" include("unit/test_import_django_field_subclass.jl")
-    @testset "Django db_default Translation (#1469)" include("unit/test_import_django_db_default.jl")
-    @testset "Schema Importers (key resolution)" include("unit/test_importers.jl")
-    @testset "inspectdb include_views (#767)" include("unit/test_import_views.jl")
-    @testset "Discard Pending Migration" include("unit/test_discard_pending_migration.jl")
-    @testset "makemigrations: no stale pending plan (#727)" include("unit/test_makemigrations_stale_pending.jl")
-    @testset "makemigrations: plan against any models file (#736)" include("unit/test_makemigrations_models_file.jl")
-    @testset "makemigrations: a failed schema read raises (#1018)" include("unit/test_makemigrations_read_failure.jl")
-    @testset "status(): a failed live-table read is a drift signal (#1076)" include("unit/test_status_drift_read_failure.jl")
-    @testset "Lossy ALTERs: classified from the delta, pre-checked against the rows (#803)" include("unit/test_lossy_alters.jl")
-    @testset "Positive Integer Fields CHECK" include("unit/test_positive_small_integer_check.jl")
-    @testset "BinaryField Byte Storage (#296)" include("unit/test_binary_field_bytes.jl")
-    @testset "alter_field Constraint DROPs (#283, #284)" include("unit/test_alter_field_constraint_drops.jl")
-    @testset "Error Message ANSI (TTY-aware)" include("unit/test_error_message_ansi.jl")
-    @testset "SQLite Advisory-Lock Signalling (#277)" include("unit/test_advisory_lock_sqlite.jl")
-    @testset "Migration Runner (checksum, guardrails)" include("unit/test_migrations_runner.jl")
-    @testset "Migration Runner: PostgreSQL entries run one statement per call (#841)" include("unit/test_pg_statement_split.jl")
-    @testset "Migration Advisory-Lock Identity (#90)" include("unit/test_migration_lock_key.jl")
-    @testset "migrate() at Boot: Outcome and Locking (#737)" include("unit/test_migrate_outcome.jl")
-    @testset "Plan Schema Precondition and Superseded Failures (#739)" include("unit/test_plan_schema_fingerprint.jl")
-    @testset "Data Migrations: run_once and Data (pre)/(post) Steps (#740)" include("unit/test_data_migrations.jl")
-    @testset "Migration Statement Ordering: FK invariant (#89)" include("unit/test_migration_fk_ordering.jl")
-    @testset "Migration Diff: makemigrations renames a table (#615)" include("unit/test_migration_rename_table.jl")
-    @testset "Migration Diff: rename hints and fail-closed renames (#734)" include("unit/test_migration_rename_hints.jl")
-    @testset "Rename Index Timing (#556)" include("unit/test_rename_index_timing.jl")
-    @testset "Migration Schema Check (#475)" include("unit/test_migrations_check.jl")
-    @testset "Migration Schema Check: drift gate (#738)" include("unit/test_schema_drift_check.jl")
-    @testset "SQLite Pragmas Bind Quoted Names (#832)" include("unit/test_sqlite_pragma_quoting.jl")
-    @testset "SQLite Rebuild Index Filter (#116)" include("unit/test_sqlite_index_filter.jl")
-    @testset "SQLite Rebuild Triggers & Views (#729)" include("unit/test_sqlite_rebuild_dependents.jl")
-    @testset "SQLite DecimalField: exact or refused (#648)" include("unit/test_sqlite_decimal_648.jl")
-    @testset "DecimalField writes check whole digits (#761)" include("unit/test_decimal_whole_digits_761.jl")
-    @testset "Numeric strings are base 10 (#773)" include("unit/test_numeric_prefix_773.jl")
-    @testset "FK Rename Rebuild Gate (#150)" include("unit/test_fk_rename_rebuild.jl")
-    @testset "Migration Diff Fail-Safe (#69)" include("unit/test_migration_diff_failsafe.jl")
-    @testset "Migration Diff: auto_add is not schema drift (#334)" include("unit/test_migration_planner_auto_add.jl")
-    @testset "Migration Planner: new, added and dropped tables, FK actions, identifier names (#1751)" include("unit/test_migration_planner.jl")
-    @testset "Migration Diff: FK to_table is not schema drift (#360)" include("unit/test_fk_to_table_planner.jl")
-    @testset "Migration Diff: FK(unique=true) and OneToOneField are one column (#437)" include("unit/test_relational_column_identity.jl")
-    @testset "Migration Diff: a re-pointed foreign key plans DROP + ADD CONSTRAINT (#498)" include("unit/test_fk_repoint_planner.jl")
-    @testset "Migration Diff: FK constraint actions on rename + SQLite add (#504/#505)" include("unit/test_fk_constraint_actions.jl")
-    @testset "Migration Diff: a unique rename keeps its constraint, a new SQLite FK gets one (#515/#514)" include("unit/test_rename_unique_index.jl")
-    @testset "Migration Plan: actions derive from the typed delta (#507 phase 2)" include("unit/test_plan_actions_golden.jl")
-    @testset "Migration Plan: a nullable temporal column is added as NULL, not backfilled (#607)" include("unit/test_temporal_temporary_default.jl")
-    @testset "Model_to_str Render Failure (#70/#134)" include("unit/test_model_to_str_render_failure.jl")
-    @testset "Migration Format Stability (v1)" include("unit/test_migration_format_v1.jl")
-    @testset "Migration Plan File: escaped on write, parsed not run (#710)" include("unit/test_migration_plan_file.jl")
-    @testset "Schema Conventions Freeze (#33)" include("unit/test_schema_conventions.jl")
-    @testset "REPL Display — Base.show (#534)" include("unit/test_repl_display.jl")
-    @testset "JSON Serialization — PormGRow lower (#641)" include("unit/test_json_serialization.jl")
-    @testset "Public Export Surface (#35)" include("unit/test_public_exports.jl")
-    @testset "Docstring Coverage (#212)" include("unit/test_docstring_coverage.jl")
-    @testset "Upgrade Guide Emitter (#216)" include("unit/test_upgrade_guide.jl")
-    @testset "Upgrade Entries Carry No App Details (#1089)" include("unit/test_upgrading_privacy.jl")
-    @testset "AI Skill Installer (#206)" include("unit/test_install_ai_skills.jl")
-    @testset "Models File Name Is A Module Name (#1486)" include("unit/test_models_file_name.jl")
-    @testset "Usage Skill Coverage Drift Guard (#253)" include("unit/test_usage_skill_coverage.jl")
-    @testset "Claude Code Skill Stubs" include("unit/test_skill_stubs.jl")
-    @testset "Skill GraphQL Pagination (#625)" include("unit/test_skill_graphql_pagination.jl")
-    @testset "Driver-critical [compat] Ranges (#558)" include("unit/test_compat_guards.jl")
-    @testset "Precompile Hints and SQLite Workload" include("unit/test_precompile_hints.jl")
+    @unit "Contextual Buckets (SQLite)" "unit/test_parameters.jl"
+    @unit "Execution Returns (show_query)" "unit/test_execution_show.jl"
+    @unit "Complex Query Patterns" "unit/test_complex_queries.jl"
+    @unit "Many-to-Many Relationships" "unit/test_many_to_many.jl"
+    @unit "Reverse-accessor Namespace (#396)" "unit/test_reverse_accessor_namespace.jl"
+    @unit "Composite Uniqueness (unique_together #19)" "unit/test_unique_constraints.jl"
+    @unit "Composite Indexes (Meta.indexes #347)" "unit/test_indexes.jl"
+    @unit "Composite Index Diff (#161)" "unit/test_composite_diff.jl"
+    @unit "Duplicate One-Column Indexes and Derived Names (#1341)" "unit/test_duplicate_one_column_indexes.jl"
+    @unit "Unmanaged Models (managed = false #741)" "unit/test_managed_models.jl"
+    @unit "Check Constraints (CheckConstraint #742)" "unit/test_check_constraints.jl"
+    @unit "Shared-state Read/Copy Path (#43)" "unit/test_shared_state_readpath.jl"
+    @unit "custom_join Copy Isolation (#112)" "unit/test_custom_join_copy.jl"
+    @unit "ModelType deepcopy Shares (#157)" "unit/test_model_deepcopy.jl"
+    @unit "Model Field Order (#544)" "unit/test_model_field_order.jl"
+    @unit "cjoin_on Anchor-less Joins (#45)" "unit/test_cjoin_on.jl"
+    @unit "cjoin_on / cjoin Resolve a Name Through the Declared Models (#1704)" "unit/test_cjoin_declared_target_1704.jl"
+    @unit "Relation Targets After #1704: cjoin field, blank names, to-string refusals (#1879)" "unit/test_relation_targets_1879.jl"
+    @unit "Joined Reference — Joined(alias, path) (#481)" "unit/test_joined_reference.jl"
+    @unit "Operator SQL Generation" "unit/test_operators.jl"
+    @unit "Columns Named Like a Lookup (#1030)" "unit/test_lookup_named_columns.jl"
+    @unit "F/Joined Date Operands (#494)" "unit/test_f_date_operands.jl"
+    @unit "A Duration as an Interval Value (#1553)" "unit/test_duration_value_1553.jl"
+    @unit "Interval Arithmetic With No Meaning Is Refused (#1572)" "unit/test_interval_meaningless_1572.jl"
+    @unit "A Month or a Year Scales by a Whole Number Only (#1576)" "unit/test_calendar_scale_1576.jl"
+    @unit "A CTE Interval on the Right, and Bitwise on an Interval (#1581)" "unit/test_interval_cte_bitwise_1581.jl"
+    @unit "A Function's Interval Kind Keeps Its Calendar Part (#1621)" "unit/test_function_interval_calendar_1621.jl"
+    @unit "A Duration Literal's Recorded Kind Keeps Its Calendar Part (#1665)" "unit/test_literal_interval_calendar_1665.jl"
+    @unit "An Interval Literal Binds the Period It Wraps, in Every Position (#1867)" "unit/test_value_interval_bind_1867.jl"
+    @unit "Interval-literal Edges: a Quarter Case Default, a Mixed Range (#1871)" "unit/test_interval_literal_edges_1871.jl"
+    @unit "SQLite Interval Ordering (#894)" "unit/test_sqlite_interval_order.jl"
+    @unit "pormg_lower UDF (#78)" "unit/test_pormg_lower_udf.jl"
+    @unit "LPad/RPad String Padding (#122)" "unit/test_lpad_rpad.jl"
+    @unit "Substr (#1332)" "unit/test_substr.jl"
+    @unit "Aggregate Fan-out Guard (#74)" "unit/test_aggregate_fanout.jl"
+    @unit "Date Bucket Operator (yyyy_mm)" "unit/test_date_bucket_operator.jl"
+    @unit "Sargable Date Range Rewrite (#352)" "unit/test_sargable_date_range.jl"
+    @unit "Date/Time Function SQL Parity (#25)" "unit/test_date_functions_sql.jl"
+    @unit "Cast / output_field Type Names (#696)" "unit/test_cast_type_validation.jl"
+    @unit "Transform Ladder Parity (#562)" "unit/test_transform_ladder_parity.jl"
+    @unit "Pattern Lookup on a Number Column (#1168)" "unit/test_pattern_number_column.jl"
+    @unit "Pattern Lookup on a Temporal, Boolean or Binary Column (#1183)" "unit/test_pattern_temporal_column.jl"
+    @unit "Concat Operands With No Single Text (#1027)" "unit/test_concat_textless_operands.jl"
+    @unit "Zero Scale Through Arithmetic and Case (#1550)" "unit/test_zero_scale_through_arithmetic.jl"
+    @unit "Divergent Casts And Concat Operands (#1028)" "unit/test_cast_divergent_operands.jl"
+    @unit "Expression Update Into a Scaled DecimalField (#1279)" "unit/test_update_decimal_scale.jl"
+    @unit "Expression Update Into a DecimalField Checks Its Width (#1330)" "unit/test_update_decimal_width.jl"
+    @unit "Non-Number Expression Update Into a Numeric Field (#1297)" "unit/test_update_non_number.jl"
+    @unit "Expression Refused by Every Writer but update (#1283)" "unit/test_write_expression_refusal.jl"
+    @unit "Joined, Subquery and Value Written by update (#1320)" "unit/test_update_set_expressions.jl"
+    @unit "An update Joins What It Says (#1430, #1431)" "unit/test_update_join_semantics.jl"
+    @unit "A Non-Boolean Refused by a BooleanField (#1290)" "unit/test_boolean_field_value.jl"
+    @unit "Mixed Temporal Operands Refused (#1200)" "unit/test_temporal_mix_refusal.jl"
+    @unit "Abs/Floor/Ceil Over an Integer Keep It (#1147)" "unit/test_integer_floor_ceil_abs.jl"
+    @unit "Deep FK Traversal (3 hops)" "unit/test_deep_fk_traversal.jl"
+    @unit "Window Function SQL Generation" "unit/test_window_functions.jl"
+    @unit "Window Frame Grammar (#713)" "unit/test_window_frame_validation.jl"
+    @unit "Q/Qor on an Aggregate Alias (#692)" "unit/test_q_aggregate_alias.jl"
+    @unit "Filter Expression Containing an Aggregate (#895)" "unit/test_filter_aggregate_expression.jl"
+    @unit "Aggregate or Window in a Join ON Clause (#917)" "unit/test_join_condition_aggregate.jl"
+    @unit "Scalar Subquery as a Filter Value (#926)" "unit/test_subquery_filter_value.jl"
+    @unit "Right-side F in a Join Condition (#958)" "unit/test_join_condition_rhs_f.jl"
+    @unit "Left Side of a Join Condition (#961)" "unit/test_join_condition_lhs_prefix.jl"
+    @unit "Join-Condition Matrix (#977)" "unit/test_join_condition_matrix.jl"
+    @unit "Join-Cardinality Matrix (#1002)" "unit/test_join_cardinality_matrix.jl"
+    @unit "Join Path Ending at a Relation (#1134)" "unit/test_join_path_relation_terminal.jl"
+    @unit "Expression-Kind Matrix (#1034)" "unit/test_expression_kind_matrix.jl"
+    @unit "Function Result Rules (#1034)" "unit/test_expression_kind_rules.jl"
+    @unit "One Refusal Point for an Uncast JSON Key (#1531)" "unit/test_json_key_refusal_point.jl"
+    @unit "CTE Handle on the Left of a Comparison (#1529)" "unit/test_cte_left_comparison.jl"
+    @unit "Formatter From the Type Walk (#1034)" "unit/test_formatter_from_walk.jl"
+    @unit "MySQL Interval Alias Filter Binds Microseconds (#1456)" "unit/test_mysql_interval_alias_filter.jl"
+    @unit "Extract EPOCH Is a Decimal (#1457)" "unit/test_extract_epoch_type.jl"
+    @unit "Temporal Arithmetic in the Type Walk (#1034)" "unit/test_temporal_arithmetic_kind.jl"
+    @unit "Untyped Operand Beside a Temporal Value (#1310)" "unit/test_untyped_temporal_operand.jl"
+    @unit "Number Function Over a Duration Refused (#1324)" "unit/test_math_over_duration_refused.jl"
+    @unit "Number Function Over a Date, a Time or a UUID Refused (#1387)" "unit/test_math_over_date_refused.jl"
+    @unit "Computed Number Read Kind (#1121)" "unit/test_computed_number_read_kind.jl"
+    @unit "CTE Column Field From Its Meaning (#1034)" "unit/test_cte_column_field.jl"
+    @unit "One Join-Path Resolver (#977)" "unit/test_join_resolver_single.jl"
+    @unit "Join-Condition Column Recorder (#985)" "unit/test_join_column_recorder.jl"
+    @unit "Aggregate Flag Through Wrappers (#702)" "unit/test_aggregate_flag_propagation.jl"
+    @unit "Bare Literal Function Operands (#705)" "unit/test_function_literal_operands.jl"
+    @unit "Greatest/Least Skip NULL on SQLite (#844)" "unit/test_greatest_least_null.jl"
+    @unit "SQLite Literal Binding, Never a BLOB (#721)" "unit/test_sqlite_literal_binding.jl"
+    @unit "SQLite Materializes a Result as Tables.rowtable Did (#1599)" "unit/test_sqlite_materialize.jl"
+    @unit "Dedicated Inspection API" "unit/test_inspect_query.jl"
+    @unit "select_for_update(of = …) Targets (#169)" "unit/test_select_for_update_of.jl"
+    @unit "SQL Pretty-printing (#48)" "unit/test_sql_format.jl"
+    @unit "EXPLAIN (#48)" "unit/test_explain_query.jl"
+    @unit "Reserved-word Columns via db_column (#317)" "unit/test_reserved_word_fields.jl"
+    @unit "Model_to_str Identifier Sanitizing (#317)" "unit/test_model_to_str_identifiers.jl"
+    @unit "Field-name Case Preservation (#57)" "unit/test_field_name_case.jl"
+    @unit "Model-name Case (#300)" "unit/test_model_name_case.jl"
+    @unit "Mixed-case Model Binding in Reverse Joins (#343)" "unit/test_reverse_join_mixed_case_binding.jl"
+    @unit "Reverse and ManyToMany Join Promotion (#1367)" "unit/test_reverse_join_promotion.jl"
+    @unit "db_column Authoritative (#50)" "unit/test_db_column.jl"
+    @unit "db_column Join Keys at Depth ≥ 2 (#68)" "unit/test_db_column_deep_joins.jl"
+    @unit "db_table Authoritative (#59)" "unit/test_db_table.jl"
+    @unit "Identifier Quoting Partition (#394)" "unit/test_identifier_quoting.jl"
+    @unit "Unresolved ForeignKey Target Is Never Guessed (#388)" "unit/test_fk_unresolved_target.jl"
+    @unit "SQLite Alignment Verification" "unit/test_alignment_sqlite.jl"
+    @unit "Nested-render Parameter Alignment (#432)" "unit/test_parameter_alignment_nested.jl"
+    @unit "Projection Name Collapse and Refusal (#441)" "unit/test_projection_names.jl"
+    @unit "Projections Wider Than 60 (#1335)" "unit/test_wide_projection.jl"
+    @unit "Multi-path Cascade Delete Alignment (#452)" "unit/test_delete_multipath_alignment.jl"
+    @unit "Deletion Collector Traversal (#459)" "unit/test_delete_collector_traversal.jl"
+    @unit "Mutation Fence Shape (#765)" "unit/test_mutation_fence_shape.jl"
+    @unit "Delete Root Keys (#1342)" "unit/test_delete_root_keys.jl"
+    @unit "Delete Root Own Table (#1370)" "unit/test_delete_root_own_table.jl"
+    @unit "CTE Ergonomics F() Reference (#44)" "unit/test_cte_ergonomics.jl"
+    @unit "CTE Columns Are Projection Aliases (#376)" "unit/test_cte_db_column.jl"
+    @unit "A CTE join_field Path Raises What Went Wrong (#1870)" "unit/test_cache_join_errors_1870.jl"
+    @unit "CTE Reference Namespace (#444/#431/#434)" "unit/test_cte_reference.jl"
+    @unit "Relation Alias Namespace (#474/#447/#424)" "unit/test_relation_alias_namespace.jl"
+    @unit "Memo Access Interface (#478)" "unit/test_memo_interface.jl"
+    @unit "Render Scope Interface (#932)" "unit/test_render_scope.jl"
+    @unit "F Comparison Immutability (#457)" "unit/test_f_expression_immutability.jl"
+    @unit "Node Admission Invariant (#533)" "unit/test_node_admission.jl"
+    @unit "OuterRef Inside Scalar Functions and Window Columns (#535)" "unit/test_outer_ref_in_functions.jl"
+    @unit "OP Over a Function Column (#537)" "unit/test_op_function_column.jl"
+    @unit "Column Expressions in Value Slots (#808)" "unit/test_expression_kwarg_slots.jl"
+    @unit "Column Expressions on Value-Shaped Lookups (#811/#793)" "unit/test_column_rhs_lookups.jl"
+    @unit "CTE Table Names & Alias Reservation (#479/#480)" "unit/test_cte_table_name_and_alias_reservation.jl"
+    @unit "Nested CTE in subqueries (#433, #1292)" "unit/test_nested_cte_guard.jl"
+    @unit "NotExists(q): the negated Exists, an anti-join that is not NOT IN (#1907)" "unit/test_not_exists_1907.jl"
+    @unit "JSON Path Lookups (#27)" "unit/test_json_lookups.jl"
+    @unit "JSON Containment Operators (#27)" "unit/test_json_operators.jl"
+    @unit "Field Validation and Operations" "unit/test_field_validation_and_operations.jl"
+    @unit "Formatters Accept Any AbstractString (#598)" "unit/test_formatter_abstractstring.jl"
+    @unit "A Caller's Value Is Parsed With ASCII Digits Only (#1898)" "unit/test_ascii_digit_regexes_1898.jl"
+    @unit "Text Values: Refuse Floats, Any Integer Width (#860)" "unit/test_text_value_types.jl"
+    @unit "Dialect and Builder Accept Any AbstractString (#602)" "unit/test_dialect_abstractstring.jl"
+    @unit "Backend Capability Table (#1129)" "unit/test_capability_table.jl"
+    @unit "Engine Branches Are Reviewed (#1129)" "unit/test_engine_branches.jl"
+    @unit "Concrete Types Ratchet (#1346)" "unit/test_type_ratchet.jl"
+    @unit "Trim Shape Pins (#1599)" "unit/test_trim_shape_pins.jl"
+    @unit "The Located Refusal and the Array Element Path, Typed, Equal the Old Code (#1844)" "unit/test_trim_phase_close_1844.jl"
+    @unit "The Pool Through the Terminals (#1693)" "unit/test_terminal_pool_barrier.jl"
+    @unit "Configuration Read At Run Time (#1606)" "unit/test_image_build_config.jl"
+    @unit "Engine Facts Have No Fallback (#1129)" "unit/test_engine_facts.jl"
+    @unit "Meaning Departures Classify Every Backend (#1170)" "unit/test_meaning_departures.jl"
+    @unit "Constructor Surface Accepts Any AbstractString (#603)" "unit/test_constructor_abstractstring.jl"
+    @unit "Numeric default= and Integer Widths (#614)" "unit/test_numeric_default_and_widths.jl"
+    @unit "default= Converter Return Contract (#631)" "unit/test_default_converter_contract.jl"
+    @unit "A Refused default= Names the Converter's Reason (#1968)" "unit/test_default_reason_1968.jl"
+    @unit "A DecimalField Default the Column Cannot Hold Is Refused (#1967)" "unit/test_decimal_default_bounds_1967.jl"
+    @unit "Typed Exceptions on Query Surface (#197)" "unit/test_typed_exceptions.jl"
+    @unit "Semantic Error Taxonomy (#231)" "unit/test_error_taxonomy.jl"
+    @unit "UsageError: the Umbrella for a Refused Call (#1238)" "unit/test_usage_error.jl"
+    @unit "Database-error Boundary (#268)" "unit/test_database_error_boundary.jl"
+    @unit "Error-contract Drift Guard (#239)" "unit/test_docs_error_type_drift.jl"
+    @unit "Documented Error Types (#239)" "unit/test_docs_error_types.jl"
+    @unit "Kernel Layering" "unit/test_kernel_layering.jl"
+    @unit "No joinpath Splat in src/ (#1649)" "unit/test_joinpath_splat_1649.jl"
+    @unit "Documented Test Commands (#624)" "unit/test_documented_commands.jl"
+    @unit "Every Unit File Loads Its Drivers (#1658)" "unit/test_unit_files_load_drivers.jl"
+    @unit "Only the Seeder Empties a Seeded F1 Table (#1764)" "unit/test_seeded_fixture_deletes.jl"
+    @unit "Integration Files Load the Bulk Scratch Helpers They Use (#1783)" "unit/test_bulk_scratch_guards.jl"
+    @unit "DateTime UTC Canonicalization (#79)" "unit/test_datetime_canonicalization.jl"
+    @unit "Value Representation Table (#564)" "unit/test_value_repr_table.jl"
+    @unit "Read Value Coercion (#564)" "unit/test_read_value_coercion.jl"
+    @unit "SQLite numeric(p, s) Applied On Read (#1110)" "unit/test_sqlite_decimal_overflow_1110.jl"
+    @unit "Value Representation Property (#564)" "unit/test_value_repr_property.jl"
+    @unit "Column-wise Row Read (#1073)" "unit/test_list_raw_columnwise_1073.jl"
+    @unit "Typed read: list(T) / first(T) / get(T) (#1352)" "unit/test_typed_read_1352.jl"
+    @unit "getproperty overloads infer for a literal name (#1615)" "unit/test_getproperty_inference_1615.jl"
+    @unit "Typed read decodes where the result is concrete (#1605)" "unit/test_typed_read_decoder_1605.jl"
+    @unit "Untyped read keeps the old rows and error order (#1599 layer 6)" "unit/test_untyped_read_order_1599.jl"
+    @unit "A projection is copied one level, per concrete type (#1612)" "unit/test_projection_copy_1612.jl"
+    @unit "Function renderer options are typed and refuse a wrong type (#1610)" "unit/test_fn_options_1610.jl"
+    @unit "Names chosen at run time dispatch through generated branches (#1611)" "unit/test_named_dispatch_1611.jl"
+    @unit "Read terminals copy the handler once (#1589)" "unit/test_read_path_one_copy_1589.jl"
+    @unit "The build writes nothing into the handler (#1624, #1625)" "unit/test_build_writes_nothing_1624.jl"
+    @unit "Typed read decodes driver columns into T (#1544)" "unit/test_typed_read_columns_1544.jl"
+    @unit "show_query = :struct: the struct a typed read needs (#1632)" "unit/test_show_query_struct.jl"
+    @unit "Query as a Tables.jl Source (#1344)" "unit/test_tables_source.jl"
+    @unit "No DataFrames or CSV in PormG; Internal Reads Use Rows (#1344)" "unit/test_internal_rows_1344.jl"
+    @unit "Bulk Writers Take Any Tables.jl Table (#1344)" "unit/test_bulk_tables_input_1344.jl"
+    @unit "Migrations applied_at Canonical Form (#570)" "unit/test_migrations_applied_at.jl"
+    @unit "Migration History Writes Bind Values (#846)" "unit/test_migration_history_binding.jl"
+    @unit "Reload Regressions" "unit/test_reload.jl"
+    @unit "Plain Model Binding Warning (#1664)" "unit/test_plain_model_binding_warning.jl"
+    @unit "Declared Model Set (#1602)" "unit/test_declared_model_set.jl"
+    @unit "set_models by Key (#1606)" "unit/test_set_models_key.jl"
+    @unit "JIT-only Reload and Include (#1608)" "unit/test_jit_only_paths.jl"
+    @unit "Closed Field Set (#1604)" "unit/test_closed_field_set.jl"
+    @unit "Configuration API" "unit/test_configuration_api.jl"
+    @unit "Connection-String Redaction (#649)" "unit/test_redact_secret.jl"
+    @unit "bulk_update Column Scope" "unit/test_bulk_update_column_scope.jl"
+    @unit "Bulk Default-Fill Scope (#331)" "unit/test_bulk_default_fill_scope.jl"
+    @unit "Bulk Fill-Column Collision (#335)" "unit/test_bulk_fill_column_collision.jl"
+    @unit "Bulk No-Mutation Contract (#132)" "unit/test_bulk_no_mutation.jl"
+    @unit "Bulk Parameter-Limit Chunking (#84)" "unit/test_bulk_param_limit.jl"
+    @unit "bulk_update Per-Chunk Parameters (#73)" "unit/test_bulk_update_chunk_parameters.jl"
+    @unit "bulk_update Handler Scope (#665)" "unit/test_bulk_update_handler_scope.jl"
+    @unit "update() values() Projection (#668)" "unit/test_update_values_projection.jl"
+    @unit "bulk_insert ON CONFLICT (#123)" "unit/test_bulk_on_conflict.jl"
+    @unit "Bulk Row Counts (#670)" "unit/test_bulk_row_counts.jl"
+    @unit "Bulk Copy Cell Errors (#869)" "unit/test_bulk_copy_cell_errors.jl"
+    @unit "Bulk Copy Stream (#1344)" "unit/test_bulk_copy_stream.jl"
+    @unit "Bulk Write Cell Errors (#875)" "unit/test_bulk_write_cell_errors.jl"
+    @unit "A Ctrl-C While a Bulk Frame Is Formatted Leaves PormG Bare (#1866)" "unit/test_bulk_interrupt_bare_1866.jl"
+    @unit "A NUL in a String Value Is Refused (#951)" "unit/test_nul_in_string_values.jl"
+    @unit "Refusal Keeps an Explicit conn (#960)" "unit/test_fetch_explicit_conn_refusal.jl"
+    @unit "A Passed conn Is Borrowed (#970)" "unit/test_conn_ownership.jl"
+    @unit "A Refusal Never Prints the Value (#971)" "unit/test_refusal_no_value.jl"
+    @unit "A Database Error Never Prints the Value (#984, #987)" "unit/test_error_text_no_value.jl"
+    @unit "A NUL in a JSONField Value Is Refused (#954)" "unit/test_json_nul_escape.jl"
+    @unit "A JSON Container Is Written by PormG's Walk, With JSON.jl's Bytes (#1737)" "unit/test_json_container_writer_1737.jl"
+    @unit "bulk_insert returning= (#671)" "unit/test_bulk_returning.jl"
+    @unit "bulk_insert returning = T (#1836)" "unit/test_bulk_returning_typed_1836.jl"
+    @unit "PostgreSQL Bulk Column Arrays (#672)" "unit/test_bulk_pg_unnest.jl"
+    @unit "Single-row Writers Refuse a Collection (#712)" "unit/test_single_row_collection_value.jl"
+    @unit "validate_value Agrees with the Write Path (#1239)" "unit/test_validate_value.jl"
+    @unit "update_or_create (#30)" "unit/test_update_or_create.jl"
+    @unit "Fluent parity: get_or_create/last/aggregate/page (#208, #272)" "unit/test_fluent_parity_208.jl"
+    @unit "create() returns PormGRow (#166)" "unit/test_create_returns_pormgrow.jl"
+    @unit "The Insert's Read-Back Decodes as It Reads (#1599)" "unit/test_insert_read_back_decoder.jl"
+    @unit "A Timestamp in PormG's Text Is Parsed at Concrete Types (#1599)" "unit/test_timestamp_parser.jl"
+    @unit "bulk_insert's Typed Walks Return What They Replace (#1599)" "unit/test_bulk_insert_trim_1694.jl"
+    @unit "Bulk-Write Validation Decides Each Column's Value Check Once (#1859)" "unit/test_bulk_validator_per_column_1859.jl"
+    @unit "A Server Result Decodes as create Read It (#1599)" "unit/test_server_write_trim_1614.jl"
+    @unit "A Comparison Filter and an order_by Render as Before (#1599)" "unit/test_read_filters_trim_1599.jl"
+    @unit "The Bulk Error Pass Names the Same Cell (#1599)" "unit/test_bulk_refusal_trim_1694.jl"
+    @unit "bulk_insert on the Servers Reads and Counts as Before (#1614)" "unit/test_server_bulk_trim_1614.jl"
+    @unit "The Common Filter Lookups Bind as Before (#1599)" "unit/test_read_lookups_trim_1599.jl"
+    @unit "A Comparison Against an Expression Renders as Before (#1599)" "unit/test_read_exprs_trim_1599.jl"
+    @unit "A Function Read Answers as Before (#1599)" "unit/test_read_functions_trim_1599.jl"
+    @unit "A Subquery Read Answers as Before (#1599)" "unit/test_read_subqueries_trim_1599.jl"
+    @unit "A Join, CTE and Window Read Answers as Before (#1599)" "unit/test_read_joins_trim_1599.jl"
+    @unit "A Cascading Delete Plans as Before (#1599, #1694)" "unit/test_cascade_delete_trim_1694.jl"
+    @unit "The Upsert-Shaped Writes Write as Before (#1599, #1694)" "unit/test_upsert_writes_trim_1694.jl"
+    @unit "atomic Answers as Its Vararg Form Did (#1599)" "unit/test_atomic_callee_trim_1599.jl"
+    @unit "A CTE Body's Typed Copy Renders and Isolates as deepcopy Did (#1599)" "unit/test_tree_copy_trim_1599.jl"
+    @unit ".copy() and a Filled Insert Map, Typed, Render and Isolate as deepcopy Did (#1684)" "unit/test_typed_copy_1684.jl"
+    @unit "A Reverse Many-to-Many Hop Reads the Recorded Model (#1689)" "unit/test_m2m_recorded_model_1689.jl"
+    @unit "A Filter on an Aggregate Alias, Typed, Formats and Binds as Before (#1846)" "unit/test_trim_having_1846.jl"
+    @unit "A Filter on a Projection Alias Renders and Binds as Recorded (#1846)" "unit/test_having_alias_matrix_1846.jl"
+    @unit "A Filter Value No Number Formatter Takes Is Refused as a Type Mismatch (#1851)" "unit/test_filter_unformattable_number_1851.jl"
+    @unit "A nothing/missing Filter Value Is the NULL Test, an Unsupported Value Is Refused, a Range Tuple Promotes (#1878)" "unit/test_filter_null_values_1878.jl"
+    @unit "NULL Takes No Part in @in/@nin; update_or_create Refuses a NULL Lookup (#1885)" "unit/test_null_in_membership_1885.jl"
+    @unit "A Quarter Binds as Three Months and a Nanosecond as Microseconds on PostgreSQL, One Table Decides (#1877)" "unit/test_quarter_interval_1877.jl"
+    @unit "PostgreSQL Refuses a Sub-Microsecond Duration in Filters, Strings and Date Arithmetic (#1886)" "unit/test_pg_submicrosecond_1886.jl"
+    @unit "A TimeField Filter Value Passes the Write's Time Rule and Binds the Text a Write Stores (#1904)" "unit/test_time_filter_1904.jl"
+    @unit "SQLite Reads Back Every Time a Write Can Store (#1910)" "unit/test_sqlite_time_read_1910.jl"
+    @unit "A DecimalField Default Is the Exact Decimal Its Text Spells, Read Alike by the Catalog and Array Elements (#1955)" "unit/test_decimal_default_1955.jl"
+    @unit "DateField and TimeField Text Follows Django's parse_date and parse_time on Every Path (#1954)" "unit/test_date_time_grammar_1954.jl"
+    @unit "A Boolean's Text Has One Reading; an IP Address Piece Ends at z (#1956)" "unit/test_boolean_inet_text_1956.jl"
+    @unit "A Literal on the Left of an F, Joined, CTE or Function Comparison Is the Right-Hand Form, Mirrored (#1908)" "unit/test_f_literal_left_1908.jl"
+    @unit "The Write Residue Writes as Before (#1599, #1694)" "unit/test_write_residue_trim_1694.jl"
+    @unit "The Bulk Upsert Paths and the Render's Build Call Answer as Before (#1599, #1694)" "unit/test_bulk_upsert_trim_1694.jl"
+    @unit "The App's Read Shapes Answer as Before (#1599)" "unit/test_app_reads_trim_1599.jl"
+    @unit "count() and the Raw SQLite Bind Answer as Before (#1599)" "unit/test_app_terminals_trim_1599.jl"
+    @unit "An Empty RETURNING and an Unknown columns= Field Raise Typed Errors (#1694)" "unit/test_app_writes_trim_1694.jl"
+    @unit "exists(), the Lookup Refusals and Q/Qor from 32 Arguments Answer as Before (#1599)" "unit/test_trim_followups_1599.jl"
+    @unit "bulk_update Renders and Refuses as Recorded; an Empty SET Is Refused (#1841)" "unit/test_bulk_update_matrix_1841.jl"
+    @unit "The JSON, Array and Network Lookups Bind as Recorded (#1599)" "unit/test_lookup_bind_matrix_1599.jl"
+    @unit "A row read looks the stored key up first (#1592)" "unit/test_row_lookup_fast_path_1592.jl"
+    @unit "ORDER BY NULL Placement (#75)" "unit/test_order_by_nulls.jl"
+    @unit "SQLOrder Orientation Whitelist (#77)" "unit/test_sqlorder_orientation.jl"
+    @unit "ORDER BY Join Emission (#404)" "unit/test_order_by_joins.jl"
+    @unit "_query_select prints into the caller's buffer (#1594)" "unit/test_query_select_buffer_1594.jl"
+    @unit "Typed Join Rows (#487)" "unit/test_join_rows.jl"
+    @unit "ORDER BY a values() Alias (#423)" "unit/test_order_by_alias.jl"
+    @unit "Aggregate/Window ORDER BY Term Not Grouped (#1115)" "unit/test_order_by_aggregate_group.jl"
+    @unit "ORDER BY a Labelled Term Renders What It Holds (#1138)" "unit/test_order_by_named_expression.jl"
+    @unit "PG Migration Fixture Isolated + Credential-free (#36)" "unit/test_migration_pg_fixture.jl"
+    @unit "Pool Exhaustion Typed Error (#37)" "unit/test_connection_pool_timeout.jl"
+    @unit "Connect-Failure Fast-Fail Typed Error (#72)" "unit/test_connection_pool_connect_error.jl"
+    @unit "PostgreSQL Driver Is a Property of the Pool (#785)" "unit/test_postgres_driver_seam.jl"
+    @unit "Postgres.jl Driver Extension (#788)" "unit/test_postgres_ext.jl"
+    @unit "MySQL Driver Extension, Phase 1 (#1130)" "unit/test_mysql_ext.jl"
+    @unit "A Statement's Task Is in the Caller's Threadpool (#1577)" "unit/test_statement_threadpool.jl"
+    @unit "Writes Return the Declared Columns, Never * (#1490)" "unit/test_write_returning_columns.jl"
+    @unit "Driver Internals the Extensions Read Are Pinned (#1494)" "unit/test_driver_internals.jl"
+    @unit "LibPQ Reads a Negative Fractional Interval Exactly (#1568)" "unit/test_libpq_interval_sign_1568.jl"
+    @unit "MySQL Query Builder, Phase 2a Reads (#1130)" "unit/test_mysql_render.jl"
+    @unit "MySQL Migrations, Phase 4a (#1130, #1268)" "unit/test_mysql_migrations.jl"
+    @unit "close_pool! Skips Non-pool Mocks (#147)" "unit/test_close_pool_mock_skip.jl"
+    @unit "close_pool! Drains Leases, Closes Outside the Lock (#47)" "unit/test_close_pool_drain.jl"
+    @unit "Discard Never Double-Closes a Taken-Out Handle (#585)" "unit/test_discard_not_found_close.jl"
+    @unit "SQLite Pool + Async Worker Soak; Renewed-Handle Release (#128)" "unit/test_sqlite_pool_soak.jl"
+    @unit "SQLite `:memory:` Pool Guards (#545)" "unit/test_sqlite_memory_pool.jl"
+    @unit "Module Init & atexit Cleanup (#203)" "unit/test_module_init.jl"
+    @unit "Failed Rollback → Connection Renewed/Discarded (#71)" "unit/test_transaction_rollback_renewal.jl"
+    @unit "No Lost-Connection Retry Inside Transactions (#138)" "unit/test_fetch_retry_transaction.jl"
+    @unit "Lost-Connection Retry Only When the Statement Never Ran (#1042)" "unit/test_fetch_retry_safety.jl"
+    @unit "Transaction Context Scoped To Its Own Pool (#831)" "unit/test_tx_context_pool_scope.jl"
+    @unit "Task Outliving Its Transaction Block (#839)" "unit/test_tx_context_leaked_task.jl"
+    @unit "Abandoned Await Never Releases a Dirty Connection (#315)" "unit/test_await_result_interrupt.jl"
+    @unit "Ctrl-C Reaches an Await While the Statement Runs (#1512)" "unit/test_await_interrupt_delivery.jl"
+    @unit "Interrupted Transaction / Advisory Lock Recovers Its Connection (#322)" "unit/test_transaction_interrupt.jl"
+    @unit "A Ctrl-C Leaves PormG as a Bare InterruptException (#1723)" "unit/test_interrupt_bare_1723.jl"
+    @unit "Failed COMMIT Holds Conn Until Rollback (#139)" "unit/test_commit_failure_release.jl"
+    @unit "Direct-Handoff Pool Wait (#124)" "unit/test_connection_pool_handoff.jl"
+    @unit "Connect Runs Off the Pool Lock (#1540)" "unit/test_connection_pool_connect_off_lock.jl"
+    @unit "An Idle MySQL Slot Is Pinged Before Use (#1548)" "unit/test_connection_pool_idle_validation.jl"
+    @unit "Idle-Reaping + Max-Lifetime Pool (#125)" "unit/test_connection_pool_reaping.jl"
+    @unit "Pool Stats Snapshot (#127)" "unit/test_connection_pool_stats.jl"
+    @unit "Connection-Leak Detection (#127)" "unit/test_connection_pool_leak.jl"
+    @unit "Pool Liveness After a Server-Side Kill (#442)" "unit/test_connection_pool_liveness.jl"
+    @unit "No Decision Keys on a Localized Server Message (#1010)" "unit/test_localized_server_text.jl"
+    @unit "Savepoint Naming (#26)" "unit/test_savepoint_naming.jl"
+    @unit "Sequence Sync (Postgres + SQLite)" "unit/test_sequence_sync.jl"
+    @unit "Sequence Resync as an Operation (#358)" "unit/test_resync_sequences.jl"
+    @unit "Introspection PK Guards" "unit/test_introspection_guards.jl"
+    @unit "Physical-column Identity (#325)" "unit/test_column_equivalence.jl"
+    @unit "Canonical Column IR (#507)" "unit/test_column_spec.jl"
+    @unit "db_default: a declarable expression DEFAULT (#496)" "unit/test_db_default.jl"
+    @unit "Live schema readers compile to ColumnSpec (#522)" "unit/test_live_schema_reader.jl"
+    @unit "Key Type Round Trip (#408/#409/#417)" "unit/test_key_type_round_trip.jl"
+    @unit "OneToOneField Row Paths (#418)" "unit/test_one_to_one_row_paths.jl"
+    @unit "Self-Heal Key Inference" "unit/test_self_heal_inference.jl"
+    @unit "Dynamic Connections Refuse Folder Work (#683)" "unit/test_dynamic_folder_refusal.jl"
+    @unit "Connect-key Resolution (#550)" "unit/test_connect_key_resolution.jl"
+    @unit "load(…; root): short keys without cd (#857)" "unit/test_load_root.jl"
+    @unit "Registry Public API (#1229)" "unit/test_registry_api.jl"
+    @unit "precompile_queries (#1945)" "unit/test_precompile_queries_1945.jl"
+    @unit "What an Offline Key Can Reach (#1466)" "unit/test_offline_key_reach.jl"
+    @unit "Host-Library Primitives (#1230)" "unit/test_host_primitives.jl"
+    @unit "Bootstrap Ergonomics (#1232)" "unit/test_bootstrap_ergonomics.jl"
+    @unit "Swallowed Errors (#1668)" "unit/test_swallowed_errors.jl"
+    @unit "Ignore-Tables Registry" "unit/test_ignore_tables_registry.jl"
+    @unit "New Field Types (UUID, URL, Slug, JSON)" "unit/test_new_field_types.jl"
+    @unit "Network Address Fields (#28)" "unit/test_network_address_fields.jl"
+    @unit "Array Field (#28)" "unit/test_array_field.jl"
+    @unit "Array Field Lookups (#28)" "unit/test_array_lookups.jl"
+    @unit "Full-Text Search (#31)" "unit/test_full_text_search.jl"
+    @unit "Generated columns in the migration engine (#1032)" "unit/test_generated_columns.jl"
+    @unit "PostgreSQL server versions below 11 (#1162)" "unit/test_pg_server_versions.jl"
+    @unit "UUIDField Pattern Lookups (#902)" "unit/test_uuid_pattern_lookups.jl"
+    @unit "Field Kwargs Equivalence (#260)" "unit/test_field_kwargs_equivalence.jl"
+    @unit "Unaccepted Field Keywords (#1333)" "unit/test_field_unaccepted_kwargs.jl"
+    @unit "IDField Identity Keyword (#1334)" "unit/test_idfield_identity_keyword.jl"
+    @unit "IDField(generated = false) On Every Engine (#1393)" "unit/test_idfield_generated_key.jl"
+    @unit "Django Model Importer" "unit/test_import_django_models.jl"
+    @unit "Django Multi-App Project Importer (#346)" "unit/test_import_django_project.jl"
+    @unit "Django Custom Field Classes (#1041)" "unit/test_import_django_field_subclass.jl"
+    @unit "Django db_default Translation (#1469)" "unit/test_import_django_db_default.jl"
+    @unit "Schema Importers (key resolution)" "unit/test_importers.jl"
+    @unit "inspectdb include_views (#767)" "unit/test_import_views.jl"
+    @unit "Discard Pending Migration" "unit/test_discard_pending_migration.jl"
+    @unit "makemigrations: no stale pending plan (#727)" "unit/test_makemigrations_stale_pending.jl"
+    @unit "makemigrations: plan against any models file (#736)" "unit/test_makemigrations_models_file.jl"
+    @unit "makemigrations: a failed schema read raises (#1018)" "unit/test_makemigrations_read_failure.jl"
+    @unit "status(): a failed live-table read is a drift signal (#1076)" "unit/test_status_drift_read_failure.jl"
+    @unit "Lossy ALTERs: classified from the delta, pre-checked against the rows (#803)" "unit/test_lossy_alters.jl"
+    @unit "Positive Integer Fields CHECK" "unit/test_positive_small_integer_check.jl"
+    @unit "BinaryField Byte Storage (#296)" "unit/test_binary_field_bytes.jl"
+    @unit "alter_field Constraint DROPs (#283, #284)" "unit/test_alter_field_constraint_drops.jl"
+    @unit "Error Message ANSI (TTY-aware)" "unit/test_error_message_ansi.jl"
+    @unit "SQLite Advisory-Lock Signalling (#277)" "unit/test_advisory_lock_sqlite.jl"
+    @unit "Migration Runner (checksum, guardrails)" "unit/test_migrations_runner.jl"
+    @unit "Migration Runner: PostgreSQL entries run one statement per call (#841)" "unit/test_pg_statement_split.jl"
+    @unit "Migration Advisory-Lock Identity (#90)" "unit/test_migration_lock_key.jl"
+    @unit "migrate() at Boot: Outcome and Locking (#737)" "unit/test_migrate_outcome.jl"
+    @unit "Plan Schema Precondition and Superseded Failures (#739)" "unit/test_plan_schema_fingerprint.jl"
+    @unit "Data Migrations: run_once and Data (pre)/(post) Steps (#740)" "unit/test_data_migrations.jl"
+    @unit "Migration Statement Ordering: FK invariant (#89)" "unit/test_migration_fk_ordering.jl"
+    @unit "Migration Diff: makemigrations renames a table (#615)" "unit/test_migration_rename_table.jl"
+    @unit "Migration Diff: rename hints and fail-closed renames (#734)" "unit/test_migration_rename_hints.jl"
+    @unit "Rename Index Timing (#556)" "unit/test_rename_index_timing.jl"
+    @unit "Migration Schema Check (#475)" "unit/test_migrations_check.jl"
+    @unit "Migration Schema Check: drift gate (#738)" "unit/test_schema_drift_check.jl"
+    @unit "SQLite Pragmas Bind Quoted Names (#832)" "unit/test_sqlite_pragma_quoting.jl"
+    @unit "SQLite Rebuild Index Filter (#116)" "unit/test_sqlite_index_filter.jl"
+    @unit "SQLite Rebuild Triggers & Views (#729)" "unit/test_sqlite_rebuild_dependents.jl"
+    @unit "SQLite DecimalField: exact or refused (#648)" "unit/test_sqlite_decimal_648.jl"
+    @unit "DecimalField writes check whole digits (#761)" "unit/test_decimal_whole_digits_761.jl"
+    @unit "Numeric strings are base 10 (#773)" "unit/test_numeric_prefix_773.jl"
+    @unit "FK Rename Rebuild Gate (#150)" "unit/test_fk_rename_rebuild.jl"
+    @unit "Migration Diff Fail-Safe (#69)" "unit/test_migration_diff_failsafe.jl"
+    @unit "Migration Diff: auto_add is not schema drift (#334)" "unit/test_migration_planner_auto_add.jl"
+    @unit "Migration Planner: new, added and dropped tables, FK actions, identifier names (#1751)" "unit/test_migration_planner.jl"
+    @unit "Migration Diff: FK to_table is not schema drift (#360)" "unit/test_fk_to_table_planner.jl"
+    @unit "Migration Diff: FK(unique=true) and OneToOneField are one column (#437)" "unit/test_relational_column_identity.jl"
+    @unit "Migration Diff: a re-pointed foreign key plans DROP + ADD CONSTRAINT (#498)" "unit/test_fk_repoint_planner.jl"
+    @unit "Migration Diff: FK constraint actions on rename + SQLite add (#504/#505)" "unit/test_fk_constraint_actions.jl"
+    @unit "Migration Diff: a unique rename keeps its constraint, a new SQLite FK gets one (#515/#514)" "unit/test_rename_unique_index.jl"
+    @unit "Migration Plan: actions derive from the typed delta (#507 phase 2)" "unit/test_plan_actions_golden.jl"
+    @unit "Migration Plan: a nullable temporal column is added as NULL, not backfilled (#607)" "unit/test_temporal_temporary_default.jl"
+    @unit "Model_to_str Render Failure (#70/#134)" "unit/test_model_to_str_render_failure.jl"
+    @unit "Migration Format Stability (v1)" "unit/test_migration_format_v1.jl"
+    @unit "Migration Plan File: escaped on write, parsed not run (#710)" "unit/test_migration_plan_file.jl"
+    @unit "Schema Conventions Freeze (#33)" "unit/test_schema_conventions.jl"
+    @unit "REPL Display — Base.show (#534)" "unit/test_repl_display.jl"
+    @unit "JSON Serialization — PormGRow lower (#641)" "unit/test_json_serialization.jl"
+    @unit "Public Export Surface (#35)" "unit/test_public_exports.jl"
+    @unit "Docstring Coverage (#212)" "unit/test_docstring_coverage.jl"
+    @unit "Upgrade Guide Emitter (#216)" "unit/test_upgrade_guide.jl"
+    @unit "Upgrade Entries Carry No App Details (#1089)" "unit/test_upgrading_privacy.jl"
+    @unit "AI Skill Installer (#206)" "unit/test_install_ai_skills.jl"
+    @unit "Models File Name Is A Module Name (#1486)" "unit/test_models_file_name.jl"
+    @unit "Usage Skill Coverage Drift Guard (#253)" "unit/test_usage_skill_coverage.jl"
+    @unit "Claude Code Skill Stubs" "unit/test_skill_stubs.jl"
+    @unit "Skill GraphQL Pagination (#625)" "unit/test_skill_graphql_pagination.jl"
+    @unit "Driver-critical [compat] Ranges (#558)" "unit/test_compat_guards.jl"
+    @unit "Unit-suite Shards Cover Every File Once (#1960)" "unit/test_unit_shards.jl"
+    @unit "Precompile Hints and SQLite Workload" "unit/test_precompile_hints.jl"
 end
 
 # Integration tests require a live database (Postgres/SQLite) and are opt-in:
@@ -484,6 +489,8 @@ end
 
 # Full unit suite (what CI runs; resolves the LibPQ/SQLite weakdeps from [targets].test):
 #     julia -O0 --project=. -e 'using Pkg; Pkg.test()'
+# One shard of it (#1960; CI's fast tier runs the shards side by side):
+#     PORMG_TEST_SHARD=2/4 julia -O0 --project=. -e 'using Pkg; Pkg.test()'
 # One file, unit or integration — that env carries the drivers as direct deps:
 #     julia --project=test/integration test/unit/test_<name>.jl
 # See test/load_drivers.jl for why `--project=.` cannot run a test script (#624).

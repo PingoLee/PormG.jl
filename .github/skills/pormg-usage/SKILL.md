@@ -59,6 +59,12 @@ task needs.
     Anything else is internal, including the unlisted parts of `PormG.Configuration.*` and every
     `_`-prefixed name. An internal name can change in any release with no `upgrade_guide` entry.
     To pin a behavior, call the public API that produces it.
+11. **An application package precompiles PormG in its own workload.** When the application is a
+    package, its `@compile_workload` holds `PormG.precompile_workload(; adapter = :postgres)`
+    (`:sqlite`, `:mysql`) from the start, in the package that itself loads HTTP, DataFrames and the
+    driver. It needs no database. A typed read's build (`list(DriverRow)`) and `bulk_insert` on
+    PostgreSQL and MySQL compile for your own row types: render those calls with `show_query = :sql`
+    through `PormG.precompile_queries` in the same block (its usage is in [`models.md`](models.md)).
 
 ## One end-to-end example
 

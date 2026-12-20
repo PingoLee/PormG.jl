@@ -19,15 +19,16 @@
 ##
 ## How long it takes (measured on 2026-12-17, Julia 1.13.5): from an empty `--work` folder, about 6 minutes of
 ## precompile (PormG, its extensions and the scratch packages), then one fresh process per cell and round, about
-## 40 s for a `none` cell and 5 s for the others. The defaults (two engines, three rows, n = 3: 18 processes) take
-## about 15 minutes from empty; three engines (27 processes) took 23 minutes with the images already built.
+## 40 s for a `none` cell and 5 s for the others. Measured on 2026-12-20: three engines and the six rows (n = 3: 54
+## processes) took 26 minutes, 7 of them the precompile of packages whose images were stale; the defaults (two
+## engines, the six rows: 36 processes) take about two thirds of that.
 ## Rerun with the same `--work` to reuse them. No database is needed: every key is offline (it renders SQL and
 ## never connects).
 ##
 ## Options:
 ##   --engines LIST     comma-separated: sqlite, postgres (Postgres.jl; never LibPQ), mysql.
 ##                      Default: sqlite,postgres.
-##   --rows LIST        the application workloads to compare (below). Default: none,queries,queries_aa.
+##   --rows LIST        the application workloads to compare (below). Default: all six.
 ##   --shapes LIST      the first calls to time, in this order: count, list, typed, bulk. Default: all four.
 ##                      `count` comes first: the pass rule reads it, and only the first call is a first call.
 ##   -n N, --n N        fresh processes per cell, interleaved: odd rounds run the cells in order, even
@@ -50,6 +51,13 @@
 ##   queries     `@compile_workload` calls `PormG.precompile_queries` with the four shapes' queries (all four,
 ##               whatever `--shapes` times).
 ##   queries_aa  a second, identical `queries` package: its spread against `queries` is the A/A.
+##   workload    `@compile_workload` calls `PormG.precompile_workload(; adapter)` (#1959), the one-line call.
+##   both        both calls.
+##   workload_nodeps
+##               the one-line call in a package that does NOT load HTTP or DataFrames itself, still run with
+##               them preloaded: #1941's negative control, which should save nothing.
+## With `workload` among the rows, the report adds #1959's stop rule: on every engine and shape, the
+## `workload` row within 3× of the `queries` row, or under 0.5 s.
 ##
 ## Each timed process loads HTTP and DataFrames first, as an application does, then the package, then
 ## times the first call of each shape with `show_query = :sql`.
@@ -83,8 +91,17 @@ const ENGINES = Dict(
   "sqlite"   => (tag = "Sl", driver = "SQLite",   adapter = :sqlite,   server_version = 3_045_000),
   "postgres" => (tag = "Pg", driver = "Postgres", adapter = :postgres, server_version = nothing),
   "mysql"    => (tag = "My", driver = "MySQL",    adapter = :mysql,    server_version = nothing))
-const ROWS = ["none", "queries", "queries_aa"]
+const ROWS = ["none", "queries", "queries_aa", "workload", "both", "workload_nodeps"]
 const SHAPES = ["count", "list", "typed", "bulk"]
+# The cells #1959's decision leaves to `precompile_queries` with the application's own types: `list(T)` is compiled
+# for each `T`, a struct the application declares, which a call inside PormG cannot name; and `bulk_insert` on
+# Postgres.jl and on MySQL, whose first call compiles for the application's own row type (a `NamedTuple` it names:
+# the call's only root in a `--trace-compile` of the cell, and adding `show_query = :sql` to the workload's own
+# `bulk_insert` left the cell at 0.83 s). The decision named Postgres.jl, the engines the issue measured; MySQL's
+# cell is the same 0.8 s for the same reason (2026-12-20). SQLite's bulk holds (0.39 s): its per-row-type compile
+# is under the 0.5 s bound. The stop rule reports these cells and does not fail on them.
+const WORKLOAD_KNOWN_GAPS = Set([("sqlite", "typed"), ("postgres", "typed"), ("mysql", "typed"),
+                                 ("postgres", "bulk"), ("mysql", "bulk")])
 const PKG_UUIDS = Dict(
   "PormG" => "7d8d7541-4d3d-4580-80a2-17064efb0993", "PrecompileTools" => "aea7be01-6a6a-4083-8856-8a6e6704d82a",
   "HTTP" => "cd3eb016-35fb-5094-929b-558a96fad6f3", "DataFrames" => "a93c6f00-e57d-5684-b7b6-d8193f3e46c0",
@@ -202,11 +219,15 @@ function workload_src(engine::String, row::String, negative::Bool)::String
   if row == "none" || (negative && row == "queries")
     return "# No workload."
   end
+  one_line = "    PormG.precompile_workload(; adapter = :$(e.adapter)$(sv))"
+  row in ("workload", "workload_nodeps") && return "@compile_workload begin\n$(one_line)\nend"
   calls = join(("        " * shape_code(s, "models", "") for s in SHAPES), "\n")
   # The helper's contract, checked where it runs: another entry inside the block, the same one after it.
+  # `both` runs the one-line call first, as an application that adds its own queries to it would.
+  both = row == "both" ? one_line * "\n" : ""
   return """
   @compile_workload begin
-      outer = PormG.config["db"]
+  $(both)    outer = PormG.config["db"]
       PormG.precompile_queries("db"; adapter = :$(e.adapter)$(sv)) do
           PormG.config["db"] === outer &&
               error("app_workload_check: precompile_queries did not register its own entry for \\"db\\" inside the block")
@@ -228,7 +249,7 @@ function package_src(name::String, engine::String, row::String, negative::Bool):
   # packages it runs with (HTTP, DataFrames, its driver) itself, before its workload runs.
   module $(name)
 
-  using HTTP, DataFrames
+  $(row == "workload_nodeps" ? "# Not loaded here: HTTP and DataFrames (the negative control, #1941)." : "using HTTP, DataFrames")
   using PormG, $(e.driver)
   using PrecompileTools: @compile_workload
 
@@ -255,7 +276,8 @@ end
 
 function write_package(dir::String, name::String, engine::String, row::String, negative::Bool)
   mkpath(joinpath(dir, "src")); mkpath(joinpath(dir, "db"))
-  deps = ["DataFrames", "HTTP", ENGINES[engine].driver, "PormG", "PrecompileTools"]
+  deps = row == "workload_nodeps" ? [ENGINES[engine].driver, "PormG", "PrecompileTools"] :
+         ["DataFrames", "HTTP", ENGINES[engine].driver, "PormG", "PrecompileTools"]
   open(joinpath(dir, "Project.toml"), "w") do io
     println(io, "name = \"$(name)\"\nuuid = \"$(pkg_uuid(name))\"\nversion = \"0.1.0\"\n\n[deps]")
     for d in sort(deps); println(io, "$(d) = \"$(PKG_UUIDS[d])\""); end
@@ -479,6 +501,30 @@ function main(args::Vector{String})
       "$(engine): the `queries` package's first `count` ($(fmt(q)) s) is only $(round(ratio; digits = 1))× faster than " *
       "the no-workload control ($(fmt(n0)) s); the check needs $(o["ratio"])×. Either the helper stopped covering " *
       "the query build, or nothing invalidates PormG's own code any more (then the control is fast too).")
+  end
+  # #1959's stop rule, a check like the two above: on each engine and shape, the `workload` row within 3× of the
+  # `queries` row, or under 0.5 s. The cells `WORKLOAD_KNOWN_GAPS` names are reported and do not fail it (#1959's
+  # decision): a regression in any other cell does. Not under --negative-control, whose `queries` row is the control.
+  if "workload" in o["rows"] && !o["negative-control"]
+    println()
+    println("#1959 stop rule (the `workload` row within 3× of `queries`, or under 0.5 s):")
+    for engine in o["engines"], (i, shape) in enumerate(o["shapes"])
+      w = median_([x.shapes[i] for x in results[(engine, "workload")]])
+      q = median_([x.shapes[i] for x in results[(engine, "queries")]])
+      ok = w <= 3q || w < 0.5
+      gap = (engine, shape) in WORKLOAD_KNOWN_GAPS
+      # A known gap still gates against a regression: the one-line call must keep at least half of the cost the
+      # `none` row pays (the bulk cells went from about 11 s to 0.8 s), so a cell that loses its coverage fails.
+      n0 = haskey(results, (engine, "none")) ? median_([x.shapes[i] for x in results[(engine, "none")]]) : NaN
+      gap_ok = !gap || isnan(n0) || w <= n0 / 2
+      println("  $(ok ? "holds" : !gap ? "MISSES" : gap_ok ? "known gap" : "known gap, REGRESSED") $(engine) first " *
+              "`$(shape)`: workload $(fmt(w)) s, queries $(fmt(q)) s")
+      ok || gap || push!(failures, "$(engine): the `workload` package's first `$(shape)` took $(fmt(w)) s, more than " *
+                                   "3× the `queries` package's $(fmt(q)) s: precompile_workload stopped covering it.")
+      ok || gap_ok || push!(failures, "$(engine): the `workload` package's first `$(shape)`, a known gap, took " *
+                                      "$(fmt(w)) s, more than half the no-workload row's $(fmt(n0)) s: " *
+                                      "precompile_workload stopped covering it.")
+    end
   end
   loads = [x.loadavg for rs in values(results) for x in rs]
   maximum(loads) > o["max-load"] &&

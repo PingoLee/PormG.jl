@@ -90,7 +90,7 @@ PORMG_TEST_SHARD=2/3 julia -O0 --project=. -e 'using Pkg; Pkg.test()'
 
 The *full tier* (`.github/workflows/full-tier.yml`) runs nightly on `main` and by hand: the unit suite on
 Windows, where a CRLF line end can fail and Ubuntu does not (PR #228). A Windows-only failure therefore
-shows the next morning rather than on the pull request, and a release needs the full tier green on its commit:
+shows the next morning rather than on the pull request. Before a release, run it by hand on the release commit:
 
 ```
 gh workflow run full-tier.yml --ref <branch>

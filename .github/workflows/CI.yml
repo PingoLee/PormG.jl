@@ -2,7 +2,7 @@ name: CI
 
 # The fast tier (#1960): what every pull request and every push to main runs. Ubuntu only, no coverage, the unit
 # suite in three parallel shards, the first-call trace guard as a job of its own, and the load contract. Windows and
-# anything slower are the full tier (full-tier.yml: nightly, by hand, and on the release commit).
+# anything slower are the full tier (full-tier.yml: nightly, and by hand, as on a release commit).
 on:
   push:
     branches: [main]
@@ -75,7 +75,7 @@ jobs:
           # direct dependency to the TOP of its `[compat]` range. For
           # `Decimals = "0.4, 0.5"` that top is 0.5.x, which NO registered LibPQ release
           # allows (every one of them pins `Decimals 0.4`), so the test environment
-          # cannot resolve and all four jobs in this matrix die in `Pkg.resolve`, before
+          # cannot resolve and every job in this matrix dies in `Pkg.resolve`, before
           # the first testset. Measured: with no pin the resolver picks Decimals 0.4.1 +
           # LibPQ 1.18.0 and resolves clean; adding `Decimals@0.5.1` leaves LibPQ with no
           # versions left. #593 is the receipt — 4/4 red here, green on `floor-resolve`

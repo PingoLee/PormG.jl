@@ -95,3 +95,32 @@ end
         @test_throws ErrorException unit_shard(bad)
     end
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CI runs every shard, and the full tier never runs on a pull request
+# What it tests: `.github/workflows/CI.yml` has one `shard:` list, and it is exactly `1/N … N/N` for one N, which
+#   the `test` job hands to `PORMG_TEST_SHARD`; `.github/workflows/full-tier.yml` triggers on `schedule` and
+#   `workflow_dispatch` only and never cancels a run. Text scans, as #574's guard reads floor-resolve.yml.
+# Why it matters: the check above proves every file is in one of N shards, not that CI runs all N. A list that
+#   drops `'3/3'`, or bumps N in some entries only (`'1/4', '2/4', '3/4'`), turns a shard's files off on every pull
+#   request with every job green. The full tier is the nightly and pre-release run; on a pull request it would
+#   double the cost the fast tier exists to cut (#1960).
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "CI runs every shard of one N; the full tier is nightly and by hand (#1960)" begin
+    workflows = joinpath(@__DIR__, "..", "..", ".github", "workflows")
+    # CRLF on a Windows checkout: the scans read lines, not bytes.
+    ci = replace(read(joinpath(workflows, "CI.yml"), String), "\r\n" => "\n")
+    lists = collect(eachmatch(r"\n\s+shard:\s*\[([^\]]*)\]", ci))
+    @test length(lists) == 1
+    specs = [String(strip(s, [' ', '\'', '"'])) for s in split(lists[1].captures[1], ',')]
+    n = length(specs)
+    @test n >= 2 && specs == ["$i/$n" for i in 1:n]
+    @test occursin(r"\n\s+PORMG_TEST_SHARD:\s*\$\{\{\s*matrix\.shard\s*\}\}", ci)
+
+    ft = replace(read(joinpath(workflows, "full-tier.yml"), String), "\r\n" => "\n")
+    on = match(r"\non:\n((?:[ #][^\n]*\n|\n)*)", ft)
+    @test on !== nothing
+    triggers = on === nothing ? String[] : [m.captures[1] for m in eachmatch(r"\n  ([a-z_]+):", "\n" * on.captures[1])]
+    @test sort(triggers) == ["schedule", "workflow_dispatch"]
+    @test occursin(r"\n  cancel-in-progress:\s*false", ft)
+end

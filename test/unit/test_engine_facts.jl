@@ -57,8 +57,15 @@ const _EF_FACTS = vcat(
    (PormG.Dialect, :_json_extract_expr)],           # the value a JSON path lookup reads
 )
 
-# A method defined by test code, in `Main` or a module inside it, rather than by PormG or one of its extensions.
-_ef_test_method(m::Method) = Base.moduleroot(m.module) === Main
+# A method a test file defines for its own mock engine: an engine parameter whose type is defined under `Main`
+# (`CjeThrowingPostgres <: PormGPostgres`). A method a test defines on one of PormG's own types (a fallback on
+# `PormGBackend`) is not skipped: it changes dispatch for every file after it, so it stays red here.
+function _ef_test_method(m::Method)::Bool
+  for T in Base.unwrap_unionall(m.sig).parameters[2:end]
+    T isa DataType && _ef_engine(T) !== nothing && Base.moduleroot(parentmodule(T)) === Main && return true
+  end
+  return false
+end
 
 # The engine a method parameter names: `:postgres`, `:sqlite`, `:mysql`, or `nothing` for a non-engine one.
 _ef_engine(T) = T isa Type && T <: PormG.PormGPostgres ? :postgres :
@@ -173,9 +180,9 @@ end
     f = getfield(mod, name)
     covered = Set{Symbol}()
     for m in methods(f)
-      # A method a test file defines on a mock engine (`test_cache_join_errors_1870.jl`'s throwing JSON extraction) is
-      # not PormG's, and whether one exists here depends on the files that ran before this one in the same process:
-      # with sharded runs (#1960) it changed this file's count by shard.
+      # A method a test file defines for its own mock engine (`test_cache_join_errors_1870.jl`'s throwing JSON
+      # extraction) is not PormG's, and whether one exists here depends on the files that ran before this one in the
+      # same process: with sharded runs (#1960) it changed this file's count by shard.
       _ef_test_method(m) && continue
       params = Base.unwrap_unionall(m.sig).parameters[2:end]
       engines = filter(!isnothing, map(_ef_engine, params))

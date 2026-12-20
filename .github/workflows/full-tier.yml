@@ -1,7 +1,7 @@
 name: Full tier
 
 # The full tier (#1960): what the fast tier (CI.yml, every pull request and every push to main) leaves out, run nightly
-# on main, by hand, and before a release (the release checklist: "the full tier is green on the release commit").
+# on main and by hand. Before a release, run it by hand on the release commit.
 #
 #   * Windows' unit suite, without coverage. A Windows-only failure then shows the next morning, never in a release.
 #   * No coverage job: nothing in the repository consumes coverage (no upload, no badge), and collecting it cost the

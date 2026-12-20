@@ -1,5 +1,8 @@
 name: CI
 
+# The fast tier (#1960): what every pull request and every push to main runs. Ubuntu only, no coverage, the unit
+# suite in three parallel shards, the first-call trace guard as a job of its own, and the load contract. Windows and
+# anything slower are the full tier (full-tier.yml: nightly, by hand, and on the release commit).
 on:
   push:
     branches: [main]
@@ -11,34 +14,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # TEMPORARY (#1960 step 1): the variants this PR measures, side by side in one run so that the
-  # `cancel-in-progress` group above never sets one variant against another. A later commit on the
-  # same PR reduces this matrix to the fast tier.
-  #   A   as today: coverage on (the action's default), the whole suite in one job
-  #   B   coverage off
-  #   C3  B, split into 3 shards (PORMG_TEST_SHARD, test/unit_shards.jl)
-  #   C4  B, split into 4 shards
-  # and Windows under B. Every job prints `[unit-time] <seconds> <file> pass=<n> broken=<n>` (PORMG_TEST_TIMES=1).
-  # Rounds 2 and 3 split C3/C4 by test/unit_times.tsv (variant A's times in round 1).
   test:
-    name: ${{ matrix.variant }} — ${{ matrix.os }}${{ matrix.shard != '' && format(' — shard {0}', matrix.shard) || '' }}
+    name: Unit tests — Julia ${{ matrix.julia-version }} — ${{ matrix.os }} — shard ${{ matrix.shard }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Round 3: C3 and C4 again, each `[unit-time]` line now carrying the file's pass and broken
-          # counts. Round 2 (run 50552870879): C4's shards summed to B's 215212 pass / 2 broken and
-          # C3's to 215210 / 2, so the counts name the file whose count depends on the shard it is in.
-          - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '1/3' }
-          - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '2/3' }
-          - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '3/3' }
-          - { variant: C4, os: ubuntu-latest,  coverage: 'false', shard: '1/4' }
-          - { variant: C4, os: ubuntu-latest,  coverage: 'false', shard: '2/4' }
-          - { variant: C4, os: ubuntu-latest,  coverage: 'false', shard: '3/4' }
-          - { variant: C4, os: ubuntu-latest,  coverage: 'false', shard: '4/4' }
+        # The one supported version: the Project.toml `julia = "1.13"` floor, which is
+        # also the current stable (README → Requirements). The floor was 1.12 (#211, the
+        # world-age semantics hot reload needs) and moved to 1.13, so 1.12 is no longer
+        # tested; a second entry belongs here only when a newer minor is supported too.
+        #
+        # PINNED rather than spelled `'1'`: the floating alias made the check name
+        # ("Julia 1") not say which version actually ran, and let a new minor change
+        # what CI tested with no PR. The cost is that this list needs a bump when a new
+        # minor ships — which is the point: the bump is reviewable.
+        #
+        # Integration tests (test/integration/) require a live PostgreSQL database
+        # and are NOT part of this CI job — they run separately in a dev environment.
+        julia-version: ['1.13']
+        # Windows runs in the full tier (full-tier.yml): it took 70.6 min against Ubuntu's 57.5 on the same suite
+        # (#1960 step 1, run 50542667732). The cost: a Windows-only failure (a CRLF line end, PR #228) shows in the
+        # nightly run, not on the pull request.
+        os: [ubuntu-latest]
+        # Three shards of the unit suite (`PORMG_TEST_SHARD`, test/unit_shards.jl), each file in exactly one, split by
+        # each file's time in test/unit_times.tsv; test/unit/test_unit_shards.jl fails on a file left out or run twice.
+        # #1960 step 1 measured one job (54.5 min), three shards (slowest job 26.6 and 27.1 min in two runs) and four
+        # (25.7 and 29.5): a fourth shard adds a job's setup and saves no wall time.
+        shard: ['1/3', '2/3', '3/3']
     env:
       PORMG_TEST_SHARD: ${{ matrix.shard }}
+      # Each file prints `[unit-time] <seconds> <file> pass=<n> broken=<n>`: the times regenerate
+      # test/unit_times.tsv, and the counts check the shards' sum against one process file by file.
       PORMG_TEST_TIMES: '1'
 
     steps:
@@ -46,7 +53,7 @@ jobs:
 
       - uses: julia-actions/setup-julia@v2
         with:
-          version: '1.13'
+          version: ${{ matrix.julia-version }}
 
       - uses: julia-actions/cache@v2
 
@@ -58,7 +65,11 @@ jobs:
       # extensions load and the SQLite-backed unit tests run.
       - uses: julia-actions/julia-runtest@v1
         with:
-          coverage: ${{ matrix.coverage }}
+          # Off (#1960): nothing in the repository consumes coverage (no upload, no badge, no
+          # threshold), it cost the suite ~10 of its minutes (61m18s of tests with it, 51m31s
+          # without, run 50542667732), and it turns off the package images' native code, so
+          # every first-call check in test/unit/test_precompile_hints.jl was skipped here.
+          coverage: false
           # OFF DELIBERATELY (#599). The input's `auto` default means "true when the PR
           # was opened by Dependabot or CompatHelper" — and on those PRs it pins every
           # direct dependency to the TOP of its `[compat]` range. For
@@ -102,21 +113,33 @@ jobs:
           # precompile, that cost comes back on every PR that touches `src/`.
           optimize: '0'
 
-      # The #1732 first-call guard (#1736): test/unit/test_precompile_hints.jl starts a fresh
-      # `--trace-compile` process per PostgreSQL driver and fails when a first call compiles what
-      # the extensions' workloads should have cached. The step above runs it under coverage, which
-      # turns off the package images' native code, so there it is skipped. This runs the file
-      # alone without coverage, at the default -O (package images are keyed by it).
-      #   * --project=test/integration: the env that carries LibPQ and Postgres; its Manifest is
-      #     gitignored, hence the instantiate.
-      #   * !cancelled(): a red unit suite must not skip this step, or a change that breaks both
-      #     would report only the suite. Ubuntu only: one platform is enough to catch a lost
-      #     workload or an invalidation, and the guard is not about the OS.
-      - name: First-call trace guard (no coverage)
-        if: ${{ matrix.variant == 'A' && !cancelled() }}
-        run: |
-          julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'
-          julia --project=test/integration test/unit/test_precompile_hints.jl
+  # The #1732 first-call guard (#1736): test/unit/test_precompile_hints.jl starts a fresh
+  # `--trace-compile` process per PostgreSQL driver and fails when a first call compiles what
+  # the extensions' workloads should have cached. Its shard runs it too, at -O0; this job runs the
+  # file alone at the default -O, the package images an application gets (they are keyed by it),
+  # in parallel with the shards rather than after the suite in the same job (#1960).
+  #   * --project=test/integration: the env that carries LibPQ and Postgres; its Manifest is
+  #     gitignored, hence the instantiate.
+  #   * Ubuntu only: one platform is enough to catch a lost workload or an invalidation, and the
+  #     guard is not about the OS.
+  first-call-guard:
+    name: First-call trace guard — Julia ${{ matrix.julia-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in step with the `test` job's matrix above.
+        julia-version: ['1.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia-version }}
+      - uses: julia-actions/cache@v2
+      - name: Instantiate the integration environment
+        run: julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'
+      - name: First-call trace guard
+        run: julia --project=test/integration test/unit/test_precompile_hints.jl
 
   # Prove the loading contract: `using PormG` works with NO SQL driver present, and a
   # backend operation raises the friendly "load the driver" error instead of a missing

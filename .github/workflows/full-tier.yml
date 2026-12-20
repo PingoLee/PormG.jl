@@ -1,0 +1,44 @@
+name: Full tier
+
+# The full tier (#1960): what the fast tier (CI.yml, every pull request and every push to main) leaves out, run nightly
+# on main and by hand. Before a release, run it by hand on the release commit.
+#
+#   * Windows' unit suite, without coverage. A Windows-only failure then shows the next morning, never in a release.
+#   * No coverage job: nothing in the repository consumes coverage (no upload, no badge), and collecting it cost the
+#     unit suite ~10 of its minutes and skipped the first-call guard's checks (#1960 step 1).
+#
+# Not here, as they were: floor-resolve.yml (on a version tag), first-call.yml (weekly), and the application workload
+# check (test/performance/app_workload_check.jl), a release step run by hand.
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+# A run is never cancelled by another: the nightly run and a dispatched one each finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Unit tests — Julia 1.13 — windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.13'   # keep in step with CI.yml's matrix
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        with:
+          # The same three inputs as CI.yml's `test` job, for the same reasons (see the comments there): no forced
+          # ceiling (#599), no coverage (#1960), `-O0` (#819).
+          force_latest_compatible_version: false
+          coverage: false
+          optimize: '0'

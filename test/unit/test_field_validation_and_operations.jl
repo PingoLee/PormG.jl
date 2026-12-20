@@ -22,7 +22,7 @@ using TimeZones
 using DataFrames
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
-const QB = PormG.QueryBuilder
+import PormG.QueryBuilder as QB   # an import, as every unit file binds it: a `const` beside another file's import fails in a shard (#1960)
 const Models = PormG.Models
 
 # Mock Postgres Dialect for inspection

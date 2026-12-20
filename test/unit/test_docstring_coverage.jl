@@ -345,7 +345,8 @@ end
     @testset "the `public`-but-unexported surface is exactly the declared set" begin
         expected = Dict(
             # `precompile_queries` (#1945): an application's precompile workload renders on an offline key.
-            PormG              => [:import_models, :install_ai_skills, :precompile_queries, :setup],
+            # `precompile_workload` (#1959): the one line that renders PormG's own shapes there.
+            PormG              => [:import_models, :install_ai_skills, :precompile_queries, :precompile_workload, :setup],
             # `DataFrame` left the set with #1344: a query is a Tables.jl source and DataFrames' own
             # constructor reads it, so PormG owns no `DataFrame` binding to mark.
             PormG.QueryBuilder => [:ObjectHandler, :delete, :earliest, :explain_query, :first,

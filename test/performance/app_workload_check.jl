@@ -99,9 +99,13 @@ const SHAPES = ["count", "list", "typed", "bulk"]
 # the call's only root in a `--trace-compile` of the cell, and adding `show_query = :sql` to the workload's own
 # `bulk_insert` left the cell at 0.83 s). The decision named Postgres.jl, the engines the issue measured; MySQL's
 # cell is the same 0.8 s for the same reason (2026-12-20). SQLite's bulk holds (0.39 s): its per-row-type compile
-# is under the 0.5 s bound. The stop rule reports these cells and does not fail on them.
-const WORKLOAD_KNOWN_GAPS = Set([("sqlite", "typed"), ("postgres", "typed"), ("mysql", "typed"),
-                                 ("postgres", "bulk"), ("mysql", "bulk")])
+# is under the 0.5 s bound. The stop rule reports these cells and does not fail on them; each one maps to its
+# ceiling, a fraction of the no-workload (`none`) row's cell. A bulk gap is partly covered (about 11 s → 0.8 s), so it
+# fails above half the `none` cell. A typed gap is not covered at all: the `none` row pays the same second for its
+# `T` (1.2 s against 1.1 s, 2026-12-20), so it has no ceiling and is reported only.
+const WORKLOAD_KNOWN_GAPS = Dict{Tuple{String,String},Float64}(
+  ("sqlite", "typed") => Inf, ("postgres", "typed") => Inf, ("mysql", "typed") => Inf,
+  ("postgres", "bulk") => 0.5, ("mysql", "bulk") => 0.5)
 const PKG_UUIDS = Dict(
   "PormG" => "7d8d7541-4d3d-4580-80a2-17064efb0993", "PrecompileTools" => "aea7be01-6a6a-4083-8856-8a6e6704d82a",
   "HTTP" => "cd3eb016-35fb-5094-929b-558a96fad6f3", "DataFrames" => "a93c6f00-e57d-5684-b7b6-d8193f3e46c0",
@@ -512,17 +516,18 @@ function main(args::Vector{String})
       w = median_([x.shapes[i] for x in results[(engine, "workload")]])
       q = median_([x.shapes[i] for x in results[(engine, "queries")]])
       ok = w <= 3q || w < 0.5
-      gap = (engine, shape) in WORKLOAD_KNOWN_GAPS
-      # A known gap still gates against a regression: the one-line call must keep at least half of the cost the
-      # `none` row pays (the bulk cells went from about 11 s to 0.8 s), so a cell that loses its coverage fails.
+      gap = haskey(WORKLOAD_KNOWN_GAPS, (engine, shape))
+      # A partly covered gap still gates against a regression: the one-line call must keep the cell under its
+      # ceiling, a fraction of what the `none` row pays, so a cell that loses its coverage fails.
       n0 = haskey(results, (engine, "none")) ? median_([x.shapes[i] for x in results[(engine, "none")]]) : NaN
-      gap_ok = !gap || isnan(n0) || w <= n0 / 2
+      ceiling = get(WORKLOAD_KNOWN_GAPS, (engine, shape), Inf)
+      gap_ok = !gap || isnan(n0) || w <= ceiling * n0
       println("  $(ok ? "holds" : !gap ? "MISSES" : gap_ok ? "known gap" : "known gap, REGRESSED") $(engine) first " *
               "`$(shape)`: workload $(fmt(w)) s, queries $(fmt(q)) s")
       ok || gap || push!(failures, "$(engine): the `workload` package's first `$(shape)` took $(fmt(w)) s, more than " *
                                    "3× the `queries` package's $(fmt(q)) s: precompile_workload stopped covering it.")
       ok || gap_ok || push!(failures, "$(engine): the `workload` package's first `$(shape)`, a known gap, took " *
-                                      "$(fmt(w)) s, more than half the no-workload row's $(fmt(n0)) s: " *
+                                      "$(fmt(w)) s, more than $(ceiling)× the no-workload row's $(fmt(n0)) s: " *
                                       "precompile_workload stopped covering it.")
     end
   end

@@ -1,6 +1,6 @@
 
 # User-facing lifecycle helpers: `setup`, `install_ai_skills`, `upgrade_guide`, `import_models`,
-# `precompile_queries`.
+# `precompile_queries`, `precompile_workload`.
 # Included last in PormG.jl — this file consumes the layers above and nothing depends on it.
 #
 # `_emsg` used to live here, which forced this file to be included before Models/QueryBuilder even
@@ -270,8 +270,14 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     password = ""
     port = 5432
     postgres_driver::Union{Nothing, String} = nothing
+    # #1959: the workload line printed at the end, decided in this one branch. SQLite's `bulk_insert`
+    # holds without the application's own types; PostgreSQL's does not.
+    workload_adapter::String = ":postgres"
+    own_types::String = "A typed read (`list(T)`) and `bulk_insert` are compiled"
 
     if adapter == "SQLite"
+        workload_adapter = ":sqlite"
+        own_types = "A typed read (`list(T)`) is compiled"
         print("Database filename [Default: database.sqlite]: ")
         database = read_input()
         if isempty(database); database = "database.sqlite"; end
@@ -333,9 +339,7 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     println(_emsg("You can now load it using: \e[36mPormG.Configuration.load($(repr(path))$root_kw)\e[0m"))
 
     # #1959: the one line an application package's precompile workload holds. Printed only: `setup` writes no
-    # application code. SQLite's `bulk_insert` holds without its own types; PostgreSQL's does not.
-    workload_adapter = adapter == "SQLite" ? ":sqlite" : ":postgres"
-    own_types = adapter == "SQLite" ? "A typed read (`list(T)`) is compiled" : "A typed read (`list(T)`) and `bulk_insert` are compiled"
+    # application code.
     println()
     println("If your application is a package, put this line in its `@compile_workload`, in the package that loads")
     println("its other packages (HTTP, DataFrames, …) itself, so its first query does not compile at run time:")

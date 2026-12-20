@@ -142,8 +142,9 @@ shapes rendered here on PormG's own F1 models serve the application's models too
 - **The package that calls it must load the packages that invalidate PormG's code** (HTTP, DataFrames,
   …) as its own dependencies, before its workload runs, as for [`precompile_queries`](@ref).
 - **What it leaves to `precompile_queries`:** what compiles for the application's own types, which a call
-  inside PormG cannot name: a typed read's build for its row type (`list(DriverRow; show_query = :sql)`), and
-  on PostgreSQL and MySQL `bulk_insert` for its row type; and a query shape it does not render (a CTE, a
+  inside PormG cannot name: a typed read's build for its row type (`list(DriverRow; show_query = :sql)`, about
+  0.35 s at its first call) and `bulk_insert` for its row type (about 0.15 s), on every engine, with the models
+  bound by typed globals (#1978); and a query shape it does not render (a CTE, a
   subquery, a window function, an unusual filter). Render those through `precompile_queries` with the
   application's own queries and types; both calls can sit in one workload. Decoding rows into a type needs a
   result, so it stays first-call work either way.
@@ -270,14 +271,11 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     password = ""
     port = 5432
     postgres_driver::Union{Nothing, String} = nothing
-    # #1959: the workload line printed at the end, decided in this one branch. SQLite's `bulk_insert`
-    # holds without the application's own types; PostgreSQL's does not.
+    # #1959: the workload line printed at the end, decided in this one branch.
     workload_adapter::String = ":postgres"
-    own_types::String = "A typed read (`list(T)`) and `bulk_insert` are compiled"
 
     if adapter == "SQLite"
         workload_adapter = ":sqlite"
-        own_types = "A typed read (`list(T)`) is compiled"
         print("Database filename [Default: database.sqlite]: ")
         database = read_input()
         if isempty(database); database = "database.sqlite"; end
@@ -344,7 +342,9 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     println("If your application is a package, put this line in its `@compile_workload`, in the package that loads")
     println("its other packages (HTTP, DataFrames, …) itself, so its first query does not compile at run time:")
     println(_emsg("    \e[36mPormG.precompile_workload(; adapter = $(workload_adapter))\e[0m"))
-    println("$(own_types) for each of your own types: add those calls through `PormG.precompile_queries` beside it.")
+    # #1978: on every engine, with the models bound by typed globals as `generate_models_from_db` writes them.
+    println("A typed read (`list(T)`) and `bulk_insert` are compiled for each of your own types: add those calls " *
+            "through `PormG.precompile_queries` beside it.")
 
     println()
     println(_emsg("\e[34m--- AI Assistant Setup ---\e[0m"))

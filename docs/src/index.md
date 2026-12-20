@@ -312,9 +312,9 @@ them. Put it in the package that loads them; it needs no database. See
 for what it covers, and `PormG.precompile_queries` for your own queries beside it.
 
 Two calls compile for your own types, which a call inside PormG cannot name: a typed read's build
-(`list(DriverRow)`) and, on PostgreSQL and MySQL, `bulk_insert` (its row type). Render those through
-`PormG.precompile_queries` in the same block, with your own types (decoding rows into `DriverRow` still
-compiles on the first real read):
+(`list(DriverRow)`, about 0.35 s at its first call) and `bulk_insert` (its row type, about 0.15 s).
+Render those through `PormG.precompile_queries` in the same block, with your own types (decoding rows
+into `DriverRow` still compiles on the first real read):
 
 ```julia
 # `models` is the module `@import_models` bound under the key "db" (the models above).

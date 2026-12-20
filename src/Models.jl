@@ -5036,8 +5036,9 @@ function format_json_sql(value::Union{Bool, Integer, AbstractFloat})
   return JSON.json(value)
 end
 
-# Reached by a `JSONField(default = …)` of another type (a write refuses one first, in `_validate_json_value`), so the
-# text does not name the field: `validate_default` puts "Invalid default value for JSONField:" before it (#1968).
+# Reached by a `JSONField(default = …)` of another type (a write refuses one first, in `_validate_json_value`) and by a
+# filter's JSON document of one (`@jcontains`), so the text names no field: the caller's prefix does, such as
+# `validate_default`'s "Invalid default value for JSONField:" (#1968).
 function format_json_sql(value)
   throw(InvalidValueError("a JSON value must be a JSON string, a Dict, a Vector, a NamedTuple or a scalar, got $(typeof(value)).", :type))
 end
@@ -6750,9 +6751,12 @@ end
 # A float is the decimal its shortest text spells (`0.1` is 0.1, not 0.1000000000000000055…), the value its
 # `Float64` default rendered before. Any other `Real` is taken as a `Float64`, as before. `Inf` and `NaN` are refused as
 # not finite numbers, the text path's words (#1968): `format2float64`'s "out of range for a 64-bit float" is a
-# `FloatField`'s reason, and a `DecimalField` has no 64-bit float to be out of.
+# `FloatField`'s reason, and a `DecimalField` has no 64-bit float to be out of. A finite value past a `Float64`'s range
+# (`big"1e400"`) is refused in a decimal's words too, with the bound a number default can take.
 function format2decimal(x::Real)::Decimals.Decimal
   _decimal_finite_or_refuse(x)
+  isfinite(Float64(x)) || throw(FieldValidationError(
+    "a $(typeof(x)) past $(floatmax(Float64)) in magnitude is out of range for a decimal default given as a number"))
   return _decimal_of_text(repr(format2float64(x)))::Decimals.Decimal
 end
 # A `Float32` or `Float16` is the decimal ITS shortest text spells (#1967): `Float32(0.1)` is `0.1`, as a write of it binds

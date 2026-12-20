@@ -190,9 +190,10 @@ function keyless_delete_step()::Bool
         back = M.ResultTally.objects.order_by("position").list(TallyNT)
         removed = first(M.ResultTally.objects.delete(allow_delete_all = true)::Tuple{Int, Dict{String, Integer}})
         left = M.ResultTally.objects.list(TallyNT)
-        say("keyless_delete", string(r.count, " rows written; ", length(back), " read back; removed ", removed, "; ",
-                                     length(left), " left"))
-        return r.count == length(sent) && length(back) == length(sent) && removed == length(sent) && isempty(left)
+        equal = sort(back) == sort(sent)   # the rows themselves, not only their count
+        say("keyless_delete", string(r.count, " rows written; ", length(back), " read back; equal ", equal, "; removed ",
+                                     removed, "; ", length(left), " left"))
+        return r.count == length(sent) && equal && removed == length(sent) && isempty(left)
     catch e
         failed("keyless_delete", e)
         return false

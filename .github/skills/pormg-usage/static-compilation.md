@@ -51,3 +51,16 @@ end
 - **`close_all!()` before `main` returns**, in a `finally`.
 - **Errors:** catch PormG's error types as usual and print their typed fields (`e.sqlstate`,
   `e.message`), never the exception or `e.cause` itself.
+
+## Without DataFrames
+
+A `DataFrame` does not run trimmed (its columns are `AbstractVector`). Use, in this order (run trimmed on SQLite):
+
+- **Typed rows:** `list(T)`, a `Vector{T}`.
+- **Columns:** `Tables.columntable(rows)` over a `list(@NamedTuple{…})` read. Over a `Vector` of a struct it does not
+  run trimmed yet (Tables.jl's generic row path).
+- **Rows and columns together:** `StructArray(rows)` (StructArrays.jl, the app's dependency): `filter`, `sort`,
+  `sa.field`, and `StructArrays.components(sa)` for the columns.
+- **Writes:** `bulk_insert` from a `Vector` of `NamedTuple`s, a column table, or a `StructArray` (of a struct or of
+  `NamedTuple`s). A `Vector` of a struct is not a Tables.jl table (refused under the JIT too): wrap it, `StructArray(rows)`.
+- **Grouping and joining:** in SQL (`values(…)` with `Count`/`Sum`, relation paths), not over the rows in Julia.

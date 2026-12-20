@@ -1459,6 +1459,20 @@ _require_statement_conn(@nospecialize(conn)) = conn === nothing &&
 # `:join` at all (every cascade arm is a join-free `"<fk>__@in"` filter). It does move
 # `:parameter_buckets` (a root's ON value reports under `:where`), which is public `:dict` output.
 # ─────────────────────────────────────────────────────────────────────────────
+# A collected entry's query (#1971, #1599 layer 7). The entry is a `Dict{Symbol, Union{String, SQLObjectHandler}}`, so
+# reading the handler's `object` field off that entry was a run-time `getproperty` on an untyped value. `ObjectHandler`,
+# the handler a query is, is read at its type, so every read below is static; any other handler takes one run-time
+# call, as `prepare_related_query`'s copy does. An unfiltered `delete(allow_delete_all = true)` raised a `MethodError`
+# in a trimmed image at the `filter` read in `_collector_predicate` before this.
+function _entry_query(entry::Dict{Symbol, Union{String, SQLObjectHandler}})::SQLObjectQuery
+  handler = entry[:objct]
+  return handler isa ObjectHandler ? handler.object : _entry_query_other(handler)
+end
+@noinline _entry_query_other(@nospecialize(handler))::SQLObjectQuery = getproperty(handler, :object)
+# Whether the entry's query has no filter: an unfiltered `delete(allow_delete_all = true)` (#1971). The read that raised
+# in a trimmed image, so `test_trim_shape_pins.jl` pins this function, not only the accessor.
+_entry_unfiltered(entry::Dict{Symbol, Union{String, SQLObjectHandler}})::Bool = isempty(_entry_query(entry).filter)
+
 function _collector_predicate(connection::_SQLEngine,
     keys::Vector{Dict{Symbol, Union{String, SQLObjectHandler}}})
   parameters = get_parameter(connection)
@@ -1481,7 +1495,7 @@ function _collector_predicate(connection::_SQLEngine,
     # Only a lone, genuinely UNFILTERED root arm may be empty (`allow_delete_all`). An empty arm beside
     # others would drop a WHERE whose other arms had already bound values — markers and values out of
     # step — and a filtered root that rendered no predicate would delete every row. Refuse both.
-    (length(arms) == 1 && isempty(keys[1][:objct].object.filter)) || error(_emsg("PormG internal error in delete(): a path rendered no row predicate (one of $(length(arms)) collected) — this should not happen; please report it."))
+    (length(arms) == 1 && _entry_unfiltered(keys[1])) || error(_emsg("PormG internal error in delete(): a path rendered no row predicate (one of $(length(arms)) collected) — this should not happen; please report it."))
     return "", parameters, alias[]
   end
   where_sql = length(arms) == 1 ? arms[1] : join(("($(arm))" for arm in arms), " OR ")
@@ -1586,7 +1600,7 @@ stripped from a private copy: the entry's `:key` projection is what a child's `"
 but a row predicate has no projection (#765, the #668 move).
 """
 function _build_entry(connection::_SQLEngine, key::Dict{Symbol, Union{String, SQLObjectHandler}}, parameters)
-  work = _mutation_copy(key[:objct].object)   # #1599 layer 7: `update`'s copy, `values` emptied
+  work = _mutation_copy(_entry_query(key))   # #1599 layer 7: `update`'s copy, `values` emptied
   # #1002: a row predicate — `pk IN (…)` and an `EXISTS` fence — so a repeated row is invisible.
   return build(work, connection=connection, parameters=parameters, semi_join=true, mutation=true)
 end
@@ -1616,8 +1630,7 @@ function delete_objects(connection::_SQLEngine, model::PormGModel, keys::Vector{
   isempty(keys) && error(_emsg("PormG internal error in delete(): delete_objects was called with no keys for $(model.name) — this should not happen; please report it."))
 
   if size(keys, 1) == 1 && keys[1][:key] == DIRECT_DELETE_KEY_SENTINEL
-    objct = keys[1][:objct]
-    isempty(objct.object.filter) || throw(QueryBuildError("Delete on keyless model $(model.name) with filters is not supported; define a primary key or delete all rows explicitly"))
+    _entry_unfiltered(keys[1]) || throw(QueryBuildError("Delete on keyless model $(model.name) with filters is not supported; define a primary key or delete all rows explicitly"))
 
     sql = "DELETE FROM $(safe_table_identifier(Models.model_table_name(model), connection))"
 

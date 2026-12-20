@@ -7,6 +7,10 @@
 # bulk_insert. It fails unless that binary exits 0 and prints its write, read, update, delete and bulk
 # lines and both refusals.
 #
+# A third SQLite job builds the containers entry (test/trim/tables.jl, #1971): typed rows, a NamedTuple read, a
+# column table and a StructArray, each read and bulk-written back. It fails unless that binary exits 0 and prints each
+# step's line, the pinned Tables.jl wall for a Vector of a struct included.
+#
 # Two more jobs build the fixture's server variants (test/trim/mysql, test/trim/postgres, #1614) and run
 # them against a service container: MySQL 8.4, and PostgreSQL 19 through Postgres.jl with SCRAM-SHA-256.
 # Each fails unless its binary exits 0, prints the row, runs the single-row write (create, read back, update,
@@ -46,6 +50,19 @@ env:
   TRIM_JULIAC: '0.3.12'
   # The row the read-only entry prints, as its JIT control does (test/trim/prep.jl seeds it).
   TRIM_EXPECTED_ROW: "step\trow\t1 2008 Monaco Grand Prix 2008-05-25"
+  # The containers entry (test/trim/tables.jl, #1971): typed rows, a `NamedTuple` read, a column table and a StructArray,
+  # each read and each bulk-written back. `columntable_struct` is Tables.jl's wall for a `Vector` of a struct, pinned so
+  # that the day it trims, this line changes and the docs' "Without DataFrames" section is revisited.
+  TRIM_TABLES_LINES: |-
+    step\trows\tlist(ResultRow) 6 rows; positions 1, 1, 2, 3, 4, 5; 2 winners; driver ids descending 6, 5, 4, 3, 2, 1
+    step\tnamedtuple\tlist(NamedTuple) 6 rows; a Tables.jl table true; equal to the struct read true
+    step\tcolumntable\tcolumns resultid, raceid, driverid, position; positions 1-5; 6 drivers; position column a Vector{Int64} true
+    step\tcolumntable_struct\tMethodError: Tables.jl's row-to-column builder for a Vector of a struct (#1971)
+    step\tstructarray\tStructArray 6 rows; 2 winners; driver ids 6, 5, 4, 3, 2, 1; components resultid, raceid, driverid, position
+    step\tbulk_from\tVector{NamedTuple}: 6 rows; 6 read back; equal true; removed 6
+    step\tbulk_from\tcolumntable: 6 rows; 6 read back; equal true; removed 6
+    step\tbulk_from\tStructArray: 6 rows; 6 read back; equal true; removed 6
+    step\tbulk_from\tStructArray of a struct: 6 rows; 6 read back; equal true; removed 6
   # The read steps every entry runs after its first read (test/trim/tools/reads.jl, #1599 layer 5): a comparison
   # filter on a date and on an integer, an order_by each way, and the other common lookups (`__@gt`, `__@lte`,
   # `__@range`, `__@in` over integers and over text, `__@isnull` each way, `__@icontains`, `__@contains`), and the
@@ -266,6 +283,86 @@ jobs:
   # each checked by a typed read, then a bulk_insert of two rows that the typed read sees, and one whose second row
   # validation refuses (its refusal's text, and no row written). The job fails
   # unless the binary exits 0 and prints each of those lines.
+
+  # The containers entry (#1971): the containers an application keeps typed rows in instead of a `DataFrame`, built and
+  # run on SQLite. StructArrays is a dependency of the fixture only (test/trim/Project.toml).
+  containers:
+    name: Trimmed containers (SQLite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.TRIM_JULIA }}
+      - uses: julia-actions/cache@v2
+      - name: Install JuliaC
+        run: |
+          julia -e 'using Pkg; Pkg.Apps.add(name = "JuliaC", version = ENV["TRIM_JULIAC"])'
+          echo "$(julia -e 'print(first(DEPOT_PATH))')/bin" >> "$GITHUB_PATH"
+      - name: Instantiate the fixture
+        run: |
+          julia --project=test/trim -e 'using Pkg; Pkg.instantiate(); Pkg.status()'
+      - name: JIT control
+        run: |
+          julia --project=test/trim test/trim/prep.jl run-jit
+          julia --project=test/trim test/trim/prep_tables.jl run-jit
+          mkdir -p build
+          julia --project=test/trim test/trim/tables.jl run-jit | tee build/jit.txt
+      - name: Build the trimmed binary
+        id: build
+        run: |
+          mkdir -p build && cd build
+          JULIA_CPU_TARGET=native juliac --project ../test/trim --output-exe tables \
+            --trim=unsafe-warn --experimental ../test/trim/tables.jl 2>&1 | tee build.log
+      - name: Run the trimmed binary
+        run: |
+          julia --project=test/trim test/trim/prep.jl run
+          julia --project=test/trim test/trim/prep_tables.jl run
+          set +e
+          timeout -k 10 300 build/tables run 2>&1 | tee build/run.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "exit status: $status"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::the trimmed containers binary exited with status $status (70 rows, 71 NamedTuple read, 72 column table, 73 StructArray, 74 bulk writes, 124 = timed out)"
+            exit 1
+          fi
+          while IFS= read -r line; do
+            if ! grep -qxF "$(printf '%b' "$line")" build/run.txt; then
+              echo "::error::the trimmed containers binary exited 0 without printing: $line"
+              exit 1
+            fi
+          done <<< "$TRIM_TABLES_LINES"
+      - name: Report the binary
+        if: always()
+        run: |
+          [ -f build/build.log ] && python3 -I test/trim/tools/rows.py build/build.log > build/rows.txt 2>&1 || true
+          {
+            echo "## Trimmed containers entry (Julia $TRIM_JULIA, JuliaC $TRIM_JULIAC)"
+            echo
+            echo "Binary size: $(stat -c %s build/tables 2>/dev/null || echo '-') bytes"
+            echo
+            echo '```'
+            cat build/run.txt 2>/dev/null || echo "(the binary did not run)"
+            echo '```'
+            echo "### Verifier rows (rows.py)"
+            echo '```'
+            cat build/rows.txt 2>/dev/null || echo "(no build log)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trim-containers
+          path: |
+            build/build.log
+            build/run.txt
+            build/jit.txt
+          if-no-files-found: warn
 
   full-write:
     name: Trimmed write (SQLite)

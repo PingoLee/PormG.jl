@@ -142,7 +142,10 @@ else is untested in a trimmed binary, even where it compiles.
 - **Bulk writes from a column table** (#1694), on the three drivers: `bulk_insert` from a `NamedTuple` of vectors (the
   shape a `DataFrame` hands a bulk writer) whose columns are named otherwise than the fields, through `columns =
   ["yr" => "year", …]`, and `bulk_update` from one, matched on a field under two `filters=` pairs whose values have
-  different types (`filters = ["circuitid" => 1, "name" => "Monaco Grand Prix"]`).
+  different types (`filters = ["circuitid" => 1, "name" => "Monaco Grand Prix"]`). On SQLite (#1971), `bulk_insert`
+  from a `Vector` of `NamedTuple`s, from its `Tables.columntable`, from its `StructArray` and from a `StructArray` of a
+  struct, each read back typed.
+- **An unfiltered `delete(allow_delete_all = true)`** on SQLite (#1971), the table emptied and the count returned.
 - **A delete through `SET_DEFAULT`** (the child's key set back to its `default`), a **self-referential
   `CASCADE`** (a chain of rows of one table deleted level by level, #1377) and a **self-referential `SET_NULL`**, on the
   three drivers (#1694).
@@ -163,8 +166,9 @@ else is untested in a trimmed binary, even where it compiles.
   trimmed binary unless that exact call was compiled. `exists()` answers a `Bool` PormG computes, inferred as such, so
   it needs no annotation.
 - **Typed rows into a table sink** (#1599 layer 6), on the three drivers: `Tables.columntable(rows)` over the rows
-  `list(T)` returns, a `NamedTuple` of typed vectors. `Tables` is a dependency of your application, as it is of a
-  `DataFrame`.
+  `list(T)` returns when `T` is a `NamedTuple` type, a `NamedTuple` of typed vectors. `Tables` is a dependency of your
+  application, as it is of a `DataFrame`. Over a `Vector` of a struct it does not run trimmed (see
+  [Without DataFrames](#Without-DataFrames)).
 - **A statement the server refuses** reaches your code as the `StatementError` it raises under the JIT,
   with the server's SQLSTATE (MySQL and PostgreSQL; SQLite has none), its message, and the driver's
   error as the cause ([Error Handling](errors.md)). `IntegrityError` and `OperationalError` take the
@@ -229,6 +233,41 @@ tasks. The SQLite refused statement is checked by hand.
 - **Log records.** A trimmed binary prints no `@error` records, so do not rely on PormG's log messages
   (its warnings included) reaching your output. Print what you need yourself, to `Core.stdout`, as the
   examples below do: in a trimmed binary, `Base.stdout` is not the process's standard output.
+
+## Without DataFrames
+
+A `DataFrame` keeps its columns as `AbstractVector`, so a trimmed binary cannot build one or work on its columns (above).
+What it can use instead, as run on SQLite (#1971):
+
+- **Typed rows first.** `list(T)` returns a `Vector{T}` of the struct or `NamedTuple` you declare. Filter, sort and loop
+  over it as any Julia vector.
+- **Columns, from a `NamedTuple` read.** `Tables.columntable(M.Result.objects.filter(…).list(@NamedTuple{…}))` is a
+  `NamedTuple` of typed vectors. Over a `Vector` of a *struct* it does not run trimmed yet: Tables.jl builds those
+  columns through its generic row path, which a trimmed binary has no code for (the cause is in Tables.jl, not PormG).
+- **A `StructArray` when rows and columns stay together.** `StructArray(rows)` (StructArrays.jl, your application's
+  dependency) holds a struct's fields as typed columns: `filter`, `sort` and `sa.driverid` run trimmed, and
+  `StructArrays.components(sa)` is the column table of struct rows.
+- **Writes take each of them**: `bulk_insert` from a `Vector` of `NamedTuple`s, a `Tables.columntable`, and a
+  `StructArray` of a struct or of `NamedTuple`s. A `Vector` of a struct is not a Tables.jl table, so `bulk_insert`
+  refuses it, under the JIT too: write a struct's rows through `StructArray(rows)`.
+- **Grouping and joining go to SQL**: `values(…)` with `Count`/`Sum`, a relation path across a join, rather than a
+  `groupby` or a `join` over the rows in Julia.
+
+```julia
+using StructArrays          # your application's dependency, not PormG's
+
+struct ResultRow
+    resultid::Int64
+    raceid::Int64
+    driverid::Int64
+    position::Int64
+end
+rows = M.Result.objects.filter("raceid__year" => 2008).list(ResultRow)
+sa = StructArray(rows)
+winners = filter(r -> r.position == 1, sa)
+by_driver = sort(sa; by = r -> r.driverid)
+by_driver.driverid                        # a Vector{Int64}
+```
 
 ## JIT-only tools
 

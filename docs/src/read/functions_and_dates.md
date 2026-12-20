@@ -40,6 +40,12 @@ every season. It is the same shape as Django's `__quarter` lookup and SQL's
 `values()` grouping key when each year's periods must not be merged. They sit beside `@yyyy_mm`,
 which works the same way for months.
 
+A `@yyyy_mm` value takes a one- or two-digit month, as a date's month does: `"1991-3"` is
+`"1991-03"`, and that two-digit label is what is bound wherever the label is compared as text (on a
+`DateTimeField`, under `@in`), because the database prints it with two digits. A six-digit integer
+(`199103`) is taken too. A pattern lookup (`"date__@yyyy_mm__@startswith" => "1991-1"`) matches the
+text as written, so there `"1991-1"` is a prefix of October to December.
+
 Both number transforms validate the comparison value: a quarter outside `1`–`4`, or a value that is
 not a number at all, raises `InvalidValueError` instead of building SQL that silently matches nothing.
 

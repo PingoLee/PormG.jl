@@ -2448,8 +2448,9 @@ function normalize_date_default(value)
     throw(_fielderr("Invalid default value for DateField. The date $(repr(String(value))) is invalid: " *
                     (d === :range ? "it is not a calendar date." : "it is not a date in the form yyyy-m-d.")))
   else
+    # The type received is named (#1968), as `validate_default`'s generic text did before this converter refused first.
     throw(_fielderr("Invalid default value for DateField. Expected a Date, DateTime, " *
-                    "ZonedDateTime, or a parseable date string such as \"2024-07-28\"."))
+                    "ZonedDateTime, or a parseable date string such as \"2024-07-28\", got $(typeof(value))."))
   end
 end
 
@@ -2525,7 +2526,8 @@ function normalize_datetime_default(value)
     t.status == _TS_OK || throw(_fielderr("Invalid default value for DateTimeField. " * _timestamp_refusal_message(t.status)))
     t.zone == _TS_NAIVE ? t.local_time : _zoned_of(t)
   else
-    throw(_fielderr("Invalid default value for DateTimeField. Expected a DateTime, ZonedDateTime, or parseable datetime string."))
+    throw(_fielderr("Invalid default value for DateTimeField. Expected a DateTime, ZonedDateTime, or parseable " *
+                    "datetime string, got $(typeof(value))."))
   end
 end
 

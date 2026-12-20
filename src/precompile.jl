@@ -204,6 +204,15 @@ function _offline_terminal_workload(mod::Module, key::String,
     Base.invokelatest(Models.set_models, mod, key)
     Driver, Race, Result = (Base.invokelatest(getglobal, mod, n) for n in (:Driver, :Race, :Result))
     _offline_terminal_shapes(key, Driver, Race, Result)
+    # The DDL `ensure_table!` runs at a library's boot (#1969). `ensure_table!` reads the pool off its `Settings`
+    # untyped, so it calls `_ensure_table_statements` for the pool's concrete type at run time, and that render
+    # compiled at the first call: 4.5 s on Postgres.jl (median of 5). It is a pure render (no connection), so it is
+    # rendered here, after the driver has loaded, once per server pool: `Result` has a foreign key and an index, the
+    # statements a `CREATE TABLE` carries. Checked, not just called (#348). The existence check and the DDL's
+    # execution stay run time.
+    ddl = Migrations._ensure_table_statements(pool, Result; indexes = true)
+    (ddl isa Vector{String} && !isempty(ddl)) || throw(AssertionError(
+      "PormG precompile workload: _ensure_table_statements on $(key) rendered no statement"))
   finally
     Core.eval(mod, :(Driver = Constructor = Race = Result = nothing))
     record = Base.invokelatest(Models._model_set, mod)

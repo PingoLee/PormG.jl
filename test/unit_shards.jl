@@ -25,6 +25,8 @@ const UNIT_TIMES = joinpath(@__DIR__, "unit_times.tsv")
 
 # One registration line: `@unit "<testset name>" "unit/<file>.jl"`.
 const UNIT_LINE = r"^\s*@unit\s+\"(?:[^\"\\]|\\.)*\"\s+\"(unit/[A-Za-z0-9_]+\.jl)\"\s*$"
+# A unit file that one CI job runs on its own, never in a shard: `@unit_job "<CI.yml job id>" "<testset name>" "unit/<file>.jl"`.
+const UNIT_JOB_LINE = r"^\s*@unit_job\s+\"([a-z0-9_-]+)\"\s+\"(?:[^\"\\]|\\.)*\"\s+\"(unit/[A-Za-z0-9_]+\.jl)\"\s*$"
 
 """
     unit_shard(spec) -> (i, n)
@@ -53,6 +55,21 @@ function registered_unit_files(path::AbstractString = UNIT_RUNTESTS)
         m === nothing || push!(files, String(m.captures[1]))
     end
     return files
+end
+
+"""
+    job_unit_files(path = UNIT_RUNTESTS) -> Vector{Pair{String,String}}
+
+The files `runtests.jl` registers with `@unit_job`, as `job => "unit/test_x.jl"`, in its order. No shard runs them:
+the CI job named on the line does, alone (`test/unit/test_unit_shards.jl` checks that it does, once).
+"""
+function job_unit_files(path::AbstractString = UNIT_RUNTESTS)
+    out = Pair{String,String}[]
+    for line in eachline(path)
+        m = match(UNIT_JOB_LINE, line)
+        m === nothing || push!(out, String(m.captures[1]) => String(m.captures[2]))
+    end
+    return out
 end
 
 """
@@ -130,4 +147,20 @@ macro unit(name::String, path::String)
             end
         end
     end)
+end
+
+"""
+    @unit_job "ci-job-id" "testset name" "unit/test_x.jl"
+
+Register a unit file that `Pkg.test()` does not run, in any shard: the CI job `ci-job-id` (in
+`.github/workflows/CI.yml`) runs it alone, because it needs what a shard cannot give it. The first-call trace
+guard (`test_precompile_hints.jl`, #1736) is one: it checks the package images an application gets, which are
+keyed by the optimization level, so it runs at the default `-O`, while the shards run at `-O0` (#1960). The
+line expands to nothing but a note on a whole-suite run, so the file stays visible where every other unit file
+is listed, and `test/unit/test_unit_shards.jl` fails when the job does not run it, or when anything else does.
+"""
+macro unit_job(job::String, name::String, path::String)
+    note = "$(path) is not run by Pkg.test(): CI's `$(job)` job runs it alone. Locally: " *
+           "julia --project=test/integration test/$(path)"
+    esc(:(UNIT_SHARD == (1, 1) && @info $note))
 end

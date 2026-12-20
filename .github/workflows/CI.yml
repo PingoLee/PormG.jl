@@ -8,15 +8,25 @@ on:
     branches: [main]
   pull_request:
 
-# Cancel in-progress runs for the same branch when a new push arrives.
+# A new push to a pull request cancels that pull request's run in progress. A push to main never cancels one: each
+# merge commit keeps its own run, so a red one says which merge broke main (#1960).
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# A read-only token. The jobs that run julia-actions/cache add `actions: write`, which its post step needs to delete
+# the caches a new one replaces (`delete-old-caches`); a job-level block replaces this one whole, so they restate
+# `contents: read`. test/unit/test_unit_shards.jl checks both.
+permissions:
+  contents: read
 
 jobs:
   test:
     name: Unit tests — Julia ${{ matrix.julia-version }} — ${{ matrix.os }} — shard ${{ matrix.shard }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -115,9 +125,10 @@ jobs:
 
   # The #1732 first-call guard (#1736): test/unit/test_precompile_hints.jl starts a fresh
   # `--trace-compile` process per PostgreSQL driver and fails when a first call compiles what
-  # the extensions' workloads should have cached. Its shard runs it too, at -O0; this job runs the
-  # file alone at the default -O, the package images an application gets (they are keyed by it),
-  # in parallel with the shards rather than after the suite in the same job (#1960).
+  # the extensions' workloads should have cached. This job is the only place it runs: alone, at the
+  # default -O, the package images an application gets (they are keyed by it), in parallel with the
+  # shards. No shard runs it (#1960): `runtests.jl` registers it with `@unit_job "first-call-guard"`,
+  # and test/unit/test_unit_shards.jl fails if this job stops running it or another job starts.
   #   * --project=test/integration: the env that carries LibPQ and Postgres; its Manifest is
   #     gitignored, hence the instantiate.
   #   * Ubuntu only: one platform is enough to catch a lost workload or an invalidation, and the
@@ -125,6 +136,9 @@ jobs:
   first-call-guard:
     name: First-call trace guard — Julia ${{ matrix.julia-version }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -147,6 +161,9 @@ jobs:
   load-without-drivers:
     name: Load without drivers — Julia ${{ matrix.julia-version }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       matrix:

@@ -471,7 +471,8 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @unit "Skill GraphQL Pagination (#625)" "unit/test_skill_graphql_pagination.jl"
     @unit "Driver-critical [compat] Ranges (#558)" "unit/test_compat_guards.jl"
     @unit "Unit-suite Shards Cover Every File Once (#1960)" "unit/test_unit_shards.jl"
-    @unit "Precompile Hints and SQLite Workload" "unit/test_precompile_hints.jl"
+    # The first-call trace guard runs once, in CI's own job at the default -O (#1960), never in a shard.
+    @unit_job "first-call-guard" "Precompile Hints and SQLite Workload" "unit/test_precompile_hints.jl"
 end
 
 # Integration tests require a live database (Postgres/SQLite) and are opt-in:

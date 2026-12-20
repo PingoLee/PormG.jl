@@ -56,9 +56,42 @@ end
         startswith(s, "#") && continue
         names_unit = occursin("\"unit/", s) || occursin("\"unit\"", s) || startswith(s, "@unit")
         names_unit || continue
-        match(UNIT_LINE, line) === nothing && push!(stray, "runtests.jl:$k  $s")
+        match(UNIT_LINE, line) === nothing && match(UNIT_JOB_LINE, line) === nothing &&
+            push!(stray, "runtests.jl:$k  $s")
     end
     @test stray == String[]
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A job-only unit file runs in its CI job, once, and nowhere else
+# What it tests: each `@unit_job "<job>" "…" "unit/<file>.jl"` line of `runtests.jl` names a file that exists, is
+#   in no shard (`registered_unit_files` does not return it), is named by exactly one line of `.github/workflows/CI.yml`,
+#   and that line is inside the job `<job>`. Today: `first-call-guard` runs `unit/test_precompile_hints.jl`.
+# Why it matters: the trace guard left the shards so it runs once, at the default -O (#1960). A file taken out of the
+#   shards and out of its job runs nowhere, with every job green; a file still in a shard, or named by two jobs, runs
+#   twice. A text scan, as the testset below reads CI.yml.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a job-only unit file runs in its CI job, once (#1960)" begin
+    jobs = job_unit_files()
+    @test ("first-call-guard" => "unit/test_precompile_hints.jl") in jobs   # a floor: the scan finds the known one
+    ci = replace(read(joinpath(@__DIR__, "..", "..", ".github", "workflows", "CI.yml"), String), "\r\n" => "\n")
+    lines = split(ci, '\n')
+    # Each line's job: the last `  <id>:` (two spaces, under `jobs:`) above it.
+    job_of = String[]; current = ""; in_jobs = false
+    for l in lines
+        startswith(l, "jobs:") && (in_jobs = true)
+        m = in_jobs ? match(r"^  ([a-z0-9_-]+):\s*$", l) : nothing
+        m === nothing || (current = String(m.captures[1]))
+        push!(job_of, current)
+    end
+    sharded = Set(registered_unit_files())
+    for (job, file) in jobs
+        @test isfile(joinpath(@__DIR__, "..", file))
+        @test !(file in sharded)
+        hits = [job_of[k] for (k, l) in enumerate(lines) if !startswith(lstrip(l), "#") && occursin("test/" * file, l)]
+        # Named, so a red run says where it ran: `String[]` (nowhere), or two entries (twice).
+        @test hits == [job]
+    end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -123,4 +156,35 @@ end
     triggers = on === nothing ? String[] : [m.captures[1] for m in eachmatch(r"\n  ([a-z_]+):", "\n" * on.captures[1])]
     @test sort(triggers) == ["schedule", "workflow_dispatch"]
     @test occursin(r"\n  cancel-in-progress:\s*false", ft)
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The fast tier cancels only a pull request's superseded run, and both tiers start from a read-only token
+# What it tests: CI.yml's `concurrency` cancels a run in progress only on a `pull_request` event; CI.yml and
+#   full-tier.yml each set a top-level `permissions:` of `contents: read`; and every job that runs `julia-actions/cache`
+#   restates `contents: read` and adds `actions: write`, the one extra the cache needs to delete the caches it replaces.
+# Why it matters: `cancel-in-progress: true` also cancelled a run on `main` when a second merge landed within its half
+#   hour, so a merge commit could reach `main` with no run of its own (#1960). Without a `permissions:` block a job gets
+#   the repository's default token, which can be read-write; a job-level block replaces the top one whole, so a cache
+#   job that named only `actions: write` would lose `contents: read` and fail at checkout.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "the fast tier cancels only pull-request runs; tokens are read-only but for the cache (#1960)" begin
+    workflows = joinpath(@__DIR__, "..", "..", ".github", "workflows")
+    ci = replace(read(joinpath(workflows, "CI.yml"), String), "\r\n" => "\n")
+    @test occursin(r"\n  cancel-in-progress:\s*\$\{\{\s*github\.event_name\s*==\s*'pull_request'\s*\}\}\s*\n", ci)
+    for file in ("CI.yml", "full-tier.yml")
+        text = replace(read(joinpath(workflows, file), String), "\r\n" => "\n")
+        @test occursin(r"\npermissions:\n  contents: read\n", text)
+        # Each job's block, from `  <id>:` under `jobs:` to the next one.
+        body = split(text, "\njobs:\n"; limit = 2)
+        @test length(body) == 2
+        blocks = split("\n" * body[end], r"\n(?=  [a-z0-9_-]+:\s*\n)")
+        cache_jobs = [b for b in blocks if occursin("uses: julia-actions/cache@", b)]
+        @test !isempty(cache_jobs)
+        for b in cache_jobs
+            @test occursin(r"\n    permissions:\n(      [a-z-]+: [a-z]+\n){2}", b)
+            @test occursin(r"\n      contents: read\n", b)
+            @test occursin(r"\n      actions: write\n", b)
+        end
+    end
 end

@@ -17,7 +17,9 @@
 # delete), and its `fail` step prints the server's own error.
 #
 # Not on every PR: a trimmed build takes several minutes. It runs nightly, by hand, and on a PR that
-# touches the fixture, this file or one of the three driver extensions the jobs build.
+# touches the fixture, this file, one of the three driver extensions the jobs build, or a file of `src/` whose trimmed
+# path only these jobs run: `src/querybuilder/deletion.jl`, whose collector the containers entry's unfiltered delete
+# reaches through `_entry_query` (#1971). Any other change to `src/` shows in the nightly run, or a dispatched one.
 name: Trim (juliac)
 
 on:
@@ -31,6 +33,7 @@ on:
       - 'ext/PormGMySQLExt.jl'
       - 'ext/PormGPostgresExt.jl'
       - 'ext/PormGSQLiteExt.jl'
+      - 'src/querybuilder/deletion.jl'
 
 permissions:
   contents: read

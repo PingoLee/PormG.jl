@@ -193,30 +193,9 @@ function _offline_terminal_workload(mod::Module, key::String,
     # Plain globals, unlike an application's typed ones (#1650): the `finally` resets them to
     # `nothing`, and `set_models` does not warn while output is being generated.
     Core.eval(mod, quote
-      import PormG.Models
-      Driver = Models.Model("driver",
-        driverid = Models.IDField(),
-        # Unique: MySQL's `get_or_create` finds the row by the lookup's unique key and refuses another lookup.
-        code = Models.CharField(max_length = 3, null = true, unique = true),
-        forename = Models.CharField(max_length = 255),
-        surname = Models.CharField(max_length = 255),
-        dob = Models.DateField(null = true))
-      Constructor = Models.Model("constructor",
-        constructorid = Models.IDField(),
-        name = Models.CharField(max_length = 255))
-      Race = Models.Model("race",
-        raceid = Models.IDField(),
-        year = Models.IntegerField(),
-        name = Models.CharField(max_length = 255),
-        date = Models.DateField(),
-        start_at = Models.DateTimeField(null = true))
-      Result = Models.Model("result",
-        resultid = Models.IDField(),
-        raceid = Models.ForeignKey(Race, pk_field = "raceid", on_delete = "CASCADE"),
-        driverid = Models.ForeignKey(Driver, pk_field = "driverid", on_delete = "CASCADE"),
-        constructorid = Models.ForeignKey(Constructor, pk_field = "constructorid", on_delete = "RESTRICT"),
-        grid = Models.IntegerField(),
-        points = Models.FloatField())
+      import PormG
+      # The four models are built by `_workload_models` (one definition, which `precompile_workload` also uses).
+      Driver, Constructor, Race, Result = PormG._workload_models()
       # #1602: the set `set_models` reads, interpolated (the block's macros expand before its
       # `import` runs).
       $(Models._model_set_declaration([:Driver, :Constructor, :Race, :Result]))
@@ -224,81 +203,7 @@ function _offline_terminal_workload(mod::Module, key::String,
     # `invokelatest`: the bindings are newer than this code's world (#211).
     Base.invokelatest(Models.set_models, mod, key)
     Driver, Race, Result = (Base.invokelatest(getglobal, mod, n) for n in (:Driver, :Race, :Result))
-
-    joined = Result.objects.filter("driverid__surname" => "Senna", "points__@gte" => 1.0).
-      values("resultid", "driverid__forename", "driverid__dob", "constructorid__name", "points")
-    rendered = (
-      Driver.objects.create("driverid" => 1, "code" => "SEN", "forename" => "Ayrton",
-                            "surname" => "Senna", "dob" => Dates.Date(1960, 3, 21); show_query = :sql),
-      Result.objects.create("resultid" => 1, "raceid" => 1, "driverid" => 1, "constructorid" => 1, "grid" => 1,
-                            "points" => 9.0; show_query = :sql),
-      # A `DateTime` through `validate_field_data`, on insert and on update (#1732).
-      Race.objects.create("raceid" => 1, "year" => 1988, "name" => "Japanese Grand Prix",
-                          "date" => Dates.Date(1988, 10, 30), "start_at" => Dates.DateTime(1988, 10, 30, 4, 0);
-                          show_query = :sql),
-      Race.objects.filter("raceid" => 1).update("start_at" => Dates.DateTime(1988, 10, 30, 5, 0); show_query = :sql),
-      Driver.objects.filter("driverid" => 1).update("code" => "PRO"; show_query = :sql),
-      Result.objects.filter("resultid" => 1).update("points" => F("points") + 1; show_query = :sql),
-      # Through the collector: `Result` cascades from `Driver`.
-      Driver.objects.filter("driverid" => 2).delete(; show_query = :sql),
-      # `defaults` as a literal of strings makes a `Vector{Pair{String,String}}`; built at run time,
-      # it is a `Vector{Pair{String,Any}}` (#1732). Each is its own specialization, and so is the
-      # lookup's value type: a text key and an integer one.
-      Driver.objects.get_or_create("code" => "HAM";
-        defaults = ["forename" => "Lewis", "surname" => "Hamilton"], show_query = :sql),
-      Driver.objects.get_or_create("code" => "HAM";
-        defaults = Pair{String, Any}["forename" => "Lewis", "surname" => "Hamilton", "dob" => Dates.Date(1985, 1, 7)],
-        show_query = :sql),
-      Driver.objects.get_or_create("driverid" => 1;
-        defaults = Pair{String, Any}["forename" => "Lewis", "surname" => "Hamilton", "dob" => Dates.Date(1985, 1, 7)],
-        show_query = :sql),
-      inspect_query(joined),
-      Driver.objects.filter(Qor("code" => "SEN", "code__@isnull" => true)).order_by("-dob").list(; show_query = :sql),
-      joined.list(; show_query = :sql),
-      Result.objects.values("constructorid__name", "total" => Functions.Sum("points"),
-                            "n" => Functions.Count("resultid")).list(; show_query = :sql),
-      Driver.objects.filter("forename__@icontains" => "ayr").count(; show_query = :sql),
-      Result.objects.exists(; show_query = :sql),
-    )
-    # Checked, not just called: a call that rendered nothing warmed nothing (#348).
-    for r in rendered
-      r isa Union{String, Dict, Vector} || throw(AssertionError(
-        "PormG precompile workload: a show_query = :sql call on $(key) rendered a $(typeof(r))"))
-    end
-    # The shapes an application calls without `show_query` (#1854). A keyword set is part of a call's
-    # specialization, so the calls above, which all pass `show_query = :sql`, compile other `Core.kwcall`s than an
-    # application's `update_or_create(…; defaults)` and `bulk_update(…; columns, match_on)`; nothing above calls
-    # `update_or_create`, `bulk_insert` or `bulk_update` at all. An offline key cannot execute them, so they are
-    # compiled by signature: inference follows each one through the terminal's pool walk, as an application's first
-    # call does, every pool's arm included. A terminal's closure type depends only on `ObjectHandler`, never on the
-    # model, and a bulk write's pipeline past its source is compiled once for every table type (#1814, #1821), so
-    # an application's own models and row types reuse that pipeline; what still compiles at their first call is the
-    # entry point for their row type and its column arrays. Measured with one driver loaded, each first call in a
-    # fresh process (#1855's first-call script): with Postgres.jl, `update_or_create` 1.4 s → 0.13 s, `bulk_insert`
-    # 9.3 s → 0.24 s, `bulk_update` 9.6 s → 0.28 s; with LibPQ, 3.0 s → 1.7 s, 9.8 s → 1.2 s, 10.6 s → 1.3 s (the
-    # rest is LibPQ's floor, which every first call there pays, #1732). With a second driver loaded, its
-    # dependencies still invalidate what this compiles (#1853, #1824).
-    _workload_precompile(Core.kwcall, (NamedTuple{(:defaults,), Tuple{Vector{Pair{String, Any}}}},
-                                       typeof(Driver.objects.update_or_create), Pair{String, String}))
-    _workload_precompile(QueryBuilder.bulk_insert, (QueryBuilder.ObjectHandler,
-                                                    Vector{NamedTuple{(:code, :forename, :surname), Tuple{String, String, String}}}))
-    _workload_precompile(Core.kwcall, (NamedTuple{(:columns, :match_on), Tuple{Vector{String}, Vector{String}}},
-                                       typeof(QueryBuilder.bulk_update), QueryBuilder.ObjectHandler,
-                                       Vector{NamedTuple{(:driverid, :forename), Tuple{Int64, String}}}))
-    # `bulk_insert(…; returning = …)` (#1924): the name list, and a row type. `returning = T` reaches the kwcall as a
-    # `DataType`, and the kwcall picks its typed entry by `T` at run time (`_bulk_returning_spec`), so compiling the
-    # kwcall stops there: the typed entry is compiled here for one `T` this workload declares. What an application's
-    # own call reuses is `_bulk_insert_frame` and what it calls (the allocator, the write, `RETURNING` or the
-    # read-back), compiled once for every model, row type and `T` (#1814, #1836); the entry, the closures over the
-    # rows and the typed tail are compiled for the types at hand, and stay for its first call.
-    returning_rows = Vector{NamedTuple{(:forename, :surname), Tuple{String, String}}}
-    _workload_precompile(Core.kwcall, (NamedTuple{(:returning,), Tuple{Vector{String}}},
-                                       typeof(QueryBuilder.bulk_insert), QueryBuilder.ObjectHandler, returning_rows))
-    _workload_precompile(Core.kwcall, (NamedTuple{(:returning,), Tuple{DataType}},
-                                       typeof(QueryBuilder.bulk_insert), QueryBuilder.ObjectHandler, returning_rows))
-    _workload_precompile(QueryBuilder._bulk_insert_entry, (QueryBuilder.ObjectHandler, returning_rows,
-                         QueryBuilder._TypedReturning{NamedTuple{(:driverid, :surname), Tuple{Int64, String}}, false},
-                         Nothing, Int, Symbol, Nothing))
+    _offline_terminal_shapes(key, Driver, Race, Result)
   finally
     Core.eval(mod, :(Driver = Constructor = Race = Result = nothing))
     record = Base.invokelatest(Models._model_set, mod)
@@ -312,6 +217,123 @@ function _offline_terminal_workload(mod::Module, key::String,
     delete!(config, key)
   end
   return nothing
+end
+
+# The four F1 models the terminal workloads render (#1959): built as values, so a caller that cannot evaluate into a
+# module of its own (`precompile_workload`, run in an application's precompile) registers them by value
+# (`set_models(::ModelSet; key)`), and the extensions' workloads bind the same four into their `_PrecompileModels`.
+function _workload_models()::NTuple{4, Models.ModelType}
+  Driver = Models.Model("driver",
+    driverid = Models.IDField(),
+    # Unique: MySQL's `get_or_create` finds the row by the lookup's unique key and refuses another lookup.
+    code = Models.CharField(max_length = 3, null = true, unique = true),
+    forename = Models.CharField(max_length = 255),
+    surname = Models.CharField(max_length = 255),
+    dob = Models.DateField(null = true))
+  Constructor = Models.Model("constructor",
+    constructorid = Models.IDField(),
+    name = Models.CharField(max_length = 255))
+  Race = Models.Model("race",
+    raceid = Models.IDField(),
+    year = Models.IntegerField(),
+    name = Models.CharField(max_length = 255),
+    date = Models.DateField(),
+    start_at = Models.DateTimeField(null = true))
+  Result = Models.Model("result",
+    resultid = Models.IDField(),
+    raceid = Models.ForeignKey(Race, pk_field = "raceid", on_delete = "CASCADE"),
+    driverid = Models.ForeignKey(Driver, pk_field = "driverid", on_delete = "CASCADE"),
+    constructorid = Models.ForeignKey(Constructor, pk_field = "constructorid", on_delete = "RESTRICT"),
+    grid = Models.IntegerField(),
+    points = Models.FloatField())
+  return (Driver, Constructor, Race, Result)
+end
+
+# The shapes themselves, on models registered under `key`, an offline key (#1959: one list, which the server
+# extensions' workloads and `precompile_workload` both run).
+function _offline_terminal_shapes(key::String, driver::Models.ModelType, race::Models.ModelType,
+                                  result::Models.ModelType)::Int
+  # Behind an inference barrier, as the models were when the workload read them back with `getglobal` (#1959):
+  # each call below is then dispatched at run time, so it compiles as its own method instance, which is what the
+  # calling image caches and an application's first call finds (`test_precompile_hints.jl`). Typed, inference
+  # resolved them inside this body, and the `get_or_create` kwcalls were no longer cached on their own.
+  Driver, Race, Result = Base.inferencebarrier(driver), Base.inferencebarrier(race), Base.inferencebarrier(result)
+
+  joined = Result.objects.filter("driverid__surname" => "Senna", "points__@gte" => 1.0).
+    values("resultid", "driverid__forename", "driverid__dob", "constructorid__name", "points")
+  rendered = (
+    Driver.objects.create("driverid" => 1, "code" => "SEN", "forename" => "Ayrton",
+                          "surname" => "Senna", "dob" => Dates.Date(1960, 3, 21); show_query = :sql),
+    Result.objects.create("resultid" => 1, "raceid" => 1, "driverid" => 1, "constructorid" => 1, "grid" => 1,
+                          "points" => 9.0; show_query = :sql),
+    # A `DateTime` through `validate_field_data`, on insert and on update (#1732).
+    Race.objects.create("raceid" => 1, "year" => 1988, "name" => "Japanese Grand Prix",
+                        "date" => Dates.Date(1988, 10, 30), "start_at" => Dates.DateTime(1988, 10, 30, 4, 0);
+                        show_query = :sql),
+    Race.objects.filter("raceid" => 1).update("start_at" => Dates.DateTime(1988, 10, 30, 5, 0); show_query = :sql),
+    Driver.objects.filter("driverid" => 1).update("code" => "PRO"; show_query = :sql),
+    Result.objects.filter("resultid" => 1).update("points" => F("points") + 1; show_query = :sql),
+    # Through the collector: `Result` cascades from `Driver`.
+    Driver.objects.filter("driverid" => 2).delete(; show_query = :sql),
+    # `defaults` as a literal of strings makes a `Vector{Pair{String,String}}`; built at run time,
+    # it is a `Vector{Pair{String,Any}}` (#1732). Each is its own specialization, and so is the
+    # lookup's value type: a text key and an integer one.
+    Driver.objects.get_or_create("code" => "HAM";
+      defaults = ["forename" => "Lewis", "surname" => "Hamilton"], show_query = :sql),
+    Driver.objects.get_or_create("code" => "HAM";
+      defaults = Pair{String, Any}["forename" => "Lewis", "surname" => "Hamilton", "dob" => Dates.Date(1985, 1, 7)],
+      show_query = :sql),
+    Driver.objects.get_or_create("driverid" => 1;
+      defaults = Pair{String, Any}["forename" => "Lewis", "surname" => "Hamilton", "dob" => Dates.Date(1985, 1, 7)],
+      show_query = :sql),
+    inspect_query(joined),
+    Driver.objects.filter(Qor("code" => "SEN", "code__@isnull" => true)).order_by("-dob").list(; show_query = :sql),
+    joined.list(; show_query = :sql),
+    Result.objects.values("constructorid__name", "total" => Functions.Sum("points"),
+                          "n" => Functions.Count("resultid")).list(; show_query = :sql),
+    Driver.objects.filter("forename__@icontains" => "ayr").count(; show_query = :sql),
+    Result.objects.exists(; show_query = :sql),
+  )
+  # Checked, not just called: a call that rendered nothing warmed nothing (#348).
+  for r in rendered
+    r isa Union{String, Dict, Vector} || throw(AssertionError(
+      "PormG precompile workload: a show_query = :sql call on $(key) rendered a $(typeof(r))"))
+  end
+  # The shapes an application calls without `show_query` (#1854). A keyword set is part of a call's
+  # specialization, so the calls above, which all pass `show_query = :sql`, compile other `Core.kwcall`s than an
+  # application's `update_or_create(…; defaults)` and `bulk_update(…; columns, match_on)`; nothing above calls
+  # `update_or_create`, `bulk_insert` or `bulk_update` at all. An offline key cannot execute them, so they are
+  # compiled by signature: inference follows each one through the terminal's pool walk, as an application's first
+  # call does, every pool's arm included. A terminal's closure type depends only on `ObjectHandler`, never on the
+  # model, and a bulk write's pipeline past its source is compiled once for every table type (#1814, #1821), so
+  # an application's own models and row types reuse that pipeline; what still compiles at their first call is the
+  # entry point for their row type and its column arrays. Measured with one driver loaded, each first call in a
+  # fresh process (#1855's first-call script): with Postgres.jl, `update_or_create` 1.4 s → 0.13 s, `bulk_insert`
+  # 9.3 s → 0.24 s, `bulk_update` 9.6 s → 0.28 s; with LibPQ, 3.0 s → 1.7 s, 9.8 s → 1.2 s, 10.6 s → 1.3 s (the
+  # rest is LibPQ's floor, which every first call there pays, #1732). With a second driver loaded, its
+  # dependencies still invalidate what this compiles (#1853, #1824).
+  _workload_precompile(Core.kwcall, (NamedTuple{(:defaults,), Tuple{Vector{Pair{String, Any}}}},
+                                     typeof(Driver.objects.update_or_create), Pair{String, String}))
+  _workload_precompile(QueryBuilder.bulk_insert, (QueryBuilder.ObjectHandler,
+                                                  Vector{NamedTuple{(:code, :forename, :surname), Tuple{String, String, String}}}))
+  _workload_precompile(Core.kwcall, (NamedTuple{(:columns, :match_on), Tuple{Vector{String}, Vector{String}}},
+                                     typeof(QueryBuilder.bulk_update), QueryBuilder.ObjectHandler,
+                                     Vector{NamedTuple{(:driverid, :forename), Tuple{Int64, String}}}))
+  # `bulk_insert(…; returning = …)` (#1924): the name list, and a row type. `returning = T` reaches the kwcall as a
+  # `DataType`, and the kwcall picks its typed entry by `T` at run time (`_bulk_returning_spec`), so compiling the
+  # kwcall stops there: the typed entry is compiled here for one `T` this workload declares. What an application's
+  # own call reuses is `_bulk_insert_frame` and what it calls (the allocator, the write, `RETURNING` or the
+  # read-back), compiled once for every model, row type and `T` (#1814, #1836); the entry, the closures over the
+  # rows and the typed tail are compiled for the types at hand, and stay for its first call.
+  returning_rows = Vector{NamedTuple{(:forename, :surname), Tuple{String, String}}}
+  _workload_precompile(Core.kwcall, (NamedTuple{(:returning,), Tuple{Vector{String}}},
+                                     typeof(QueryBuilder.bulk_insert), QueryBuilder.ObjectHandler, returning_rows))
+  _workload_precompile(Core.kwcall, (NamedTuple{(:returning,), Tuple{DataType}},
+                                     typeof(QueryBuilder.bulk_insert), QueryBuilder.ObjectHandler, returning_rows))
+  _workload_precompile(QueryBuilder._bulk_insert_entry, (QueryBuilder.ObjectHandler, returning_rows,
+                       QueryBuilder._TypedReturning{NamedTuple{(:driverid, :surname), Tuple{Int64, String}}, false},
+                       Nothing, Int, Symbol, Nothing))
+  return length(rendered)
 end
 
 # ── Snoop-generated precompile hints ─────────────────────────────────────────

@@ -277,6 +277,7 @@ export with_tx_context, in_transaction_context  # Transaction context helpers
 # a bare `using PormG`, and keeps them on the API page under `Private = false` (#289).
 public setup, install_ai_skills, import_models
 public precompile_queries  # #1945: an application's precompile workload renders its queries on an offline key
+public precompile_workload  # #1959: one line in an application's precompile workload compiles PormG's common shapes
 export upgrade_guide  # version-scoped emitter over the `upgrading/` log (#216)
 
 include("Migrations.jl")

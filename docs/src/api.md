@@ -1191,7 +1191,7 @@ dropped connection when you vouch it is safe to repeat
 
 ### Utilities & lifecycle
 `upgrade_guide`, `register_ignore_tables!`, `@import_models`, `@models_module`, `@pormg_debug`, `close_all!`,
-`trim_entrypoints`, `PormG.precompile_queries`
+`trim_entrypoints`, `PormG.precompile_queries`, `PormG.precompile_workload`
 
 `close_all!()` closes every registered pool, the call PormG's exit hook makes; it is
 `Configuration.close_all!` (#1229), exported since #1599. A program built with `juliac --trim` runs
@@ -1214,12 +1214,25 @@ throws (#1945). It is for an application's own `@compile_workload`, whose querie
 `show_query = :sql` and so compile into the application's image
 ([Packages your application loads before PormG](backends.md#Packages-your-application-loads-before-PormG)).
 
+`PormG.precompile_workload(; adapter = :postgres, server_version = nothing)` renders PormG's common query shapes
+(filters, joins, `values`, `count`, `exists`, `list`, the row writes, `get_or_create`, `update_or_create` and the bulk
+writes) on a private offline key, and removes the key, its models and their registration afterwards (#1959). One
+line in an application's `@compile_workload` compiles them into the application's image; it needs no database and
+leaves `PormG.config` as it found it. `adapter` is `:postgres` (either driver), `:sqlite` (rendered for SQLite 3.45.0
+unless `server_version` says otherwise) or `:mysql`
+([Packages your application loads before PormG](backends.md#Packages-your-application-loads-before-PormG)).
+A typed read's build (`list(DriverRow)`) and, on PostgreSQL and MySQL, `bulk_insert` compile for the application's own
+row types, which this call cannot name: render those through `PormG.precompile_queries` beside it (decoding rows into a
+type stays first-call work). The package that holds the
+workload must load the application's other packages (HTTP, DataFrames, …) itself.
+
 `Configuration.connection(key)` returns the pool registered under `key`, positionally like
 `get_settings(key)`, `ping(key)` and `status(key)`; the keyword form `connection(; key)` is legacy.
 
-!!! note "`setup`, `install_ai_skills`, `import_models` and `precompile_queries` are qualified-call-only"
+!!! note "`setup`, `install_ai_skills`, `import_models`, `precompile_queries` and `precompile_workload` are qualified-call-only"
     The one-off lifecycle helpers `PormG.setup()` (interactive project wizard),
-    `PormG.install_ai_skills()`, `PormG.import_models(...)` and `PormG.precompile_queries(...)` are
+    `PormG.install_ai_skills()`, `PormG.import_models(...)`, `PormG.precompile_queries(...)` and
+    `PormG.precompile_workload(...)` are
     deliberately **not exported** —
     their generic names would otherwise land in every `using PormG` namespace. Call them qualified,
     exactly as shown throughout these docs.

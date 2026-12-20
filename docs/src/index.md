@@ -285,6 +285,52 @@ M.Driver.objects.filter("surname" => "TestDriver").delete()
 
 ---
 
+### 9. Precompile PormG with your application
+
+When your application is a package (a web service, a job runner), add one line to its precompile
+workload, so its first query does not compile at run time:
+
+```julia
+module RaceControl
+
+using HTTP, DataFrames   # the packages your application runs with, loaded by this package itself
+using PormG, LibPQ
+using PrecompileTools: @compile_workload
+
+@compile_workload begin
+    PormG.precompile_workload(; adapter = :postgres)   # :sqlite or :mysql for those engines
+end
+
+end
+```
+
+Packages loaded beside PormG (HTTP, DataFrames, a second driver) can discard code PormG precompiled,
+and the first query then compiles for 15 to 27 seconds. This call compiles PormG's common query
+shapes again in your package's own precompile, after those packages loaded, where nothing discards
+them. Put it in the package that loads them; it needs no database. See
+[Packages your application loads before PormG](backends.md#Packages-your-application-loads-before-PormG)
+for what it covers, and `PormG.precompile_queries` for your own queries beside it.
+
+Two calls compile for your own types, which a call inside PormG cannot name: a typed read's build
+(`list(DriverRow)`) and, on PostgreSQL and MySQL, `bulk_insert` (its row type). Render those through
+`PormG.precompile_queries` in the same block, with your own types (decoding rows into `DriverRow` still
+compiles on the first real read):
+
+```julia
+# `models` is the module `@import_models` bound under the key "db" (the models above).
+const DriverRow = @NamedTuple{driverid::Int64, surname::String}   # your row type for `list(T)`
+
+@compile_workload begin
+    PormG.precompile_workload(; adapter = :postgres)
+    PormG.precompile_queries("db"; adapter = :postgres) do
+        models.Driver.objects.filter("nationality" => "Brazilian").list(DriverRow; show_query = :sql)
+        PormG.bulk_insert(models.Driver.objects,
+            [(forename = "Ayrton", surname = "Senna", nationality = "Brazilian")];
+            show_query = :sql)
+    end
+end
+```
+
 ## Django Data-Type & Compatibility Contract
 
 PormG is designed to be fully wire-format compatible with tables managed by Django. It guarantees identical column serialization and mutation semantics on the **PostgreSQL** and **SQLite** backends. On **MySQL**, a `DateTimeField` is `DATETIME(3)`, so a Django `DATETIME(6)` column holding sub-millisecond digits raises `InvalidValueError` when read ([MySQL Guide](mysql.md#Reads)):

@@ -416,8 +416,10 @@ end
     @test message(() -> PormG.Models.DateTimeField(default = t)) == expected
     @test message(() -> _TSP_M.normalize_datetime_default(t)) == expected
   end
-  # A non-string default keeps `validate_default`'s message: only a string has a reason to name.
-  @test startswith(message(() -> PormG.Models.DateTimeField(default = 42)), "Invalid default value for DateTimeField. Expected type")
+  # A non-string default gets the converter's own reason too (#1968: `validate_default` keeps a converter's
+  # `PormGError` text), not the generic "Expected type: …" one.
+  @test message(() -> PormG.Models.DateTimeField(default = 42)) ==
+        "Invalid default value for DateTimeField. Expected a DateTime, ZonedDateTime, or parseable datetime string."
 end
 
 # What: `_canonicalize_datetime_utc(zdt)`, the text a timestamp is written as, against the `Dates.format` it

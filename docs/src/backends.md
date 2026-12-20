@@ -134,21 +134,23 @@ Which packages cost what depends on the driver: in this measurement HTTP.jl and 
 end
 ```
 
-Measured with a scratch application package per row ([#1959](https://github.com/PingoLee/PormG.jl/issues/1959), `test/performance/app_workload_check.jl`): its own F1-shaped models, HTTP.jl and DataFrames as its own dependencies and loaded first in each process, the first call of each shape in a fresh process, rendered with `show_query = :sql` on an offline key (as in a workload: the build and the render, not the decoding of rows), median of 3 interleaved rounds, Julia 1.13.5, Postgres.jl 2.8.1, SQLite.jl 1.11.0, MySQL.jl 2.4.0. Seconds:
+Measured with a scratch application package per row ([#1959](https://github.com/PingoLee/PormG.jl/issues/1959), [#1978](https://github.com/PingoLee/PormG.jl/issues/1978), `test/performance/app_workload_check.jl`): its own F1-shaped models, declared as typed globals (below), HTTP.jl and DataFrames as its own dependencies and loaded first in each process, the first call of each shape in a fresh process, rendered with `show_query = :sql` on an offline key (as in a workload: the build and the render, not the decoding of rows), median of 3 interleaved rounds, Julia 1.13.5, Postgres.jl 2.8.1, SQLite.jl 1.11.0, MySQL.jl 2.4.0. Seconds:
 
 | engine | workload | first `count` | first `list` | first typed `list(T)` | first `bulk_insert` |
 |---|---|--:|--:|--:|--:|
-| SQLite | none | 26.4 | 0.89 | 1.19 | 10.5 |
-| SQLite | `precompile_workload` | 0.018 | 0.015 | 1.06 | 0.39 |
-| SQLite | `precompile_queries` with these four calls | 0.018 | 0.006 | 0.005 | 0.006 |
-| PostgreSQL (Postgres.jl) | none | 20.2 | 1.06 | 1.13 | 11.1 |
-| PostgreSQL (Postgres.jl) | `precompile_workload` | 0.024 | 0.008 | 1.12 | 0.79 |
-| PostgreSQL (Postgres.jl) | `precompile_queries` with these four calls | 0.024 | 0.008 | 0.005 | 0.006 |
-| MySQL | none | 15.2 | 0.92 | 1.25 | 10.8 |
-| MySQL | `precompile_workload` | 0.024 | 0.016 | 1.15 | 0.80 |
-| MySQL | `precompile_queries` with these four calls | 0.024 | 0.006 | 0.005 | 0.006 |
+| SQLite | none | 27.0 | 0.99 | 0.37 | 10.4 |
+| SQLite | `precompile_workload` | 0.021 | 0.037 | 0.36 | 0.15 |
+| SQLite | `precompile_queries` with these four calls | 0.021 | 0.026 | 0.021 | 0.008 |
+| PostgreSQL (Postgres.jl) | none | 21.1 | 1.1 | 0.33 | 10.6 |
+| PostgreSQL (Postgres.jl) | `precompile_workload` | 0.024 | 0.029 | 0.32 | 0.15 |
+| PostgreSQL (Postgres.jl) | `precompile_queries` with these four calls | 0.024 | 0.029 | 0.021 | 0.008 |
+| MySQL | none | 15.6 | 0.97 | 0.43 | 10.2 |
+| MySQL | `precompile_workload` | 0.025 | 0.039 | 0.36 | 0.15 |
+| MySQL | `precompile_queries` with these four calls | 0.024 | 0.029 | 0.021 | 0.008 |
 
-Both calls together match the `precompile_queries` row on every engine. The one-line call in a package that does not load HTTP.jl and DataFrames itself, started after loading them, saved nothing (the `none` row's times). What it leaves: a typed read's build compiles for your row type `T`, and `bulk_insert` on PostgreSQL and MySQL for your row type, types a call inside PormG has never seen. Render those through `PormG.precompile_queries` beside it, with your own types (below); decoding rows into `T` stays first-call work either way.
+Both calls together match the `precompile_queries` row on every engine. The one-line call in a package that does not load HTTP.jl and DataFrames itself, started after loading them, saved nothing (the `none` row's times). What it leaves is small: a typed read's build for your row type `T` (about 0.35 s, with or without the workload) and `bulk_insert`'s for your row type (0.15 s), types a call inside PormG has never seen. Render those through `PormG.precompile_queries` beside it, with your own types (below), to take them under 0.03 s; decoding rows into `T` stays first-call work either way.
+
+**Declare the model globals typed.** The numbers above assume models declared as `generate_models_from_db` writes them, `Driver::Models.ModelType = Models.Model(…)` ([Models](models.md)). A plain global (`Driver = Models.Model(…)`) reads as `Any` inside a compiled function, so a handler that names `M.Driver.objects` makes Julia infer PormG's query and write paths at abstract types at its first call, and no package image holds that code. Measured from an application package's handler, the first executed `bulk_insert` took 0.87 s on Postgres.jl and 0.82 s on MySQL with plain globals against 0.22 s and 0.16 s with typed ones ([#1978](https://github.com/PingoLee/PormG.jl/issues/1978), median of 5); with plain globals the table's typed read is about 1.1 s and its `bulk_insert` 0.8 s on the server engines.
 
 **For the shapes it leaves: render your own queries in your application's precompile workload.** A [PrecompileTools](https://github.com/JuliaLang/PrecompileTools.jl) `@compile_workload` runs while your package's image is built, with the packages it loads already in place, so the code it compiles stays valid when the application starts with those same packages. The package that holds the workload must load them itself, as its own dependencies: a package the application loads in some other way (from the script that starts it, or later) can still invalidate the code. [`PormG.precompile_queries`](api.md) runs the workload's block with the key registered offline, so each query is built and rendered (`show_query = :sql`), nothing connects and the build needs no database, then puts the key back as it was. The example uses the package boot that imports its models in the module body ([Advanced configuration](configuration/advanced.md), "Loading before `@import_models` is not enough for a package"):
 

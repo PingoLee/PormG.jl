@@ -99,12 +99,13 @@ const SHAPES = ["count", "list", "typed", "bulk"]
 # the call's only root in a `--trace-compile` of the cell, and adding `show_query = :sql` to the workload's own
 # `bulk_insert` left the cell at 0.83 s). The decision named Postgres.jl, the engines the issue measured; MySQL's
 # cell is the same 0.8 s for the same reason (2026-12-20). SQLite's bulk holds (0.39 s): its per-row-type compile
-# is under the 0.5 s bound. The stop rule reports these cells and does not fail on them; each one maps to its
-# ceiling, a fraction of the no-workload (`none`) row's cell. A bulk gap is partly covered (about 11 s → 0.8 s), so it
-# fails above half the `none` cell. A typed gap is not covered at all: the `none` row pays the same second for its
-# `T` (1.2 s against 1.1 s, 2026-12-20), so it has no ceiling and is reported only.
+# is under the 0.5 s bound. The stop rule does not hold these cells to the `queries` row; each one maps instead to
+# its ceiling, a multiple of the no-workload (`none`) row's cell, and fails above it. A bulk gap is partly covered
+# (about 11 s → 0.8 s), so it fails above half the `none` cell. A typed gap is not covered at all: the `none` row pays
+# the same second for its `T` (`workload` over `none` 0.92–0.99, 2026-12-20), so it fails only above twice the
+# `none` cell, which a workload that started invalidating the typed read's code would cross.
 const WORKLOAD_KNOWN_GAPS = Dict{Tuple{String,String},Float64}(
-  ("sqlite", "typed") => Inf, ("postgres", "typed") => Inf, ("mysql", "typed") => Inf,
+  ("sqlite", "typed") => 2.0, ("postgres", "typed") => 2.0, ("mysql", "typed") => 2.0,
   ("postgres", "bulk") => 0.5, ("mysql", "bulk") => 0.5)
 const PKG_UUIDS = Dict(
   "PormG" => "7d8d7541-4d3d-4580-80a2-17064efb0993", "PrecompileTools" => "aea7be01-6a6a-4083-8856-8a6e6704d82a",
@@ -507,8 +508,8 @@ function main(args::Vector{String})
       "the query build, or nothing invalidates PormG's own code any more (then the control is fast too).")
   end
   # #1959's stop rule, a check like the two above: on each engine and shape, the `workload` row within 3× of the
-  # `queries` row, or under 0.5 s. The cells `WORKLOAD_KNOWN_GAPS` names are reported and do not fail it (#1959's
-  # decision): a regression in any other cell does. Not under --negative-control, whose `queries` row is the control.
+  # `queries` row, or under 0.5 s. The cells `WORKLOAD_KNOWN_GAPS` names are held to their ceiling against the `none`
+  # row instead (#1959's decision): a regression in any other cell fails the 3× rule. Not under --negative-control, whose `queries` row is the control.
   if "workload" in o["rows"] && !o["negative-control"]
     println()
     println("#1959 stop rule (the `workload` row within 3× of `queries`, or under 0.5 s):")
@@ -520,7 +521,7 @@ function main(args::Vector{String})
       # A partly covered gap still gates against a regression: the one-line call must keep the cell under its
       # ceiling, a fraction of what the `none` row pays, so a cell that loses its coverage fails.
       n0 = haskey(results, (engine, "none")) ? median_([x.shapes[i] for x in results[(engine, "none")]]) : NaN
-      ceiling = get(WORKLOAD_KNOWN_GAPS, (engine, shape), Inf)
+      ceiling = get(WORKLOAD_KNOWN_GAPS, (engine, shape), Inf)   # Inf: not a gap, so never read
       gap_ok = !gap || isnan(n0) || w <= ceiling * n0
       println("  $(ok ? "holds" : !gap ? "MISSES" : gap_ok ? "known gap" : "known gap, REGRESSED") $(engine) first " *
               "`$(shape)`: workload $(fmt(w)) s, queries $(fmt(q)) s")

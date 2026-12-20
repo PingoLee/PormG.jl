@@ -160,11 +160,14 @@ end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # The fast tier cancels only a pull request's superseded run, and both tiers start from a read-only token
-# What it tests: CI.yml's `concurrency` cancels a run in progress only on a `pull_request` event; CI.yml and
+# What it tests: CI.yml's `concurrency` cancels a run in progress only on a `pull_request` event, and a push's group is
+#   its own run (`github.run_id`), so no push shares a group with another; CI.yml and
 #   full-tier.yml each set a top-level `permissions:` of `contents: read`; and every job that runs `julia-actions/cache`
 #   restates `contents: read` and adds `actions: write`, the one extra the cache needs to delete the caches it replaces.
 # Why it matters: `cancel-in-progress: true` also cancelled a run on `main` when a second merge landed within its half
-#   hour, so a merge commit could reach `main` with no run of its own (#1960). Without a `permissions:` block a job gets
+#   hour, so a merge commit could reach `main` with no run of its own (#1960). `false` alone is not enough: GitHub keeps
+#   one pending run per group, and a newer one cancels it, so in one group for all of main the middle of three quick
+#   merges still lost its run. Without a `permissions:` block a job gets
 #   the repository's default token, which can be read-write; a job-level block replaces the top one whole, so a cache
 #   job that named only `actions: write` would lose `contents: read` and fail at checkout.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -172,6 +175,7 @@ end
     workflows = joinpath(@__DIR__, "..", "..", ".github", "workflows")
     ci = replace(read(joinpath(workflows, "CI.yml"), String), "\r\n" => "\n")
     @test occursin(r"\n  cancel-in-progress:\s*\$\{\{\s*github\.event_name\s*==\s*'pull_request'\s*\}\}\s*\n", ci)
+    @test occursin(r"\n  group:\s*\$\{\{\s*github\.workflow\s*\}\}-\$\{\{\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*github\.ref\s*\|\|\s*github\.run_id\s*\}\}\s*\n", ci)
     for file in ("CI.yml", "full-tier.yml")
         text = replace(read(joinpath(workflows, file), String), "\r\n" => "\n")
         @test occursin(r"\npermissions:\n  contents: read\n", text)
@@ -181,10 +185,16 @@ end
         blocks = split("\n" * body[end], r"\n(?=  [a-z0-9_-]+:\s*\n)")
         cache_jobs = [b for b in blocks if occursin("uses: julia-actions/cache@", b)]
         @test !isempty(cache_jobs)
-        for b in cache_jobs
-            @test occursin(r"\n    permissions:\n(      [a-z-]+: [a-z]+\n){2}", b)
-            @test occursin(r"\n      contents: read\n", b)
-            @test occursin(r"\n      actions: write\n", b)
+        for b in blocks
+            # The job's own `permissions:` block, read whole: its entries, not lines elsewhere in the job.
+            m = match(r"\n    permissions:\n((?:      [a-z-]+: [a-z]+\n)+)", b)
+            entries = m === nothing ? String[] : sort(split(strip(m.captures[1]), r"\n\s*"))
+            if occursin("uses: julia-actions/cache@", b)
+                @test entries == ["actions: write", "contents: read"]
+            else
+                # A job without the cache keeps the top-level read-only token, or narrows it.
+                @test all(e -> endswith(e, ": read") || endswith(e, ": none"), entries)
+            end
         end
     end
 end

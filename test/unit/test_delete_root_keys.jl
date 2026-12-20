@@ -28,7 +28,7 @@ using PormG.Models
 import PormG.ConnectionPool: fetch, SQLiteConnectionPool
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
-const QB = PormG.QueryBuilder
+import PormG.QueryBuilder as QB   # an import, as every unit file binds it: a `const` beside another file's import fails in a shard (#1960)
 
 struct RkMockSQLite <: PormG.PormGSQLite end
 struct RkMockOldSQLite <: PormG.PormGSQLite end

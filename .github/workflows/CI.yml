@@ -1,5 +1,8 @@
 name: CI
 
+# The fast tier (#1960): what every pull request and every push to main runs. Ubuntu only, no coverage, the unit
+# suite in three parallel shards, the first-call trace guard as a job of its own, and the load contract. Windows and
+# anything slower are the full tier (full-tier.yml: nightly, and by hand, as on a release commit).
 on:
   push:
     branches: [main]
@@ -12,7 +15,7 @@ concurrency:
 
 jobs:
   test:
-    name: Julia ${{ matrix.julia-version }} — ${{ matrix.os }}
+    name: Unit tests — Julia ${{ matrix.julia-version }} — ${{ matrix.os }} — shard ${{ matrix.shard }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -30,7 +33,20 @@ jobs:
         # Integration tests (test/integration/) require a live PostgreSQL database
         # and are NOT part of this CI job — they run separately in a dev environment.
         julia-version: ['1.13']
-        os: [ubuntu-latest, windows-latest]
+        # Windows runs in the full tier (full-tier.yml): it took 70.6 min against Ubuntu's 57.5 on the same suite
+        # (#1960 step 1, run 50542667732). The cost: a Windows-only failure (a CRLF line end, PR #228) shows in the
+        # nightly run, not on the pull request.
+        os: [ubuntu-latest]
+        # Three shards of the unit suite (`PORMG_TEST_SHARD`, test/unit_shards.jl), each file in exactly one, split by
+        # each file's time in test/unit_times.tsv; test/unit/test_unit_shards.jl fails on a file left out or run twice.
+        # #1960 step 1 measured one job (54.5 min), three shards (slowest job 26.6 and 27.1 min in two runs) and four
+        # (25.7 and 29.5): a fourth shard adds a job's setup and saves no wall time.
+        shard: ['1/3', '2/3', '3/3']
+    env:
+      PORMG_TEST_SHARD: ${{ matrix.shard }}
+      # Each file prints `[unit-time] <seconds> <file> pass=<n> broken=<n>`: the times regenerate
+      # test/unit_times.tsv, and the counts check the shards' sum against one process file by file.
+      PORMG_TEST_TIMES: '1'
 
     steps:
       - uses: actions/checkout@v4
@@ -49,12 +65,17 @@ jobs:
       # extensions load and the SQLite-backed unit tests run.
       - uses: julia-actions/julia-runtest@v1
         with:
+          # Off (#1960): nothing in the repository consumes coverage (no upload, no badge, no
+          # threshold), it cost the suite ~10 of its minutes (61m18s of tests with it, 51m31s
+          # without, run 50542667732), and it turns off the package images' native code, so
+          # every first-call check in test/unit/test_precompile_hints.jl was skipped here.
+          coverage: false
           # OFF DELIBERATELY (#599). The input's `auto` default means "true when the PR
           # was opened by Dependabot or CompatHelper" — and on those PRs it pins every
           # direct dependency to the TOP of its `[compat]` range. For
           # `Decimals = "0.4, 0.5"` that top is 0.5.x, which NO registered LibPQ release
           # allows (every one of them pins `Decimals 0.4`), so the test environment
-          # cannot resolve and all four jobs in this matrix die in `Pkg.resolve`, before
+          # cannot resolve and every job in this matrix dies in `Pkg.resolve`, before
           # the first testset. Measured: with no pin the resolver picks Decimals 0.4.1 +
           # LibPQ 1.18.0 and resolves clean; adding `Decimals@0.5.1` leaves LibPQ with no
           # versions left. #593 is the receipt — 4/4 red here, green on `floor-resolve`
@@ -92,21 +113,33 @@ jobs:
           # precompile, that cost comes back on every PR that touches `src/`.
           optimize: '0'
 
-      # The #1732 first-call guard (#1736): test/unit/test_precompile_hints.jl starts a fresh
-      # `--trace-compile` process per PostgreSQL driver and fails when a first call compiles what
-      # the extensions' workloads should have cached. The step above runs it under coverage, which
-      # turns off the package images' native code, so there it is skipped. This runs the file
-      # alone without coverage, at the default -O (package images are keyed by it).
-      #   * --project=test/integration: the env that carries LibPQ and Postgres; its Manifest is
-      #     gitignored, hence the instantiate.
-      #   * !cancelled(): a red unit suite must not skip this step, or a change that breaks both
-      #     would report only the suite. Ubuntu only: one platform is enough to catch a lost
-      #     workload or an invalidation, and the guard is not about the OS.
-      - name: First-call trace guard (no coverage)
-        if: ${{ matrix.os == 'ubuntu-latest' && !cancelled() }}
-        run: |
-          julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'
-          julia --project=test/integration test/unit/test_precompile_hints.jl
+  # The #1732 first-call guard (#1736): test/unit/test_precompile_hints.jl starts a fresh
+  # `--trace-compile` process per PostgreSQL driver and fails when a first call compiles what
+  # the extensions' workloads should have cached. Its shard runs it too, at -O0; this job runs the
+  # file alone at the default -O, the package images an application gets (they are keyed by it),
+  # in parallel with the shards rather than after the suite in the same job (#1960).
+  #   * --project=test/integration: the env that carries LibPQ and Postgres; its Manifest is
+  #     gitignored, hence the instantiate.
+  #   * Ubuntu only: one platform is enough to catch a lost workload or an invalidation, and the
+  #     guard is not about the OS.
+  first-call-guard:
+    name: First-call trace guard — Julia ${{ matrix.julia-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in step with the `test` job's matrix above.
+        julia-version: ['1.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia-version }}
+      - uses: julia-actions/cache@v2
+      - name: Instantiate the integration environment
+        run: julia --project=test/integration -e 'using Pkg; Pkg.instantiate()'
+      - name: First-call trace guard
+        run: julia --project=test/integration test/unit/test_precompile_hints.jl
 
   # Prove the loading contract: `using PormG` works with NO SQL driver present, and a
   # backend operation raises the friendly "load the driver" error instead of a missing

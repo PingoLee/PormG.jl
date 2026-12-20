@@ -48,7 +48,7 @@ PormG.Models.set_models(@__MODULE__, "wp_mock")
 end
 
 const WP = WpModels
-const QB = PormG.QueryBuilder
+import PormG.QueryBuilder as QB   # an import, as every unit file binds it: a `const` beside another file's import fails in a shard (#1960)
 import PormG.QueryBuilder: inspect_query, CTE, Count
 
 const _WP_BACKENDS = (("PostgreSQL", _WP_PG), ("SQLite", _WP_SL))

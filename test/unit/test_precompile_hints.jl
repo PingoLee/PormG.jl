@@ -236,12 +236,12 @@ end
 #     through an inference barrier (ext/PormGLibPQExt.jl says why).
 # Against the code before #1732 the first four are printed, on both drivers.
 #
-# Skipped under code coverage, which is how CI runs `Pkg.test()` (julia-runtest's `coverage`
-# default): a process tracking PormG's coverage does not run the package images' native code, so
+# Skipped under code coverage, which is how CI ran `Pkg.test()` until #1960 (julia-runtest's `coverage`
+# default; CI's shards now turn it off): a process tracking PormG's coverage does not run the package images' native code, so
 # everything is compiled at run time and every line is printed whatever the workloads did. It is also
 # red where workloads do not run (PrecompileTools' `precompile_workloads = false` preference,
-# `--compiled-modules=no`). It runs in a local `Pkg.test()` without coverage and when this file is
-# run on its own.
+# `--compiled-modules=no`). It runs in CI's shard that holds it (at -O0), in CI's `first-call-guard` job
+# (this file alone, at the default -O), in a local `Pkg.test()` without coverage and when this file is run on its own.
 # ─────────────────────────────────────────────────────────────────────────────
 const _FIRST_CALLS_1732 = raw"""
 using PormG, __PKG__

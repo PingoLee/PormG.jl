@@ -67,7 +67,7 @@ referenced it.
 
 Run the narrowest relevant test slice first; broaden only after green.
 
-**Full unit suite** — what CI runs. `-O0` is optional but worth it: the suite is mostly JIT
+**Full unit suite** — what CI runs, split into shards. `-O0` is optional but worth it: the suite is mostly JIT
 compilation of code that runs once, and skipping LLVM optimization took it from 1664 s to 978 s with
 the same result (#819). `Pkg.test()` hands the flag to its child process, so it goes on the outer
 `julia`:
@@ -75,6 +75,29 @@ the same result (#819). `Pkg.test()` hands the flag to its child process, so it 
 ```
 julia -O0 --project=. -e 'using Pkg; Pkg.test()'
 ```
+
+**What CI runs: two tiers (#1960).** The *fast tier* (`.github/workflows/CI.yml`) runs on every pull
+request and every push to `main`: the unit suite on Ubuntu without coverage, in three parallel shards; the
+first-call trace guard (`test/unit/test_precompile_hints.jl`) as a job of its own; and `using PormG` with no
+driver loaded. A shard is chosen by `PORMG_TEST_SHARD=i/N` (`test/unit_shards.jl`). Every unit file is in exactly
+one shard, split by the times in `test/unit_times.tsv`, and `test/unit/test_unit_shards.jl` fails on a file left
+out or run twice. A unit file is registered in `test/runtests.jl` with `@unit`. Without the variable, `Pkg.test()`
+runs the whole suite in one process, as above; one shard, as CI runs it:
+
+```
+PORMG_TEST_SHARD=2/3 julia -O0 --project=. -e 'using Pkg; Pkg.test()'
+```
+
+The *full tier* (`.github/workflows/full-tier.yml`) runs nightly on `main` and by hand: the unit suite on
+Windows, where a CRLF line end can fail and Ubuntu does not (PR #228). A Windows-only failure therefore
+shows the next morning rather than on the pull request. Before a release, run it by hand on the release commit:
+
+```
+gh workflow run full-tier.yml --ref <branch>
+```
+
+Integration tests run locally (below); `floor-resolve.yml` runs on a version tag, `first-call.yml` weekly and
+`trim.yml` on its own paths and nightly, each by hand too.
 
 **One file, unit or integration** — always through the integration environment, which carries
 the SQL drivers (`LibPQ`, `Postgres`, `SQLite`). They are `[weakdeps]` of the package, so the

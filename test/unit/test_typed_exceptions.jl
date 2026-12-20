@@ -22,7 +22,7 @@ using PormG.Models
 using PormG.QueryBuilder: object, Q, Qor, _with
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
-const QB = PormG.QueryBuilder
+import PormG.QueryBuilder as QB   # an import, as every unit file binds it: a `const` beside another file's import fails in a shard (#1960)
 
 # Minimal in-memory model — mirrors the mock-model pattern from
 # test_field_validation_and_operations.jl. No connection, no settings needed:

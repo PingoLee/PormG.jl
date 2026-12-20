@@ -697,11 +697,12 @@ function native_at(f, at::Pair{Int}...)
 end
 const Pool = DRIVER == "MySQL" ? CP.MySQLConnectionPool : CP.PostgresConnectionPool{DRIVER == "LibPQ" ? :libpq : :postgres}
 const F = typeof(MG._ensure_table_statements)
-body = Base.bodyfunction(which(MG._ensure_table_statements, Tuple{CP.PostgresConnectionPool, PormG.Models.ModelType}))
+const MT = PormG.Models.ModelType
+body = Base.bodyfunction(which(MG._ensure_table_statements, Tuple{Pool, MT}))
 println(DRIVER, " extension loaded\t", Base.get_extension(PormG, Symbol("PormG", DRIVER, "Ext")) !== nothing)
 println("kwcall indexes = Bool on the pool\t",
-        native_at(Core.kwcall, 2 => NamedTuple{(:indexes,), Tuple{Bool}}, 3 => F, 4 => Pool))
-println("_ensure_table_statements' body on the pool\t", native_at(body, 2 => Bool, 3 => F, 4 => Pool))
+        native_at(Core.kwcall, 2 => NamedTuple{(:indexes,), Tuple{Bool}}, 3 => F, 4 => Pool, 5 => MT))
+println("_ensure_table_statements' body on the pool\t", native_at(body, 2 => Bool, 3 => F, 4 => Pool, 5 => MT))
 """
 
 @testset "ensure_table!: the DDL render is in each server extension's image (#1969)" for driver in ("Postgres", "LibPQ", "MySQL")

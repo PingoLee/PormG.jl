@@ -175,3 +175,26 @@ function bulk_containers_step()::Bool
         failed("bulk_from", e); return false
     end
 end
+
+# What the keyless table holds: a race and a position, and no key of its own.
+const TallyNT = @NamedTuple{raceid::Int64, position::Int64}
+
+# 6. The keyless delete (exit code 75, #1971 review): the 2008 results' race and position written into `ResultTally`,
+# which has no primary key, read back, then removed with an unfiltered delete. A keyless root takes `delete_objects`'
+# direct arm (`DIRECT_DELETE_KEY_SENTINEL`, a bare `DELETE FROM`), which reads the collected entry through
+# `_entry_unfiltered`, the accessor #1971's wall fix introduced; `ResultCopy`, keyed, never reaches that arm.
+function keyless_delete_step()::Bool
+    try
+        sent = TallyNT[(raceid = r.raceid, position = r.position) for r in results_2008()]
+        r = PormG.bulk_insert(M.ResultTally.objects, sent)::NamedTuple{(:count, :rows), Tuple{Int, Nothing}}
+        back = M.ResultTally.objects.order_by("position").list(TallyNT)
+        removed = first(M.ResultTally.objects.delete(allow_delete_all = true)::Tuple{Int, Dict{String, Integer}})
+        left = M.ResultTally.objects.list(TallyNT)
+        say("keyless_delete", string(r.count, " rows written; ", length(back), " read back; removed ", removed, "; ",
+                                     length(left), " left"))
+        return r.count == length(sent) && length(back) == length(sent) && removed == length(sent) && isempty(left)
+    catch e
+        failed("keyless_delete", e)
+        return false
+    end
+end

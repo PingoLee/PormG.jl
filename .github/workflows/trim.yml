@@ -51,7 +51,8 @@ env:
   # The row the read-only entry prints, as its JIT control does (test/trim/prep.jl seeds it).
   TRIM_EXPECTED_ROW: "step\trow\t1 2008 Monaco Grand Prix 2008-05-25"
   # The containers entry (test/trim/tables.jl, #1971): typed rows, a `NamedTuple` read, a column table and a StructArray,
-  # each read and each bulk-written back. `columntable_struct` is Tables.jl's wall for a `Vector` of a struct, pinned so
+  # each read and each bulk-written back, then a keyless table emptied by an unfiltered delete (`keyless_delete`, the
+  # keyless arm of `delete_objects`). `columntable_struct` is Tables.jl's wall for a `Vector` of a struct, pinned so
   # that the day it trims, this line changes and the docs' "Without DataFrames" section is revisited.
   TRIM_TABLES_LINES: |-
     step\trows\tlist(ResultRow) 6 rows; positions 1, 1, 2, 3, 4, 5; 2 winners; driver ids descending 6, 5, 4, 3, 2, 1
@@ -63,6 +64,7 @@ env:
     step\tbulk_from\tcolumntable: 6 rows; 6 read back; equal true; removed 6
     step\tbulk_from\tStructArray: 6 rows; 6 read back; equal true; removed 6
     step\tbulk_from\tStructArray of a struct: 6 rows; 6 read back; equal true; removed 6
+    step\tkeyless_delete\t6 rows written; 6 read back; removed 6; 0 left
   # The read steps every entry runs after its first read (test/trim/tools/reads.jl, #1599 layer 5): a comparison
   # filter on a date and on an integer, an order_by each way, and the other common lookups (`__@gt`, `__@lte`,
   # `__@range`, `__@in` over integers and over text, `__@isnull` each way, `__@icontains`, `__@contains`), and the

@@ -1,6 +1,6 @@
 # The containers entry of the juliac --trim fixture app (#1971): typed rows and the containers an application keeps them
 # in instead of a `DataFrame` (`tools/containers.jl`): the rows, a `NamedTuple` read, `Tables.columntable` and a
-# `StructArray`, each read and each bulk-written and read back. Its run directory is seeded by `prep.jl`, then
+# `StructArray`, each read and each bulk-written and read back; then a keyless table's unfiltered delete. Its run directory is seeded by `prep.jl`, then
 # `prep_tables.jl`.
 #   JIT:  julia --project=test/trim test/trim/tables.jl <run dir>
 #   exe:  <build dir>/tables <run dir>
@@ -21,6 +21,7 @@ function (@main)(args::Vector{String})::Cint
     columntable_step() || (code == 0 && (code = Cint(72)))
     structarray_step() || (code == 0 && (code = Cint(73)))
     bulk_containers_step() || (code == 0 && (code = Cint(74)))
+    keyless_delete_step() || (code == 0 && (code = Cint(75)))
     elapsed_step(t0)
     return code
 end

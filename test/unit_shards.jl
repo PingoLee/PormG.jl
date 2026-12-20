@@ -112,7 +112,9 @@ UNIT_SHARD == (1, 1) ||
     @unit "testset name" "unit/test_x.jl"
 
 Run one unit file in its own testset, when it belongs to this process's shard. With
-`PORMG_TEST_TIMES=1` it also prints `[unit-time] <seconds> <file>`, which `unit_times.tsv` is made of.
+`PORMG_TEST_TIMES=1` it also prints `[unit-time] <seconds> <file> pass=<n> broken=<n>`: the seconds
+are what `unit_times.tsv` is made of, and the counts let the shards' sum be checked against one
+process file by file, since a file's count can depend on the files that ran before it.
 """
 macro unit(name::String, path::String)
     # Escaped whole: this is the line runtests.jl had before (`@testset "…" include("unit/…")`),
@@ -120,8 +122,12 @@ macro unit(name::String, path::String)
     esc(quote
         if $path in UNIT_SHARD_FILES
             local t0 = time()
-            @testset $name include($path)
-            UNIT_TIMES_ON && println("[unit-time] ", round(time() - t0; digits = 3), " ", $path)
+            local ts = @testset $name include($path)
+            if UNIT_TIMES_ON
+                local c = Test.get_test_counts(ts)
+                println("[unit-time] ", round(time() - t0; digits = 3), " ", $path,
+                        " pass=", c.passes + c.cumulative_passes, " broken=", c.broken + c.cumulative_broken)
+            end
         end
     end)
 end

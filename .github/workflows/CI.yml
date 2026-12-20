@@ -18,8 +18,8 @@ jobs:
   #   B   coverage off
   #   C3  B, split into 3 shards (PORMG_TEST_SHARD, test/unit_shards.jl)
   #   C4  B, split into 4 shards
-  # and Windows under B. Every job prints `[unit-time] <seconds> <file>` (PORMG_TEST_TIMES=1). Round 2 splits C3/C4 by
-  # test/unit_times.tsv (variant A's times in round 1).
+  # and Windows under B. Every job prints `[unit-time] <seconds> <file> pass=<n> broken=<n>` (PORMG_TEST_TIMES=1).
+  # Rounds 2 and 3 split C3/C4 by test/unit_times.tsv (variant A's times in round 1).
   test:
     name: ${{ matrix.variant }} — ${{ matrix.os }}${{ matrix.shard != '' && format(' — shard {0}', matrix.shard) || '' }}
     runs-on: ${{ matrix.os }}
@@ -27,8 +27,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Round 2: A and Windows were measured in round 1 (run 50542667732); B stays as this run's reference.
-          - { variant: B,  os: ubuntu-latest,  coverage: 'false', shard: '' }
+          # Round 3: C3 and C4 again, each `[unit-time]` line now carrying the file's pass and broken
+          # counts. Round 2 (run 50552870879): C4's shards summed to B's 215212 pass / 2 broken and
+          # C3's to 215210 / 2, so the counts name the file whose count depends on the shard it is in.
           - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '1/3' }
           - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '2/3' }
           - { variant: C3, os: ubuntu-latest,  coverage: 'false', shard: '3/3' }

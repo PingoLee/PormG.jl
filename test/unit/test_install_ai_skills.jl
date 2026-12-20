@@ -609,6 +609,29 @@ end
     end
 end
 
+# ─────────────────────────────────────────────────────────────────────────────
+# setup prints the application workload line (#1959)
+# What it tests: after `connection.yml` is written, `setup` prints `PormG.precompile_workload(; adapter = …)` with the
+#   adapter just chosen (`:postgres` for PostgreSQL, `:sqlite` for SQLite) and, in one line, the calls it leaves to
+#   `precompile_queries`: a typed read on both, and `bulk_insert` on PostgreSQL. It writes no application code.
+# Why it matters: a new user meets the first-query cost on day one; the snippet is printed where the project is set
+#   up, with the adapter they chose. No SQL.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "setup prints the application workload line for the adapter chosen (#1959)" begin
+    mktempdir() do project
+        _, out = _ai1294_setup("1\nf1\n", "db"; root = project)
+        @test occursin("PormG.precompile_workload(; adapter = :postgres)", out)
+        @test occursin("A typed read (`list(T)`) and `bulk_insert` are compiled for each of your own types", out)
+        @test !occursin("precompile_workload", read(joinpath(project, "db", "connection.yml"), String))
+    end
+    mktempdir() do project
+        # SQLite, database.sqlite, UTC, models.jl, no skills.
+        _, out = _ai1294_setup("2\n\n\n\nn\n", "db"; root = project)
+        @test occursin("PormG.precompile_workload(; adapter = :sqlite)", out)
+        @test occursin("A typed read (`list(T)`) is compiled for each of your own types", out)
+    end
+end
+
 @testset "setup does not ask an SQLite adapter for a PostgreSQL driver (#1676)" begin
     mktempdir() do project
         _, out = _ai1294_setup(_AI1294_SQLITE_DEFAULTS * "n\n", "db"; root = project)

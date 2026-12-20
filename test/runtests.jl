@@ -383,6 +383,7 @@ const PORMG_FLOOR_RESOLVE = get(ENV, "PORMG_FLOOR_RESOLVE", "0") == "1"
     @testset "load(…; root): short keys without cd (#857)" include("unit/test_load_root.jl")
     @testset "Registry Public API (#1229)" include("unit/test_registry_api.jl")
     @testset "precompile_queries (#1945)" include("unit/test_precompile_queries_1945.jl")
+    @testset "precompile_workload Renders PormG's Common Shapes on a Private Offline Key and Leaves Nothing (#1959)" include("unit/test_precompile_workload_1959.jl")
     @testset "What an Offline Key Can Reach (#1466)" include("unit/test_offline_key_reach.jl")
     @testset "Host-Library Primitives (#1230)" include("unit/test_host_primitives.jl")
     @testset "Bootstrap Ergonomics (#1232)" include("unit/test_bootstrap_ergonomics.jl")

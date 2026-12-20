@@ -110,6 +110,103 @@ function precompile_queries(f::F, key::String; adapter::Symbol = :postgres,
     end
 end
 
+"""
+    precompile_workload(; adapter::Symbol = :postgres, server_version = nothing)
+
+Compile PormG's common query shapes into the package whose precompile workload calls it (#1959): the
+filters, joins, `values`, `count`, `exists`, `list`, the writes (`create`, `update`, `delete`,
+`get_or_create`, `update_or_create`) and the bulk writes. One line in an application's
+`@compile_workload`, with no list of queries to keep:
+
+```julia
+module RaceControl
+
+using HTTP, DataFrames     # the packages the application runs with, loaded by this package itself
+using PormG, LibPQ
+using PrecompileTools: @compile_workload
+
+@compile_workload begin
+    PormG.precompile_workload(; adapter = :postgres)   # :postgres covers LibPQ and Postgres.jl alike
+end
+
+end
+```
+
+Packages an application loads beside PormG (HTTP, DataFrames, a second driver) invalidate code PormG's own
+precompile compiled, so a first query can compile for 15 to 27 seconds at run time
+([Packages your application loads before PormG](@ref)). Run in the application's precompile, where
+those packages are already loaded, this compiles the same code into the application's image, where
+nothing invalidates it. A terminal's compiled code depends on the query handle, not on the model, so the
+shapes rendered here on PormG's own F1 models serve the application's models too.
+
+- **The package that calls it must load the packages that invalidate PormG's code** (HTTP, DataFrames,
+  …) as its own dependencies, before its workload runs, as for [`precompile_queries`](@ref).
+- **What it leaves to `precompile_queries`:** what compiles for the application's own types, which a call
+  inside PormG cannot name: a typed read's build for its row type (`list(DriverRow; show_query = :sql)`), and
+  on PostgreSQL and MySQL `bulk_insert` for its row type; and a query shape it does not render (a CTE, a
+  subquery, a window function, an unusual filter). Render those through `precompile_queries` with the
+  application's own queries and types; both calls can sit in one workload. Decoding rows into a type needs a
+  result, so it stays first-call work either way.
+- **`adapter`:** `:postgres` (the SQL is the same for LibPQ and Postgres.jl, #1944), `:sqlite` or
+  `:mysql`, the engine the application runs on. `server_version` is SQLite's packed version
+  (`3_045_000`), as `precompile_queries` takes it; without one, `:sqlite` renders for SQLite 3.45.0, since a
+  few shapes (a bulk write, `NULLS FIRST`) render differently across versions and refuse to guess.
+
+It needs no database and opens no connection: the shapes are rendered with `show_query = :sql` on a
+private offline key, and the bulk writes and `update_or_create` are compiled by signature. The key, its
+models and their registration are removed in a `finally`, so `PormG.config` and every key the
+application uses are left as they were, on a throw too. Outside precompilation it does the same thing and
+returns `nothing`; it also runs while a sysimage or a `juliac --trim` image is built, and leaves nothing in
+it. The configuration and the model registry are not locked: call it from one task at a time (an
+application's precompile workload is one), as for `precompile_queries`.
+"""
+function precompile_workload(; adapter::Symbol = :postgres,
+                             server_version::Union{Nothing, Integer} = nothing)::Nothing
+    adapter in (:postgres, :sqlite, :mysql) || throw(InvalidConfigurationError(
+        "precompile_workload: `adapter` must be :postgres, :sqlite or :mysql. A PostgreSQL application " *
+        "uses :postgres with either driver."))
+    Configuration._check_offline_server_version("precompile_workload", adapter, server_version, "PostgreSQL and MySQL")
+    _precompile_workload(_offline_terminal_shapes, adapter, server_version)
+    return nothing
+end
+
+# The body of `precompile_workload`, with the shapes as an argument (#1959): the call renders through
+# `_offline_terminal_shapes`, and a test hands it a probe, to see the key and the models it is given and a throw
+# it raises cleaned up. Returns what `shapes` returns (the number of renders it checked).
+function _precompile_workload(shapes::F, adapter::Symbol, server_version::Union{Nothing, Integer}) where {F}
+    key = _WORKLOAD_KEY
+    previous = get(config, key, nothing)
+    version = adapter === :sqlite && server_version === nothing ? _WORKLOAD_SQLITE_VERSION : server_version
+    # Built as values and registered by value: an application's precompile refuses an evaluation into any
+    # module but its own, so the set's module is PormG's `_WorkloadModels`, which holds no binding. Built before
+    # the key is written, so a throw here leaves nothing to undo.
+    Driver, Constructor, Race, Result = _workload_models()
+    set = Models.ModelSet(_WorkloadModels, [:Driver, :Constructor, :Race, :Result],
+                          Models.ModelType[Driver, Constructor, Race, Result])
+    entry = nothing
+    try
+        entry = _precompile_offline_entry(key, adapter, version)
+        config[key] = entry
+        Models.set_models(set; key = key)
+        return shapes(key, Driver, Race, Result)
+    finally
+        delete!(Models.REGISTERED_MODULES, _WorkloadModels)
+        delete!(Models.REGISTERED_SETS, _WorkloadModels)
+        if previous === nothing
+            delete!(config, key)
+        else
+            config[key] = previous
+        end
+        # The offline pool never connected; closed as `_offline_terminal_workload` closes its own.
+        entry === nothing || ConnectionPool.close_pool!(entry.connections)
+    end
+end
+
+# The private key `precompile_workload` renders on, and the module its model set names (#1959).
+const _WORKLOAD_KEY = "__pormg_precompile_workload__"
+const _WORKLOAD_SQLITE_VERSION = 3_045_000   # what `:sqlite` renders for when the caller names no version
+module _WorkloadModels end
+
 # `register_offline`'s entry (`Configuration._offline_settings`), without its refusal while an image is
 # written (#1606): that refusal keeps a loaded configuration's credentials out of the image, and this entry
 # holds none.
@@ -234,6 +331,16 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     root_kw = root === nothing ? "" : "; root = $(repr(String(root)))"
     println(_emsg("\e[32mConfiguration saved successfully to $(joinpath(folder, "connection.yml"))\e[0m"))
     println(_emsg("You can now load it using: \e[36mPormG.Configuration.load($(repr(path))$root_kw)\e[0m"))
+
+    # #1959: the one line an application package's precompile workload holds. Printed only: `setup` writes no
+    # application code. SQLite's `bulk_insert` holds without its own types; PostgreSQL's does not.
+    workload_adapter = adapter == "SQLite" ? ":sqlite" : ":postgres"
+    own_types = adapter == "SQLite" ? "A typed read (`list(T)`) is compiled" : "A typed read (`list(T)`) and `bulk_insert` are compiled"
+    println()
+    println("If your application is a package, put this line in its `@compile_workload`, in the package that loads")
+    println("its other packages (HTTP, DataFrames, …) itself, so its first query does not compile at run time:")
+    println(_emsg("    \e[36mPormG.precompile_workload(; adapter = $(workload_adapter))\e[0m"))
+    println("$(own_types) for each of your own types: add those calls through `PormG.precompile_queries` beside it.")
 
     println()
     println(_emsg("\e[34m--- AI Assistant Setup ---\e[0m"))

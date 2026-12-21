@@ -723,6 +723,73 @@ println("_ensure_table_statements' body on the pool\t", native_at(body, 2 => Boo
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# What: in a fresh process that has loaded PormG and one driver and called nothing, the rest of a first `ensure_table!`
+#   that compiles without a connection: its plain entry `ensure_table!(::ModelType, ::String)`, its `force = true` entry
+#   (the keyword call `Core.kwcall(::@NamedTuple{force::Bool}, ensure_table!, ::ModelType, ::String)`), the keyword
+#   body both reach, and `_ensure_table_locked` on the driver's pool (reached by dynamic dispatch, since `ensure_table!`
+#   reads the pool off its `Settings` untyped). On SQLite, also the DDL render (`_ensure_table_statements`' keyword call
+#   and body on the SQLite pool), which `PormGSQLiteExt`'s workload now runs through a real `ensure_table!`.
+# Expected: each holds a code instance valid in this world with native code, on Postgres.jl, LibPQ, MySQL and SQLite.
+#   No SQL is read; before #1969's second step none of the entries, nor `_ensure_table_locked`, exists in such a process.
+# Why: a library calls `ensure_table!` at boot (#1230). After the render (above), its entry and `_ensure_table_locked`
+#   still compiled at that first call on Postgres.jl (1.07 s and 0.46 s, #1969), and on SQLite the render too. Skipped
+#   under code coverage, as above.
+# ─────────────────────────────────────────────────────────────────────────────
+const _ENSURE_TABLE_ENTRY_1969 = raw"""
+const DRIVER = ARGS[1]
+@eval using PormG, $(Symbol(DRIVER))
+const CP = PormG.ConnectionPool
+const MG = PormG.Migrations
+valid(mi) = isdefined(mi, :cache) && mi.cache.max_world == typemax(UInt) && mi.cache.invoke != C_NULL
+function native_at(f, at::Pair{Int}...)
+  for m in methods(f), mi in Base.specializations(m)
+    mi isa Core.MethodInstance || continue
+    st = Base.unwrap_unionall(mi.specTypes)
+    st isa DataType || continue
+    params = st.parameters
+    all(((pos, T),) -> length(params) >= pos && params[pos] === T, at) && valid(mi) && return true
+  end
+  return false
+end
+const Pool = DRIVER == "MySQL" ? CP.MySQLConnectionPool : DRIVER == "SQLite" ? CP.SQLiteConnectionPool :
+             CP.PostgresConnectionPool{DRIVER == "LibPQ" ? :libpq : :postgres}
+const E = typeof(MG.ensure_table!)
+const MT = PormG.Models.ModelType
+body = Base.bodyfunction(which(MG.ensure_table!, Tuple{MT, String}))
+println(DRIVER, " extension loaded\t", Base.get_extension(PormG, Symbol("PormG", DRIVER, "Ext")) !== nothing)
+println("ensure_table!(::ModelType, ::String)\t", native_at(MG.ensure_table!, 2 => MT, 3 => String))
+println("kwcall force = Bool\t", native_at(Core.kwcall, 2 => NamedTuple{(:force,), Tuple{Bool}}, 3 => E, 4 => MT, 5 => String))
+println("ensure_table!'s keyword body\t", native_at(body, 5 => E, 6 => MT, 7 => String))
+println("_ensure_table_locked on the pool\t", native_at(MG._ensure_table_locked, 2 => Pool, 3 => PormG.Configuration.Settings,
+                                                         4 => String, 5 => Vector{String}))
+if DRIVER == "SQLite"
+  F = typeof(MG._ensure_table_statements)
+  render = Base.bodyfunction(which(MG._ensure_table_statements, Tuple{Pool, MT}))
+  println("render: kwcall indexes = Bool on the pool\t",
+          native_at(Core.kwcall, 2 => NamedTuple{(:indexes,), Tuple{Bool}}, 3 => F, 4 => Pool, 5 => MT))
+  println("render: _ensure_table_statements' body on the pool\t", native_at(render, 2 => Bool, 3 => F, 4 => Pool, 5 => MT))
+end
+"""
+
+@testset "ensure_table!: its entries and the pool's _ensure_table_locked are in each extension's image (#1969)" for driver in ("Postgres", "LibPQ", "MySQL", "SQLite")
+  if Base.JLOptions().code_coverage != 0
+    @test_skip "the check needs the package images' native code, which coverage turns off"
+  else
+    script = tempname() * ".jl"
+    write(script, _ENSURE_TABLE_ENTRY_1969)
+    out, err = IOBuffer(), IOBuffer()
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script $driver`
+    ok = success(pipeline(cmd; stdout = out, stderr = err))
+    rm(script; force = true)
+    @test ok || (@info "the image check's process failed" driver stderr = String(take!(err)); false)
+    lines = filter(!isempty, split(String(take!(out)), '\n'))
+    @test (driver, length(lines)) == (driver, driver == "SQLite" ? 7 : 5)
+    # Printed on a failure, so the red run names each instance the image does not carry, and on which driver.
+    @test (driver, filter(l -> !endswith(l, "\ttrue"), lines)) == (driver, String[])
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # What: in a fresh process that has loaded MySQL and PormG and called nothing, the code instances of the render chain
 #   every MySQL read runs: `_render_filter_oper(::OperObject, ::InstructionObject)` and `_render_order_terms`.
 # Expected: each holds a code instance valid in this world, with native code (supplied by `PormGMySQLExt`'s image).

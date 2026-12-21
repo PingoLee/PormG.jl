@@ -63,6 +63,33 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Each public call reaches the body once
+# What it tests: every `precompile_workload(; adapter)` call — :postgres, :sqlite with and without a server
+#   version, :mysql, and the default — raises the private run counter `PormG._WORKLOAD_RUNS` by exactly one,
+#   which `_precompile_workload` adds after its shapes rendered and returned. A refused call adds none, and so
+#   does a body whose shapes throw. No SQL: the counter is the only thing read.
+# Why it matters: the public call's other effects (it returns `nothing`, leaves the configuration as found,
+#   refuses bad arguments) are the same when it skips its forward to `_precompile_workload` (#1984), so the
+#   testsets above pass on that mutant; an application's first query would then compile for about 20 s again,
+#   and only the release check `app_workload_check.jl` would see it. Counted twice, a call would have run the
+#   shapes twice.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "each precompile_workload call reaches its body exactly once (#1984)" begin
+  for kw in ((adapter = :postgres,), (adapter = :sqlite,), (adapter = :sqlite, server_version = 3_045_000),
+             (adapter = :mysql,), NamedTuple())
+    runs = PormG._WORKLOAD_RUNS[]
+    PormG.precompile_workload(; kw...)
+    @test PormG._WORKLOAD_RUNS[] == runs + 1
+  end
+
+  runs = PormG._WORKLOAD_RUNS[]
+  @test _pw1959_error(() -> PormG.precompile_workload(; adapter = :oracle)) isa PormG.InvalidConfigurationError
+  @test PormG._WORKLOAD_RUNS[] == runs
+  @test_throws ErrorException PormG._precompile_workload((key, d, ra, re) -> error("pw1984: a shape threw"), :sqlite, nothing)
+  @test PormG._WORKLOAD_RUNS[] == runs
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # The application's own key and models are untouched
 # What it tests: an application key registered offline, with a model bound to it, holds the same settings
 #   object after the call, and the model renders the same SQL before and after:

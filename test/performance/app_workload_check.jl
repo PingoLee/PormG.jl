@@ -93,20 +93,18 @@ const ENGINES = Dict(
   "mysql"    => (tag = "My", driver = "MySQL",    adapter = :mysql,    server_version = nothing))
 const ROWS = ["none", "queries", "queries_aa", "workload", "both", "workload_nodeps"]
 const SHAPES = ["count", "list", "typed", "bulk"]
-# The cells #1959's decision leaves to `precompile_queries` with the application's own types: `list(T)` is compiled
-# for each `T`, a struct the application declares, which a call inside PormG cannot name; and `bulk_insert` on
-# Postgres.jl and on MySQL, whose first call compiles for the application's own row type (a `NamedTuple` it names:
-# the call's only root in a `--trace-compile` of the cell, and adding `show_query = :sql` to the workload's own
-# `bulk_insert` left the cell at 0.83 s). The decision named Postgres.jl, the engines the issue measured; MySQL's
-# cell is the same 0.8 s for the same reason (2026-12-20). SQLite's bulk holds (0.39 s): its per-row-type compile
-# is under the 0.5 s bound. The stop rule does not hold these cells to the `queries` row; each one maps instead to
-# its ceiling, a multiple of the no-workload (`none`) row's cell, and fails above it. A bulk gap is partly covered
-# (about 11 s → 0.8 s), so it fails above half the `none` cell. A typed gap is not covered at all: the `none` row pays
-# the same second for its `T` (`workload` over `none` 0.92–0.99, 2026-12-20), so it fails only above twice the
-# `none` cell, which a workload that started invalidating the typed read's code would cross.
+# Cells the stop rule does not hold to the `queries` row: each maps to its ceiling, a multiple of the no-workload
+# (`none`) row's cell, and fails above it. #1977 recorded the typed read on every engine and `bulk_insert` on
+# Postgres.jl and MySQL here (1.1 s and 0.8 s against a ceiling of 2.0 and 0.5), and most of that was the models being
+# plain globals: a plain global reads as `Any` inside a compiled function, so the timed call's inference went through
+# PormG's terminals at abstract types (#1978). With the typed globals above (2026-12-20, n = 3) the `workload` row's
+# first `bulk_insert` is 0.15 s on every engine, under the rule's 0.5 s, so it is no longer a gap. The typed read
+# stays one: its build is compiled for each row type `T`, which `precompile_workload` has never seen, so the
+# `workload` row pays what the `none` row pays (0.32–0.36 s against 0.33–0.43 s). It holds the rule only through the
+# 0.5 s floor, which a slower machine would cross, so it is held to its own ceiling: no more than the `none` row's
+# cell by half again (the measured ratio is 0.84–0.97).
 const WORKLOAD_KNOWN_GAPS = Dict{Tuple{String,String},Float64}(
-  ("sqlite", "typed") => 2.0, ("postgres", "typed") => 2.0, ("mysql", "typed") => 2.0,
-  ("postgres", "bulk") => 0.5, ("mysql", "bulk") => 0.5)
+  ("sqlite", "typed") => 1.5, ("postgres", "typed") => 1.5, ("mysql", "typed") => 1.5)
 const PKG_UUIDS = Dict(
   "PormG" => "7d8d7541-4d3d-4580-80a2-17064efb0993", "PrecompileTools" => "aea7be01-6a6a-4083-8856-8a6e6704d82a",
   "HTTP" => "cd3eb016-35fb-5094-929b-558a96fad6f3", "DataFrames" => "a93c6f00-e57d-5684-b7b6-d8193f3e46c0",
@@ -127,18 +125,23 @@ const SHAPE_CODE = Dict(
 
 shape_code(shape::String, m::String, p::String) = replace(SHAPE_CODE[shape], "{M}" => m, "{P}" => p)
 
+# Typed globals, as `generate_models_from_db` writes them and `docs/src/models.md` asks (#1650). A plain global
+# (`Driver = Models.Model(…)`) reads as `Any` inside a compiled function, so an application's handler that names
+# `models.Driver.objects` makes inference work through PormG's terminal at abstract types, code no image caches, at
+# every handler's first call: 0.82–0.87 s for a first `bulk_insert` on Postgres.jl and MySQL against 0.16–0.22 s with
+# the typed global (#1978, n = 5). The timed calls are Main closures, the same compiled-caller case.
 const MODELS_SRC = """
 module models
 
 import PormG.Models
 
-Circuit = Models.Model("circuit",
+Circuit::Models.ModelType = Models.Model("circuit",
   circuitid = Models.IDField(),
   circuitref = Models.CharField(max_length = 255),
   name = Models.CharField(max_length = 255),
   country = Models.CharField(max_length = 255, null = true))
 
-Race = Models.Model("race",
+Race::Models.ModelType = Models.Model("race",
   raceid = Models.IDField(),
   year = Models.IntegerField(),
   round = Models.IntegerField(),
@@ -146,7 +149,7 @@ Race = Models.Model("race",
   name = Models.CharField(max_length = 255),
   date = Models.DateField())
 
-Driver = Models.Model("driver",
+Driver::Models.ModelType = Models.Model("driver",
   driverid = Models.IDField(),
   driverref = Models.CharField(max_length = 255),
   forename = Models.CharField(max_length = 255),
@@ -154,12 +157,12 @@ Driver = Models.Model("driver",
   nationality = Models.CharField(max_length = 255, null = true),
   dob = Models.DateField(null = true))
 
-Constructor = Models.Model("constructor",
+Constructor::Models.ModelType = Models.Model("constructor",
   constructorid = Models.IDField(),
   constructorref = Models.CharField(max_length = 255),
   name = Models.CharField(max_length = 255))
 
-Result = Models.Model("result",
+Result::Models.ModelType = Models.Model("result",
   resultid = Models.IDField(),
   raceid = Models.ForeignKey(Race, pk_field = "raceid", on_delete = "CASCADE"),
   driverid = Models.ForeignKey(Driver, pk_field = "driverid", on_delete = "CASCADE"),

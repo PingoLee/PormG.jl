@@ -1221,7 +1221,7 @@ line in an application's `@compile_workload` compiles them into the application'
 leaves `PormG.config` as it found it. `adapter` is `:postgres` (either driver), `:sqlite` (rendered for SQLite 3.45.0
 unless `server_version` says otherwise) or `:mysql`
 ([Packages your application loads before PormG](backends.md#Packages-your-application-loads-before-PormG)).
-A typed read's build (`list(DriverRow)`) and, on PostgreSQL and MySQL, `bulk_insert` compile for the application's own
+A typed read's build (`list(DriverRow)`) and `bulk_insert` compile for the application's own
 row types, which this call cannot name: render those through `PormG.precompile_queries` beside it (decoding rows into a
 type stays first-call work). The package that holds the
 workload must load the application's other packages (HTTP, DataFrames, …) itself.

@@ -213,7 +213,8 @@ module _WorkloadModels end
 # How many runs of `_precompile_workload` have rendered their shapes and returned (#1984). A unit test reads it
 # to see that each public `precompile_workload` call reaches the body: the public call's other effects (it returns
 # `nothing`, leaves `config` as found, refuses bad arguments) are the same when it skips the body. Private; a run
-# that throws adds nothing, and like the rest of the call it assumes one task at a time.
+# that throws adds nothing, and like the rest of the call it assumes one task at a time. A run while an image is
+# built leaves its count in that image, so a reader compares two readings, never a reading against zero.
 const _WORKLOAD_RUNS = Base.RefValue{Int}(0)
 
 # `register_offline`'s entry (`Configuration._offline_settings`), without its refusal while an image is

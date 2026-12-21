@@ -153,8 +153,9 @@ end
   importer write the typed form (#1650, #1672).
 - A file with plain bindings is still accepted and works the same, only slower. `set_models` warns
   once per session when it registers a model bound by a plain global, naming the binding (#1664).
-  The first call of each query or write in a compiled function pays most of it: no package image
-  holds the code inferred for an untyped model, so a handler's first `bulk_insert` took 0.87 s on
+  The first call of each query or write in a compiled function pays most of it: PormG's own
+  workload cannot compile the code inferred for an untyped model (only your own workload running
+  the same calls can), so a handler's first `bulk_insert` took 0.87 s on
   Postgres.jl with plain globals against 0.22 s with typed ones, even with
   [`precompile_workload`](backends.md) in the application's image (#1978).
   A `const` binding is typed too, so it is accepted without a warning, but a hot reload of a

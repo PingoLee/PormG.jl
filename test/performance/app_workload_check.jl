@@ -94,14 +94,17 @@ const ENGINES = Dict(
 const ROWS = ["none", "queries", "queries_aa", "workload", "both", "workload_nodeps"]
 const SHAPES = ["count", "list", "typed", "bulk"]
 # Cells the stop rule does not hold to the `queries` row: each maps to its ceiling, a multiple of the no-workload
-# (`none`) row's cell, and fails above it. None remain (#1978). #1977 recorded the typed read on every engine and
-# `bulk_insert` on Postgres.jl and MySQL here (1.1 s and 0.8 s), but those were the cost of the models being plain
-# globals, not of the row type: a plain global reads as `Any` inside a compiled function, so the timed call's
-# inference went through PormG's terminals at abstract types. With the typed globals above (2026-12-20, n = 3) the
-# `workload` row's first typed read is 0.32–0.36 s, as the `none` row's (decoding into `T` is first-call work either
-# way), and its first `bulk_insert` 0.15 s, so all twelve cells hold the rule. The ceiling logic below stays, for a
-# gap a later change records here with its reason.
-const WORKLOAD_KNOWN_GAPS = Dict{Tuple{String,String},Float64}()
+# (`none`) row's cell, and fails above it. #1977 recorded the typed read on every engine and `bulk_insert` on
+# Postgres.jl and MySQL here (1.1 s and 0.8 s against a ceiling of 2.0 and 0.5), and most of that was the models being
+# plain globals: a plain global reads as `Any` inside a compiled function, so the timed call's inference went through
+# PormG's terminals at abstract types (#1978). With the typed globals above (2026-12-20, n = 3) the `workload` row's
+# first `bulk_insert` is 0.15 s on every engine, under the rule's 0.5 s, so it is no longer a gap. The typed read
+# stays one: its build is compiled for each row type `T`, which `precompile_workload` has never seen, so the
+# `workload` row pays what the `none` row pays (0.32–0.36 s against 0.33–0.43 s). It holds the rule only through the
+# 0.5 s floor, which a slower machine would cross, so it is held to its own ceiling: no more than the `none` row's
+# cell by half again (the measured ratio is 0.84–0.97).
+const WORKLOAD_KNOWN_GAPS = Dict{Tuple{String,String},Float64}(
+  ("sqlite", "typed") => 1.5, ("postgres", "typed") => 1.5, ("mysql", "typed") => 1.5)
 const PKG_UUIDS = Dict(
   "PormG" => "7d8d7541-4d3d-4580-80a2-17064efb0993", "PrecompileTools" => "aea7be01-6a6a-4083-8856-8a6e6704d82a",
   "HTTP" => "cd3eb016-35fb-5094-929b-558a96fad6f3", "DataFrames" => "a93c6f00-e57d-5684-b7b6-d8193f3e46c0",

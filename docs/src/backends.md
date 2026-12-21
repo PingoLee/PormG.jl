@@ -98,14 +98,16 @@ MySQL 8.4 or newer is supported through MySQL.jl 2.2.2 or newer. The tables abov
 
 ## Loading more than one driver
 
-**Load one driver package per process.** Each driver extension precompiles PormG's common queries and writes, so with one driver loaded their first calls in a fresh process take about a second or less. Loading a second driver into the same process invalidates part of that compiled code, because the second driver and its dependencies add methods to functions PormG's compiled code calls. The first calls then compile again at run time, and take about 20 seconds ([#1853](https://github.com/PingoLee/PormG.jl/issues/1853)).
+**Load one driver package per process.** Each driver extension precompiles PormG's common queries and writes, so with one driver loaded their first calls in a fresh process take about a second or less. Loading a second driver into the same process invalidates part of that compiled code, because the second driver and its dependencies add methods to functions PormG's compiled code calls. The first calls then compile again at run time, and take about 30 seconds ([#1853](https://github.com/PingoLee/PormG.jl/issues/1853)).
 
-First call in a fresh process, in seconds (median of 3, measured on 2026-12-11 with `test/performance/first_call.jl`: Julia 1.13.4, SQLite.jl 1.11.0, Postgres.jl 2.6.0, PostgreSQL 19.0, PormG at commit e23f553fd; with both drivers, loaded as `using SQLite, Postgres, PormG`, the queries run on SQLite):
+First call in a fresh process, in seconds (median of 3, measured on 2026-12-21 with `test/performance/first_call.jl`: Julia 1.13.5, SQLite.jl 1.11.0, Postgres.jl 2.8.1, PostgreSQL 19.0, PormG at commit c7607f1ff; with both drivers, loaded as `using SQLite, Postgres, PormG`, the queries run on SQLite):
 
 | First call | SQLite alone | Postgres.jl alone | SQLite and Postgres.jl |
 |---|--:|--:|--:|
-| A typed read, `list(T)` | 1.39 | 1.30 | 19.6 |
-| A bulk update, `bulk_update` | 0.05 | 0.28 | 22.1 |
+| A typed read, `list(T)` | 1.37 | 1.29 | 30.0 |
+| A bulk update, `bulk_update` | 0.06 | 0.29 | 31.1 |
+
+The two-driver column was 19.6 s and 22.1 s on Julia 1.13.4 (2026-12-11). Julia 1.13.5 raised it: on the same packages, the same invalidated code takes about 1.7 times as long to compile again, while the one-driver columns did not change ([#1853](https://github.com/PingoLee/PormG.jl/issues/1853)).
 
 Only first calls pay this, once per process: in the same measurement, the second call of each query took about a millisecond in every column. It matters most for short-lived processes, such as test runs, scripts and command-line tools, and for the first requests a server answers after it starts. The pair measured is SQLite with Postgres.jl; the mechanism is the same for any two drivers.
 

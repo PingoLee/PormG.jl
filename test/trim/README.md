@@ -582,9 +582,9 @@ by running the workflow by hand on the branch, or by the next nightly run.
 
 `tables.jl` probes the containers an application keeps typed rows in instead of a `DataFrame`, on SQLite and the
 fixture's models (`tools/containers.jl`). Its run directory is seeded by `prep.jl`, then `prep_tables.jl`, which creates
-the scratch table `ResultCopy` and five results of the 2008 Brazilian Grand Prix beside the Monaco one `prep.jl` seeds.
-Every step runs, and the exit code is the first that failed (70 rows, 71 the `NamedTuple` read, 72 the column table, 73
-the `StructArray`, 74 the bulk writes):
+the scratch tables `ResultCopy` and `ResultTally` (keyless) and five results of the 2008 Brazilian Grand Prix beside the
+Monaco one `prep.jl` seeds. Every step runs, and the exit code is the first that failed (70 rows, 71 the `NamedTuple`
+read, 72 the column table, 73 the `StructArray`, 74 the bulk writes, 75 the keyless delete):
 
 1. `list(ResultRow)`, the 2008 results as a `Vector` of a struct, filtered and sorted;
 2. the same read as `list(@NamedTuple{…})`, a Tables.jl row table as it is, equal row by row;
@@ -595,7 +595,10 @@ the `StructArray`, 74 the bulk writes):
 4. `StructArray(rows)`: `filter` the winners, `sort` by driver from the last, a column, and `StructArrays.components`;
 5. `bulk_insert` into `ResultCopy` from a `Vector` of `NamedTuple`s, from its `Tables.columntable`, from its
    `StructArray`, and from a `StructArray` of a struct (a `Vector` of a struct is not a Tables.jl table), each read back
-   with `list(T)`, compared, and emptied with `delete(allow_delete_all = true)`.
+   with `list(T)`, compared, and emptied with `delete(allow_delete_all = true)`;
+6. `bulk_insert` of the same races and positions into `ResultTally`, which has no primary key, read back, then
+   `delete(allow_delete_all = true)`: a keyless root takes `delete_objects`' direct arm, a bare `DELETE FROM`, which
+   `ResultCopy` never reaches.
 
 The probe found one wall in PormG, fixed with it: the unfiltered delete read the collected query untyped
 (`_entry_query`, `_entry_unfiltered`, `src/querybuilder/deletion.jl`). StructArrays is a dependency of `test/trim/Project.toml` only. The

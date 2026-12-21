@@ -92,6 +92,14 @@ ResultCopy::Models.ModelType = Models.Model(
   position = Models.IntegerField()
 )
 
-Models.@models Circuit Race PitStop Driver Constructor Result Season CarTelemetry ResultCopy
+# A keyless scratch table (#1971 review): no primary key, so the containers entry's unfiltered delete takes the keyless
+# arm of `delete_objects` (a bare `DELETE FROM`), which `ResultCopy`'s `IDField` never reaches. Only
+# `../prep_tables.jl` creates its table.
+ResultTally::Models.ModelType = Models.Model(
+  raceid = Models.IntegerField(),
+  position = Models.IntegerField()
+)
+
+Models.@models Circuit Race PitStop Driver Constructor Result Season CarTelemetry ResultCopy ResultTally
 
 end

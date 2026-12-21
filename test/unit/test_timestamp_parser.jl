@@ -419,7 +419,7 @@ end
   # A non-string default gets the converter's own reason too (#1968: `validate_default` keeps a converter's
   # `PormGError` text), not the generic "Expected type: …" one.
   @test message(() -> PormG.Models.DateTimeField(default = 42)) ==
-        "Invalid default value for DateTimeField. Expected a DateTime, ZonedDateTime, or parseable datetime string."
+        "Invalid default value for DateTimeField. Expected a DateTime, ZonedDateTime, or parseable datetime string, got Int64."
 end
 
 # What: `_canonicalize_datetime_utc(zdt)`, the text a timestamp is written as, against the `Dates.format` it

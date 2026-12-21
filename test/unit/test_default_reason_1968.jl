@@ -94,3 +94,40 @@ end
     @test_throws InterruptException vd("x", T, "IntegerField", _ -> throw(InterruptException()))
     @test_throws StackOverflowError vd("x", T, "IntegerField", _ -> throw(StackOverflowError()))
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The three texts the #1968 review left: a field named once, a decimal's own words, the type received
+# What it tests: `JSONField(default = :sym)`, `DecimalField(default = Inf)` (and `NaN`, `-Inf32`), and
+#   `DateField(default = 42)` / `DateTimeField(default = 42)`, each refused with a FieldValidationError.
+# Expected, whole: "Invalid default value for JSONField: a JSON value must be a JSON string, a Dict, a Vector, a
+#   NamedTuple or a scalar, got Symbol."; "Invalid default value for DecimalField: Inf is not a finite number" (and
+#   `big"1e400"`, finite: "a BigFloat past 1.79…e308 in magnitude is out of range for a decimal default given as a number");
+#   "Invalid default value for DateField. Expected a Date, DateTime, ZonedDateTime, or a parseable date string such
+#   as \"2024-07-28\", got Int64."; and DateTimeField's text ending ", got Int64.".
+# Why it matters: after PR #1973 the JSONField text said "JSONField" twice ("…for JSONField: JSONField value must…"), a
+#   DecimalField was told its default was "out of range for a 64-bit float" (a FloatField's reason: a DecimalField
+#   holds no float), and the two date fields stopped naming the type they received, which the generic text had said.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a JSONField named once, a decimal's own words, the date fields name the type (#1968 review)" begin
+    @test _refusal_1968(() -> PormG.Models.JSONField(default = :sym)) ==
+          "Invalid default value for JSONField: a JSON value must be a JSON string, a Dict, a Vector, a NamedTuple " *
+          "or a scalar, got Symbol."
+    @test count("JSONField", _refusal_1968(() -> PormG.Models.JSONField(default = :sym))) == 1
+    for (v, text) in ((Inf, "Inf"), (NaN, "NaN"), (-Inf32, "-Inf"))
+        msg = _refusal_1968(() -> DecimalField(max_digits = 5, decimal_places = 2, default = v))
+        @test msg == "Invalid default value for DecimalField: $(text) is not a finite number"
+        @test !occursin("64-bit float", msg)
+    end
+    # Finite, past a Float64: still a decimal's words, with the bound.
+    big_msg = _refusal_1968(() -> DecimalField(default = big"1e400"))
+    @test big_msg == "Invalid default value for DecimalField: a BigFloat past 1.7976931348623157e308 in magnitude is " *
+                     "out of range for a decimal default given as a number"
+    # A FloatField keeps its own reason: it is a 64-bit float.
+    @test occursin("out of range for a 64-bit float", _refusal_1968(() -> FloatField(default = big"1e400")))
+    @test _refusal_1968(() -> DateField(default = 42)) ==
+          "Invalid default value for DateField. Expected a Date, DateTime, ZonedDateTime, or a parseable date string " *
+          "such as \"2024-07-28\", got Int64."
+    @test _refusal_1968(() -> PormG.Models.DateTimeField(default = 42)) ==
+          "Invalid default value for DateTimeField. Expected a DateTime, ZonedDateTime, or parseable datetime string, " *
+          "got Int64."
+end

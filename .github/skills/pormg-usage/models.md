@@ -47,9 +47,12 @@ Why each piece is there:
 
 **A slow first query in an application that loads HTTP or DataFrames.** A package loaded before
 PormG can invalidate PormG's compiled query code, so the application's first query compiles again
-(10–20 s). The answer is in the application: render its own queries in its package's
-`@compile_workload`, through `PormG.precompile_queries`, which runs the block on an offline key and
-puts the key back as it was:
+(10–20 s). The answer is in the application. An application package puts
+`PormG.precompile_workload(; adapter = :postgres)` in its `@compile_workload` (SKILL.md rule 11).
+It covers PormG's common shapes. `precompile_queries` renders the rest beside it: the application's
+own query shapes, and a typed read's build and `bulk_insert` for its own row types. Decoding rows
+into a type stays first-call work. Both assume the models are bound by typed globals.
+`precompile_queries` runs its block on an offline key and puts the key back as it was:
 
 ```julia
 using HTTP, DataFrames                       # loaded by THIS package, before PormG
@@ -57,6 +60,7 @@ using PormG, LibPQ
 using PrecompileTools: @compile_workload
 # … the boot above …
 @compile_workload begin
+    PormG.precompile_workload(; adapter = :postgres)         # PormG's common shapes
     PormG.precompile_queries("db"; adapter = :postgres) do   # :postgres also covers Postgres.jl
         models.Result.objects.filter("driverid__surname" => "Senna").count(; show_query = :sql)
         models.Result.objects.filter("raceid__year" => 1991).values("driverid__surname", "points").list(; show_query = :sql)

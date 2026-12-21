@@ -107,9 +107,9 @@ First call in a fresh process, in seconds (median of 3, measured on 2026-12-21 w
 | A typed read, `list(T)` | 1.37 | 1.29 | 30.0 |
 | A bulk update, `bulk_update` | 0.06 | 0.29 | 31.1 |
 
-The two-driver column was 19.6 s and 22.1 s on Julia 1.13.4 (2026-12-11). Julia 1.13.5 raised it: on the same packages, the same invalidated code takes about 1.7 times as long to compile again, while the one-driver columns did not change ([#1853](https://github.com/PingoLee/PormG.jl/issues/1853)).
+The two-driver column was 19.6 s and 22.1 s on Julia 1.13.4 (2026-12-11), and Julia 1.13.5 raised it. Run again on Julia 1.13.4 with these same packages, it is 19.7 s and 22.0 s. On 1.13.5 about as much code is invalidated (3% more), and compiling it again takes about 1.5 times as long. The one-driver columns did not change ([#1853](https://github.com/PingoLee/PormG.jl/issues/1853)).
 
-Only first calls pay this, once per process: in the same measurement, the second call of each query took about a millisecond in every column. It matters most for short-lived processes, such as test runs, scripts and command-line tools, and for the first requests a server answers after it starts. The pair measured is SQLite with Postgres.jl; the mechanism is the same for any two drivers.
+Only first calls pay this, once per process: in the same measurement, the second call of each query took about two milliseconds or less in every column. It matters most for short-lived processes, such as test runs, scripts and command-line tools, and for the first requests a server answers after it starts. The pair measured is SQLite with Postgres.jl; the mechanism is the same for any two drivers.
 
 So load only the driver each process uses. For example, run the test suite on SQLite in its own process, and run production on PostgreSQL with one driver, LibPQ or Postgres.jl, loaded. A test environment that needs both engines can run each engine's tests in a separate process. See also [Testing](testing.md).
 

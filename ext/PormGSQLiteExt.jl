@@ -927,7 +927,7 @@ end
         end
         # `Result`'s table through `ensure_table!` (#1969), the call a library makes at boot for a table it owns
         # (#1230; `force = true` because this entry, like a production one, is not `change_db`): its DDL render, the
-        # same `_add_new_table` a migration plan uses (three foreign keys and their indexes), and SQLite's
+        # same `_add_new_table` a migration plan uses (two foreign keys and their indexes), and SQLite's
         # `_ensure_table_locked` were compiled at that first call, since no workload ran them. Checked (#348).
         PormG.Migrations.ensure_table!(Result, key; force = true) === :created || throw(AssertionError(
           "PormGSQLiteExt precompile workload: ensure_table! did not create the result table"))

@@ -82,7 +82,19 @@ first-call trace guard (`test/unit/test_precompile_hints.jl`) as a job of its ow
 driver loaded. A shard is chosen by `PORMG_TEST_SHARD=i/N` (`test/unit_shards.jl`). Every unit file is in exactly
 one shard, split by the times in `test/unit_times.tsv`, and `test/unit/test_unit_shards.jl` fails on a file left
 out or run twice. A unit file is registered in `test/runtests.jl` with `@unit`. Without the variable, `Pkg.test()`
-runs the whole suite in one process, as above; one shard, as CI runs it:
+runs the whole suite in one process, as above. A push to a pull request cancels that pull request's run in
+progress; a push to `main` never cancels one, so each merge commit keeps its own run.
+
+The trace guard is the one exception: it checks the package images an application gets, which are keyed by the
+optimization level, so it runs at the default `-O` and only in its job, never in a shard or in `Pkg.test()`.
+`runtests.jl` lists it with `@unit_job "first-call-guard" …`, and `test_unit_shards.jl` fails when that job stops
+running it or another job starts. Run it locally on its own:
+
+```
+julia --project=test/integration test/unit/test_precompile_hints.jl
+```
+
+One shard, as CI runs it:
 
 ```
 PORMG_TEST_SHARD=2/3 julia -O0 --project=. -e 'using Pkg; Pkg.test()'

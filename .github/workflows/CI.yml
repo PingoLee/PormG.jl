@@ -8,15 +8,27 @@ on:
     branches: [main]
   pull_request:
 
-# Cancel in-progress runs for the same branch when a new push arrives.
+# A new push to a pull request cancels that pull request's run in progress. A push to main never cancels one: each
+# merge commit keeps its own run, so a red one says which merge broke main (#1960). A push's group is its own run
+# (`github.run_id`), as in full-tier.yml: GitHub keeps one pending run per group and a newer one cancels it even with
+# `cancel-in-progress: false`, so one group for all of main would still drop the middle of three quick merges.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# A read-only token. The jobs that run julia-actions/cache add `actions: write`, which its post step needs to delete
+# the caches a new one replaces (`delete-old-caches`); a job-level block replaces this one whole, so they restate
+# `contents: read`. test/unit/test_unit_shards.jl checks both.
+permissions:
+  contents: read
 
 jobs:
   test:
     name: Unit tests — Julia ${{ matrix.julia-version }} — ${{ matrix.os }} — shard ${{ matrix.shard }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -68,7 +80,8 @@ jobs:
           # Off (#1960): nothing in the repository consumes coverage (no upload, no badge, no
           # threshold), it cost the suite ~10 of its minutes (61m18s of tests with it, 51m31s
           # without, run 50542667732), and it turns off the package images' native code, so
-          # every first-call check in test/unit/test_precompile_hints.jl was skipped here.
+          # every first-call check in test/unit/test_precompile_hints.jl was skipped wherever
+          # it was on (that file now runs only in the `first-call-guard` job below).
           coverage: false
           # OFF DELIBERATELY (#599). The input's `auto` default means "true when the PR
           # was opened by Dependabot or CompatHelper" — and on those PRs it pins every
@@ -115,9 +128,10 @@ jobs:
 
   # The #1732 first-call guard (#1736): test/unit/test_precompile_hints.jl starts a fresh
   # `--trace-compile` process per PostgreSQL driver and fails when a first call compiles what
-  # the extensions' workloads should have cached. Its shard runs it too, at -O0; this job runs the
-  # file alone at the default -O, the package images an application gets (they are keyed by it),
-  # in parallel with the shards rather than after the suite in the same job (#1960).
+  # the extensions' workloads should have cached. This job is the only place it runs: alone, at the
+  # default -O, the package images an application gets (they are keyed by it), in parallel with the
+  # shards. No shard runs it (#1960): `runtests.jl` registers it with `@unit_job "first-call-guard"`,
+  # and test/unit/test_unit_shards.jl fails if this job stops running it or another job starts.
   #   * --project=test/integration: the env that carries LibPQ and Postgres; its Manifest is
   #     gitignored, hence the instantiate.
   #   * Ubuntu only: one platform is enough to catch a lost workload or an invalidation, and the
@@ -125,6 +139,9 @@ jobs:
   first-call-guard:
     name: First-call trace guard — Julia ${{ matrix.julia-version }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -147,6 +164,9 @@ jobs:
   load-without-drivers:
     name: Load without drivers — Julia ${{ matrix.julia-version }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       matrix:

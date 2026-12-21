@@ -20,6 +20,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: false
 
+# A read-only token; the job adds `actions: write` for julia-actions/cache's `delete-old-caches` (see CI.yml).
 permissions:
   contents: read
 
@@ -28,6 +29,9 @@ jobs:
     name: Unit tests — Julia 1.13 — windows-latest
     runs-on: windows-latest
     timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2

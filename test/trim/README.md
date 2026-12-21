@@ -238,9 +238,11 @@ dies silently, so a broken binary hangs rather than crashes (#1788). The verifie
 reported, never checked: the step lines of both runs, `rows.py` and `classify.py --layers` go to the
 job summary, and the build log, both tables and the step lines are uploaded as the `trim-read-only`
 artifact. It runs nightly, by hand
-(`workflow_dispatch`), and on a pull request that changes `test/trim/` or the workflow file. It does
-not run on every pull request: a trimmed build takes several minutes. A change in `src/` that could
-break the trimmed read is checked by running it by hand on the branch, or by the next nightly run.
+(`workflow_dispatch`), and on a pull request that changes `test/trim/`, the workflow file, one of the three
+driver extensions the jobs build, or `src/querybuilder/deletion.jl` (the deletion collector the containers entry's
+unfiltered delete reaches, #1971). It does not run on every pull request: a trimmed build takes several minutes.
+Any other change in `src/` that could break a trimmed entry is checked by running the workflow by hand on the
+branch, or by the next nightly run.
 The fixture's `Manifest.toml` is not committed, so each run resolves the latest SQLite.jl and its
 dependencies: a red nightly with no PormG change between it and the last green one may be an upstream
 release, and the job's `Instantiate the fixture` step prints the versions it resolved.

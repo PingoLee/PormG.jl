@@ -4,7 +4,6 @@
 # from the shard jobs' logs, all of them together:
 #   cat shard*.log | grep -oE '\[unit-time\] [0-9.]+ unit/\S+' | awk '{print $2"\t"$3}' | sort -t$'\t' -k1,1gr
 260.428	unit/test_trim_shape_pins.jl
-157.051	unit/test_precompile_hints.jl
 147.891	unit/test_reload.jl
 87.961	unit/test_join_column_recorder.jl
 48.312	unit/test_live_schema_reader.jl

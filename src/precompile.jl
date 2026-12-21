@@ -209,9 +209,9 @@ function _offline_terminal_workload(mod::Module, key::String,
     # compiled at the first call: a first `ensure_table!` took 6.5 s on Postgres.jl, 4.5 s of it the render (medians
     # of 5 and 3). It is a pure render (no connection), so it is rendered here, after the driver has loaded, once per
     # server pool, for `Result` (three foreign keys and the indexes they carry). A model of field types `Result` does
-    # not have (text, timestamp, boolean, decimal, JSON) was as fast after it (#1969). The existence check and the
-    # DDL's execution stay run time (about 1.75 s), and so does SQLite's render: `PormGSQLiteExt` does not run this
-    # workload. Checked, not just called (#348).
+    # not have (text, timestamp, boolean, decimal, JSON) was as fast after it (#1969). The connection, the existence
+    # check (about 1.75 s together) and the DDL's execution stay run time, and so does SQLite's render: `PormGSQLiteExt`
+    # does not run this workload. Checked, not just called (#348).
     isempty(Migrations._ensure_table_statements(pool, Result; indexes = true)) && throw(AssertionError(
       "PormG precompile workload: _ensure_table_statements on $(key) rendered no statement"))
   finally

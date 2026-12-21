@@ -202,6 +202,13 @@ connection, which is the usual production setting and what `register_connection`
 deployments would get no table. `force` never alters a table that exists: a changed model of yours
 needs its own upgrade step.
 
+The DDL render is compiled ahead in PormG's PostgreSQL (LibPQ and Postgres.jl) and MySQL driver
+extensions, so your package's precompile workload does not need to render it. A first
+`ensure_table!` in a fresh process pays the connection, the existence check and, on the boot that
+creates the table, its statements, not the render: 1.75 s on Postgres.jl for a table that exists,
+where it took 6.5 s before ([#1969](https://github.com/PingoLee/PormG.jl/issues/1969)). On SQLite the
+render still compiles at the first call.
+
 ### Implementing PormG-backed store interfaces
 
 If your framework defines abstract store interfaces (session stores, job stores, …), a PormG

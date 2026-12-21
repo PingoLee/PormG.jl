@@ -204,6 +204,16 @@ function _offline_terminal_workload(mod::Module, key::String,
     Base.invokelatest(Models.set_models, mod, key)
     Driver, Race, Result = (Base.invokelatest(getglobal, mod, n) for n in (:Driver, :Race, :Result))
     _offline_terminal_shapes(key, Driver, Race, Result)
+    # The DDL `ensure_table!` runs at a library's boot (#1969). `ensure_table!` reads the pool off its `Settings`
+    # untyped, so it calls `_ensure_table_statements` for the pool's concrete type at run time, and that render
+    # compiled at the first call: a first `ensure_table!` took 6.5 s on Postgres.jl, 4.5 s of it the render (medians
+    # of 5 and 3). It is a pure render (no connection), so it is rendered here, after the driver has loaded, once per
+    # server pool, for `Result` (three foreign keys and the indexes they carry). A model of field types `Result` does
+    # not have (text, timestamp, boolean, decimal, JSON) was as fast after it (#1969). The connection, the existence
+    # check (about 1.75 s together) and the DDL's execution stay run time, and so does SQLite's render: `PormGSQLiteExt`
+    # does not run this workload. Checked, not just called (#348).
+    isempty(Migrations._ensure_table_statements(pool, Result; indexes = true)) && throw(AssertionError(
+      "PormG precompile workload: _ensure_table_statements on $(key) rendered no statement"))
   finally
     Core.eval(mod, :(Driver = Constructor = Race = Result = nothing))
     record = Base.invokelatest(Models._model_set, mod)

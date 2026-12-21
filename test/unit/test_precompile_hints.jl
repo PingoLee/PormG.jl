@@ -669,6 +669,60 @@ Pool <: CP.PostgresConnectionPool && println("_allocate_pg_ids on the pool\t", n
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# What: in a fresh process that has loaded PormG and one server driver and called nothing, the DDL render
+#   `ensure_table!` runs: `_ensure_table_statements`' keyword call on the driver's pool (the instance `ensure_table!`
+#   reaches by dynamic dispatch, since it reads the pool off its `Settings` untyped) and its keyword body on the pool.
+# Expected: each holds a code instance valid in this world with native code, on Postgres.jl, LibPQ and MySQL (the
+#   server engines' offline workload renders it). Against the workload before #1969 neither exists in such a process.
+# Why: a library calls `ensure_table!` at boot (#1230), and its render compiled at that first call: 4.5 s on
+#   Postgres.jl (#1969, median of 5). It is a pure render, so the workload compiles it; the existence check and the
+#   DDL's execution stay first-call work. Skipped under code coverage, as above.
+# ─────────────────────────────────────────────────────────────────────────────
+const _ENSURE_TABLE_RENDER_1969 = raw"""
+const DRIVER = ARGS[1]
+@eval using PormG, $(Symbol(DRIVER))
+const CP = PormG.ConnectionPool
+const MG = PormG.Migrations
+valid(mi) = isdefined(mi, :cache) && mi.cache.max_world == typemax(UInt) && mi.cache.invoke != C_NULL
+# An instance of a method of `f` whose argument at each position (1 is the function) is the type given, valid now.
+function native_at(f, at::Pair{Int}...)
+  for m in methods(f), mi in Base.specializations(m)
+    mi isa Core.MethodInstance || continue
+    st = Base.unwrap_unionall(mi.specTypes)
+    st isa DataType || continue
+    params = st.parameters
+    all(((pos, T),) -> length(params) >= pos && params[pos] === T, at) && valid(mi) && return true
+  end
+  return false
+end
+const Pool = DRIVER == "MySQL" ? CP.MySQLConnectionPool : CP.PostgresConnectionPool{DRIVER == "LibPQ" ? :libpq : :postgres}
+const F = typeof(MG._ensure_table_statements)
+const MT = PormG.Models.ModelType
+body = Base.bodyfunction(which(MG._ensure_table_statements, Tuple{Pool, MT}))
+println(DRIVER, " extension loaded\t", Base.get_extension(PormG, Symbol("PormG", DRIVER, "Ext")) !== nothing)
+println("kwcall indexes = Bool on the pool\t",
+        native_at(Core.kwcall, 2 => NamedTuple{(:indexes,), Tuple{Bool}}, 3 => F, 4 => Pool, 5 => MT))
+println("_ensure_table_statements' body on the pool\t", native_at(body, 2 => Bool, 3 => F, 4 => Pool, 5 => MT))
+"""
+
+@testset "ensure_table!: the DDL render is in each server extension's image (#1969)" for driver in ("Postgres", "LibPQ", "MySQL")
+  if Base.JLOptions().code_coverage != 0
+    @test_skip "the check needs the package images' native code, which coverage turns off"
+  else
+    script = tempname() * ".jl"
+    write(script, _ENSURE_TABLE_RENDER_1969)
+    out, err = IOBuffer(), IOBuffer()
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script $driver`
+    ok = success(pipeline(cmd; stdout = out, stderr = err))
+    rm(script; force = true)
+    @test ok || (@info "the image check's process failed" driver stderr = String(take!(err)); false)
+    lines = filter(!isempty, split(String(take!(out)), '\n'))
+    @test (driver, length(lines)) == (driver, 3)
+    @test (driver, filter(l -> !endswith(l, "\ttrue"), lines)) == (driver, String[])
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # What: in a fresh process that has loaded MySQL and PormG and called nothing, the code instances of the render chain
 #   every MySQL read runs: `_render_filter_oper(::OperObject, ::InstructionObject)` and `_render_order_terms`.
 # Expected: each holds a code instance valid in this world, with native code (supplied by `PormGMySQLExt`'s image).

@@ -3800,6 +3800,10 @@ function _bulk_update_frame(work::SQLObjectHandler, model::PormGModel, settings,
   pg_arrays = _bulk_binds_column_arrays(connection)
   casts = pg_arrays ? [_pg_bulk_param_type(model.fields[field], connection) for field in joined_columns] : String[]
   new_columns() = [Any[] for _ in joined_columns]
+  # What each column of the row source must hold, where the engine cannot tell from a `?` (MySQL's long values).
+  source_types = String[field in dinanic_filters ? "" : _bulk_source_type(connection, model.fields[field]) for field in joined_columns]
+  source_head = all(isempty, source_types) ? "" :
+                "SELECT $(join((isempty(t) ? "NULL" : "CAST(NULL AS $t)" for t in source_types), ", ")) FROM DUAL WHERE FALSE UNION ALL "
 
   # Resolved once per column, not once per cell (#704), as in `bulk_insert`: the field-name half of
   # `validate_field_data` for the SET columns (the only ones validated — match keys and static
@@ -3861,7 +3865,7 @@ function _bulk_update_frame(work::SQLObjectHandler, model::PormGModel, settings,
       count += 1
       if count == effective_chunk || index == total
         source_sql = pg_arrays ? _pg_unnest_source!(chunk_parameters, chunk_columns, casts) :
-                                 "VALUES " * join(_values_row_prefix(connection) .* chunk_rows, ", ")
+                                 source_head * "VALUES " * join(_values_row_prefix(connection) .* chunk_rows, ", ")
         res = _bulk_update(model, settings, connection, joined_columns, source_sql, copy(safe_set_parts), dinanic_filters, show_query, instruction, chunk_parameters)
         push!(results, res)
         count = 0

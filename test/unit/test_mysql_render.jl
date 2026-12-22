@@ -2095,6 +2095,36 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# What: bulk_update of a text, a JSON, a binary and a timestamp column, two of them renamed by `db_column`.
+# Expected SQL: on MySQL the rows follow `SELECT NULL, CAST(NULL AS CHAR(1073741823)), … FROM DUAL WHERE FALSE UNION ALL`,
+#   one item per source column: the widest type of its kind for a long SET column, NULL for any other and for the key.
+#   PostgreSQL and SQLite render none of it.
+# Why: MySQL holds a `?` of a derived table as 65535 bytes, so a longer value was stored cut, with no error.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "MySQL bulk_update: long values in the row source" begin
+  model(conn_key) = (m = PormG.Models.Model("mr_long_race"; raceid = PormG.Models.IDField(), ref = PormG.Models.TextField(db_column = "race_ref"),
+    notes = PormG.Models.TextField(null = true, db_column = "race_notes"), telemetry = PormG.Models.JSONField(null = true),
+    photo = PormG.Models.BinaryField(null = true), poster = PormG.Models.ImageField(null = true),
+    contact = PormG.Models.EmailField(null = true), start_at = PormG.Models.DateTimeField(null = true)); m.connect_key = conn_key; m)
+  render(m; kw...) = _MR_QB.bulk_update(model(m.Constructor.connect_key), DataFrames.DataFrame(ref = ["a+00:00"], notes = ["b+00:00"],
+    telemetry = [Dict("lap" => 1)], photo = [UInt8[0x01]], poster = ["monza.png"], contact = ["press@monza.example"], start_at = [DateTime(1950, 5, 13, 14)]); match_on = ["ref"], show_query = :dict, kw...)
+  d = render(MrMyUp)
+  head = match(r"\(SELECT (.*) FROM DUAL WHERE FALSE UNION ALL VALUES ROW\(.*\) AS source \((.*)\)\n", d[:sql_text])
+  @test head !== nothing
+  types = Dict(zip(split(head[2], ", "), split(head[1], ", ")))
+  @test types == Dict("`notes`" => "CAST(NULL AS CHAR(1073741823))", "`telemetry`" => "CAST(NULL AS CHAR(1073741823))",
+                      "`poster`" => "CAST(NULL AS CHAR(1073741823))", "`contact`" => "CAST(NULL AS CHAR(1073741823))",
+                      "`photo`" => "CAST(NULL AS BINARY(4294967295))", "`start_at`" => "NULL", "`ref`" => "NULL")
+  @test occursin("`Tb`.`race_notes` = source.`notes`", d[:sql_text]) && occursin("`Tb`.`race_ref` = source.`ref`", d[:sql_text])
+  # Nothing long in SET: the rows alone.
+  @test !occursin("DUAL", render(MrMyUp; columns = ["start_at"])[:sql_text])
+  for m in (MrPGUp, MrSLUp)
+    d = render(m)
+    @test !occursin("CAST(NULL", d[:sql_text])
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # MySQL DurationField writes bind the microseconds a filter binds (#1348)
 # A `DurationField` is a BIGINT of microseconds on MySQL (#1130 phase 2b). Expected: `create`, `update`,
 # `bulk_insert` and `bulk_update` bind `Millisecond(83456)` as `83456000`, never the `"00:01:23.456"`

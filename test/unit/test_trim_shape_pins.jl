@@ -4622,9 +4622,10 @@ else
         end
       end
     end
-    # The exact count records the set: a method added, removed or renamed in it changes it. (204 since #1899's
-    # `_refuses_limit_in_membership`, one method per engine; 201 since #1893's `_mutation_rereads_correlated_derived_table`.)
-    @test checked == 204
+    # The exact count records the set: a method added, removed or renamed in it changes it. (207 since
+    # `bulk_update`'s `_bulk_source_type`, one method per engine; 204 since #1899's
+    # `_refuses_limit_in_membership`; 201 since #1893's `_mutation_rereads_correlated_derived_table`.)
+    @test checked == 207
     # Their engine argument, the first, stays specialized. `_inserted_row_query`'s `result` (its fourth, bit 3) is
     # unspecialized since #1614; nothing else is, on any of the three.
     for name in write_facts, m in methods(getglobal(QB, name))

@@ -126,6 +126,17 @@ _values_row_prefix(@nospecialize(conn::PormGPostgres)) = ""
 _values_row_prefix(@nospecialize(conn::PormGSQLite)) = ""
 _values_row_prefix(@nospecialize(conn::PormGMySQL)) = "ROW"
 
+# The type a SET column of `bulk_update`'s row source is given, or `""` where a `?` needs none. MySQL holds a `?` of a
+# derived table as a string of at most 65535 bytes: a longer text, binary or JSON value was cut there with no error when
+# the chunk had one row, and refused (1406) when it had more. The type is the widest of its kind, never the target
+# column's own: assigning from it, the column refuses what does not fit, as it does in `update` (measured on 8.4, on
+# `TEXT` and `utf8mb3` columns too). A match key gets none: a `CAST` would give it a collation of its own to compare with.
+_bulk_source_type(@nospecialize(conn::PormGPostgres), @nospecialize(field)) = ""
+_bulk_source_type(@nospecialize(conn::PormGSQLite), @nospecialize(field)) = ""
+_bulk_source_type(@nospecialize(conn::PormGMySQL), @nospecialize(field)) =
+  field isa Union{Models.sTextField, Models.sJSONField, Models.sImageField, Models.sEmailField} ? "CHAR(1073741823)" :
+  field isa Models.sBinaryField ? "BINARY(4294967295)" : ""
+
 # A pre-allocated id written into a `generated_always` identity needs `OVERRIDING SYSTEM VALUE`.
 # SQLite has no identity column to override.
 _overrides_generated_identity(@nospecialize(conn::PormGPostgres)) = true

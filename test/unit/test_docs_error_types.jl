@@ -540,6 +540,18 @@ const DOCERR_CASES = [
         end,
     ),
     (
+        # #1993. `@isnull` works on an alias of a row-level expression; over an aggregate only the bare
+        # `Max`/`Min`/`Sum`/`Avg` alias takes it.
+        "read/filters_and_aggregates.md — `@isnull` on an alias of an expression built over an aggregate",
+        FilterError,
+        () -> begin
+            q = DOCERR_RESULT_PG.objects
+            q.values("driverid", "avg7" => PormG.Functions.Sum("points") / 7)
+            q.filter("avg7__@isnull" => true)
+            q.list(show_query = :dict)
+        end,
+    ),
+    (
         # #757. `__` is the path separator, so an alias spelled with it was invisible to every alias
         # router while the render still resolved it: an aggregate printed into WHERE, a window
         # escaped #685. It is refused where it is declared.

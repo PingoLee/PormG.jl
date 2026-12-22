@@ -513,6 +513,41 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# `@isnull` on an alias of a computed row-level expression (#1993)
+# What: arithmetic over a nullable column, `Coalesce` with a bound fallback, and `Upper`, against the same rows
+#   picked in Julia from a plain read.
+# Expected: on every engine, `true` and `false` split the table: `<expression> IS NULL` is true for exactly the rows
+#   whose operand is NULL, and `Coalesce(…, 0)` is never NULL.
+# Why: each raised `FilterError` before #1993, while `=` and `@gte` on the same alias worked.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "@isnull on a computed alias returns the rows where the expression is NULL (#1993)" begin
+    rows = M.Result.objects.values("resultid", "grid", "position").list(:dict)
+    unplaced = sort([r[:resultid] for r in rows if ismissing(r[:position])])
+    placed = sort([r[:resultid] for r in rows if !ismissing(r[:position])])
+    @test !isempty(unplaced) && !isempty(placed)
+    ids(q) = sort([r[:resultid] for r in q.list(:dict)])
+    gained() = M.Result.objects.values("resultid", "x" => F("grid") - F("position"))
+    @test ids(gained().filter("x__@isnull" => true)) == unplaced
+    @test ids(gained().filter("x__@isnull" => false)) == placed
+    @test gained().filter("x__@isnull" => true).count() == length(unplaced)
+    # A bound fallback, between two other filters: never NULL, and the filters around it still bind their own values.
+    filled() = M.Result.objects.values("resultid", "x" => Coalesce("position", 0))
+    @test ids(filled().filter("x__@isnull" => true)) == []
+    want = sort([r[:resultid] for r in rows if r[:grid] == 1 && r[:resultid] < 5000])
+    @test !isempty(want) && ids(filled().filter("grid" => 1, "x__@isnull" => false, "resultid__@lt" => 5000)) == want
+    # Inside `Q` and `Qor`.
+    @test ids(gained().filter(Q("x__@isnull" => true, "grid" => 1))) ==
+          sort([r[:resultid] for r in rows if ismissing(r[:position]) && r[:grid] == 1])
+    @test ids(gained().filter(Qor("x__@isnull" => true, "grid" => 1))) ==
+          sort([r[:resultid] for r in rows if ismissing(r[:position]) || r[:grid] == 1])
+    # A function over text: results with no finishing time.
+    untimed = sort([r[:resultid] for r in M.Result.objects.values("resultid", "time").list(:dict) if ismissing(r[:time])])
+    timed(isnull) = ids(M.Result.objects.values("resultid", "x" => Upper("time")).filter("x__@isnull" => isnull))
+    @test !isempty(untimed) && timed(true) == untimed
+    @test length(timed(false)) == length(rows) - length(untimed) > 0
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # A NULL in an @in/@nin list means IS NULL (#1892); a queryset under @nin leaves its NULLs out (#1885)
 # What: `position` (10953 NULL rows in the F1 fixture) under `@in`/`@nin` with a NULL element (`missing`, `nothing`),
 #   an all-NULL list, a queryset that returns NULLs under `@nin` (a column, an alias, an expression alias, a slice, a

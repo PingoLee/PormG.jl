@@ -293,26 +293,37 @@ function _guard_alias_clause_operator(v::SQLTypeOper, label::AbstractString)
     "\e[32m@lte\e[0m / \e[32m@in\e[0m / \e[32m@range\e[0m."))
 end
 
-# May `@isnull` put this alias's aggregate under `IS NULL`? (#654)
+# May `@isnull` put this alias's expression under `IS NULL`? (#654, #1993)
 #
-# `ISNULL` refuses any column text containing `(` (#197), and an aggregate alias renders as a call,
-# so the alias branch has to say so explicitly — decided from the projection NODE, never sniffed from
-# the rendered text. `MAX`/`MIN`/`SUM`/`AVG` return NULL exactly when every value in the group is
-# NULL, which is a real question to ask. `COUNT` never returns NULL, so the lookup could never match
-# — refused rather than rendered, because a filter that is silently always-false is the worse
-# failure. Anything else (a bare `F("col")`, arithmetic, another function) answers `false`, which
-# leaves `ISNULL`'s own guard to decide exactly as it does in `WHERE`.
+# `ISNULL` refuses any column text containing `(` (#197), and a computed alias renders as a call or in
+# parentheses, so the alias branch has to say so explicitly — decided from the projection NODE, never
+# sniffed from the rendered text. Two kinds of node are licensed:
+#
+# - `MAX`/`MIN`/`SUM`/`AVG`, which return NULL exactly when every value in the group is NULL (#654).
+# - A computed row-level expression (#1993): arithmetic over `F`, a function, a `Case`, a scalar
+#   `Subquery`. It is NULL for a row or it is not, and the comparison lookups already filter on it.
+#
+# `COUNT` never returns NULL, so the lookup could never match — refused rather than rendered, because a
+# filter that is silently always-false is the worse failure. An expression built OVER an aggregate
+# (`Cast(Count(…), "text")`, `Sum(…) / 7`) answers `false`, which leaves `ISNULL`'s own guard to refuse
+# it: whether it can be NULL depends on the aggregate inside. A window is refused before this is asked
+# (`_guard_window_alias_predicate`), and in a `When` condition, which has no such guard, by the same `false`.
 const _ISNULL_AGGREGATES = ("MAX", "MIN", "SUM", "AVG")
-function _alias_isnull_aggregate(alias::MemoKey, instruc::SQLInstruction)::Bool
+function _alias_takes_isnull(alias::MemoKey, instruc::SQLInstruction)::Bool
   source = _projected_source(alias, instruc)
-  source === nothing && return false
+  source isa SQLTypeField || return false
   projected = source.field
-  projected isa SQLTypeFunction || return false
-  projected.function_name == "COUNT" && throw(FilterError(
-    "The \e[31m@isnull\e[0m lookup can never match the projection alias \e[31m$(alias[2])\e[0m: " *
-    "COUNT never returns NULL — an empty group counts 0. Compare it with \e[32m$(alias[2])__@gt\e[0m " *
-    "=> 0 or \e[32m$(alias[2])\e[0m => 0 instead."))
-  return projected.function_name in _ISNULL_AGGREGATES
+  if projected isa SQLTypeFunction
+    projected.function_name == "COUNT" && throw(FilterError(
+      "The \e[31m@isnull\e[0m lookup can never match the projection alias \e[31m$(alias[2])\e[0m: " *
+      "COUNT never returns NULL — an empty group counts 0. Compare it with \e[32m$(alias[2])__@gt\e[0m " *
+      "=> 0 or \e[32m$(alias[2])\e[0m => 0 instead."))
+    projected.function_name in _ISNULL_AGGREGATES && return true
+  elseif !(projected isa Union{FExpression,SubqueryObject})
+    return false
+  end
+  return !_with_field_part_open(_resolved_contains_agg, projected, instruc) &&
+         !_with_field_part_open(_resolved_window, projected, instruc)
 end
 
 # #707: the ladder now walks the projection's node (`_expression_formatter`) instead of recognising
@@ -2127,7 +2138,7 @@ function _render_alias_predicate_node(v::SQLTypeOper, having_key::MemoKey, havin
   # they type `@jcontains`.
   _guard_alias_clause_operator(v, having_key[2])
   # #654: `@isnull` on a COUNT alias refuses here, ahead of any render, for the reason above.
-  isnull_aggregate = v.operator == "ISNULL" && _alias_isnull_aggregate(having_key, instruc)
+  takes_isnull = v.operator == "ISNULL" && _alias_takes_isnull(having_key, instruc)
   # #894: an interval alias compared with a duration compares milliseconds on SQLite.
   interval = _render_interval_alias_predicate(v, having_key, instruc)
   interval === nothing || return interval
@@ -2164,7 +2175,7 @@ function _render_alias_predicate_node(v::SQLTypeOper, having_key::MemoKey, havin
   # `IN`/`NOT IN` membership case this branch used to special-case, adds the
   # `PATTERN_LOOKUP_OPERATORS` → `Dialect` dispatch it never had, and brings the
   # unknown-operator refusal that was missing here entirely.
-  return _render_predicate_any(string(field), v.operator, placeholder, instruc, isnull_aggregate)
+  return _render_predicate_any(string(field), v.operator, placeholder, instruc, takes_isnull)
 end
 
 # The value of one predicate on a projection alias, formatted and checked as the alias's type and

@@ -84,10 +84,9 @@ end
     @test occursin("written \\u0000 in JSON", e.msg) && !occursin("secret", e.msg)
   end
   @test JSONField(default = Dict("lap" => 12)).default == """{"lap":12}"""
-  # Any other collection `JSON.json` cannot write keeps its pre-#954 report — a FieldValidationError,
-  # never the serializer's raw `ArgumentError`.
+  # A collection with no JSON form is a FieldValidationError that says so, never the serializer's raw `ArgumentError`.
   e = json954_refused(() -> JSONField(default = [NaN]))
-  @test e isa PormG.FieldValidationError && occursin("Expected type", e.msg)
+  @test e isa PormG.FieldValidationError && occursin("has no JSON form", e.msg)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────

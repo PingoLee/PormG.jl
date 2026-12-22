@@ -4937,9 +4937,20 @@ end
 
 function format_json_sql(value::Union{AbstractDict, AbstractVector, NamedTuple})
   io = IOBuffer()
-  text = _write_json_value(io, value, Any[]) ? String(take!(io)) : _json_text_other(value)
+  text = try
+    _write_json_value(io, value, Any[]) ? String(take!(io)) : _json_text_other(value)
+  catch e
+    e isa ArgumentError || rethrow()
+    _refuse_no_json_form()
+  end
   return _refuse_json_nul(text)
 end
+# JSON.jl raises an `ArgumentError` for a NaN, an infinity, and an object key it has no text for (`nothing`, an array; a
+# number, a tuple or a type has one). `create` and `update` let it out raw: no `PormGError`, and no field named. A type's
+# own `StructUtils.lower` can raise one too, so the message gives the usual causes, not the cause.
+@noinline _refuse_no_json_form() = throw(InvalidValueError(
+  "The value has no JSON form. The usual causes are a NaN or infinite number (store `nothing` for a missing one) and " *
+  "an object key with no text form.", :format))
 
 # The JSON text of a container PormG writes (#1737): the same bytes `JSON.json(value)` gives, built without handing
 # JSON.jl a value whose type inference cannot name. `JSON.json` over a container of `Any` or of an abstract `Number`
@@ -5033,7 +5044,12 @@ end
 @noinline Base.@nospecializeinfer _json_text_other(@nospecialize(v))::String = Base.inferencebarrier(JSON.json)(v)::String
 
 function format_json_sql(value::Union{Bool, Integer, AbstractFloat})
-  return JSON.json(value)
+  try
+    return JSON.json(value)
+  catch e
+    e isa ArgumentError || rethrow()
+    _refuse_no_json_form()
+  end
 end
 
 # Reached by a `JSONField(default = …)` of another type (a write refuses one first, in `_validate_json_value`) and by a

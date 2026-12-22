@@ -1724,9 +1724,10 @@ mutable struct MockPGPool1399 <: PormG.PormGPostgres
   inserts::Int
   executed::Vector{String}  # every statement the "driver" received, in order
   bound::Vector{Vector{Any}}  # each statement's parameters, in order
+  links::Vector{Any}          # the rows a SELECT answers: the ids linked now, for `set`
 end
 MockPGPool1399() = MockPGPool1399(Any[FakeConn1399(1)], [true], "mock://pg1399", 1, ReentrantLock(), 0, 0, String[],
-                                  Vector{Any}[])
+                                  Vector{Any}[], Any[])
 PormG.backend_is_alive(::MockPGPool1399, conn) = conn isa FakeConn1399
 PormG.backend_connect(::MockPGPool1399; kwargs...) = FakeConn1399(2)
 _bound1399(params) = params isa PormG.PormGPostgresParam ? collect(Any, params.parameters) :
@@ -1738,7 +1739,7 @@ function PormG.backend_execute_async(pool::MockPGPool1399, conn, sql::String, pa
   failing = startswith(sql, "INSERT") && (pool.inserts += 1) == pool.fail_on
   return @async begin
     failing && error("mock: foreign key violation")
-    NamedTuple[]
+    startswith(sql, "SELECT") ? pool.links : NamedTuple[]
   end
 end
 
@@ -1754,6 +1755,38 @@ Season = Models.Model("seasons", id = Models.IDField(), year = Models.IntegerFie
   drivers = Models.ManyToManyField(Driver, related_name = "seasons"))
 Models.@models Driver Season
 PormG.Models.set_models(@__MODULE__, "m2m_tx_mock_1399")
+end
+
+# What: `set` over current links 1 and 2, with the targets as numbers, as text and mixed with a repeat; then a real change.
+#   Then text ids read back, `"007"` and `"7"`, as from a key that is a foreign key to a text key.
+# Expected SQL: the `SELECT` of the current ids and no write; for the change, one `DELETE` of 1 and one `INSERT` of 3. The
+#   two text ids stay two rows: `set("007")` deletes the link to `"7"`.
+# Why: `set` compared the text `"1"` with the integer 1 it read back, so it deleted both links, inserted them again
+#   under new ids and returned `(added = 2, removed = 2)`.
+@testset "a many-to-many set takes an integer key's text as that key" begin
+  rel = Models.get_many_to_many_relation(ManyToManyTx1399.Season, "drivers")
+  manager = PormG.QueryBuilder.ManyToManyManager(ManyToManyTx1399.Season, ManyToManyTx1399.Driver, rel, 1)
+  writes() = [first(split(sql)) => last(b) for (sql, b) in zip(POOL_1399.executed, POOL_1399.bound)
+              if startswith(sql, r"INSERT|DELETE")]
+  try
+    POOL_1399.inserts = POOL_1399.fail_on = 0
+    append!(POOL_1399.links, [NamedTuple{(Symbol(rel.related_column),)}((id,)) for id in (1, 2)])
+    for targets in ((1, 2), ("1", "2"), ("2", 1, "1"))
+      empty!(POOL_1399.executed); empty!(POOL_1399.bound)
+      @test PormG.QueryBuilder.set(manager, targets...) == (added = 0, removed = 0)
+      @test isempty(writes())
+    end
+    empty!(POOL_1399.executed); empty!(POOL_1399.bound)
+    @test PormG.QueryBuilder.set(manager, "2", "3") == (added = 1, removed = 1)
+    @test first.(writes()) == ["DELETE", "INSERT"]
+    @test 3 in only(b for (sql, b) in zip(POOL_1399.executed, POOL_1399.bound) if startswith(sql, "INSERT"))[2]
+    copy!(POOL_1399.links, [NamedTuple{(Symbol(rel.related_column),)}((id,)) for id in ("007", "7")])
+    empty!(POOL_1399.executed); empty!(POOL_1399.bound)
+    @test PormG.QueryBuilder.set(manager, "007") == (added = 0, removed = 1)
+    @test writes() == ["DELETE" => "7"]
+  finally
+    empty!(POOL_1399.links)
+  end
 end
 
 @testset "#1399 / #1413: PostgreSQL's many-to-many add is one statement" begin

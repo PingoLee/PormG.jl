@@ -399,7 +399,7 @@ driver.sponsors.remove(2)
 
 ### `.set(targets...)` — Syncing relationships
 
-`.set` compares the IDs you provide with the IDs currently in the database. It will automatically `add` any missing ones and `remove` any extra ones, all wrapped in a **transaction**.
+`.set` compares the IDs you provide with the IDs currently in the database. It will automatically `add` any missing ones and `remove` any extra ones, all wrapped in a **transaction**. An integer key may be given as a number or as its text, so `set("5")` keeps an existing link to sponsor `5`.
 
 ```julia
 # Ensure the driver is linked ONLY to sponsors 1, 4, and 5.

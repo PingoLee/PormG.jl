@@ -1982,6 +1982,41 @@ import DataFrames
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# What: a `BigInt`, `Int128` or `UInt128` in a write, a filter, an `@in` list and a bulk write on MySQL.
+# Expected SQL: `?` bound as an `Int64` when the value fits one; past it, `CAST(? AS DECIMAL(p,0))` with the exact value,
+#   so the column's own range decides; past 65 digits, the most a DECIMAL holds, a QueryBuildError.
+# Why: MySQL.jl binds integers up to 64 bits, and refused `big(1)` for its type: "cannot bind a value of type BigInt".
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "MySQL: an integer wider than 64 bits binds by its value" begin
+  R = _MR_MY.Result
+  bound(d) = [(typeof(p), p) for p in d[:parameters]]
+  for v in (big(7), Int128(7), UInt128(7))
+    d = R.objects.filter("grid" => v).list(show_query = :dict)
+    @test bound(d) == [(Int64, 7)] && occursin("`grid` = ?", d[:sql_text])
+    @test bound(R.objects.filter("resultid" => 1).update("grid" => v; show_query = :dict)) == [(Int64, 7), (Int64, 1)]
+    @test (Int64, 7) in bound(R.objects.filter("grid__@in" => [v, big(8)]).list(show_query = :dict))
+  end
+  df = DataFrames.DataFrame(resultid = [big(1)], grid = [big(3)])
+  @test bound(_MR_QB.bulk_update(R, df; show_query = :dict)) == [(Int64, 1), (Int64, 3)]
+  D = PormG.Decimals.Decimal
+  for v in (typemin(Int64), typemax(Int64))
+    @test bound(R.objects.filter("grid" => big(v)).list(show_query = :dict)) == [(Int64, v)]
+    @test (Int64, v) in bound(R.objects.create("raceid" => 1, "driverid" => 1, "points" => 1.0, "laps" => 1, "grid" => Int128(v); show_query = :dict))
+  end
+  past = D(0, big(2)^63, 0)
+  @test past in R.objects.filter("grid__@in" => [big(2)^63, 8]).list(show_query = :dict)[:parameters]
+  @test past in _MR_QB.bulk_update(R, DataFrames.DataFrame(resultid = [1], grid = [big(2)^63]); show_query = :dict)[:parameters]
+  for v in (big(2)^63, -big(2)^63 - 1, typemax(UInt128), 1 - big(10)^65)
+    d = R.objects.filter("grid" => v).list(show_query = :dict)
+    @test only(d[:parameters]) == D(v < 0 ? 1 : 0, abs(BigInt(v)), 0) && occursin("CAST(? AS DECIMAL($(ndigits(v)),0))", d[:sql_text])
+  end
+  e = try R.objects.filter("grid" => big(10)^65).list(show_query = :dict); nothing catch err; err end
+  @test e isa PormG.QueryBuildError && occursin("An integer of 66 digits", sprint(showerror, e))
+  # A text column holds it as text, whatever its length.
+  @test string(big(10)^65) in _MR_MY.Driver.objects.filter("surname" => big(10)^65).list(show_query = :dict)[:parameters]
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # MySQL bulk_insert(on_conflict = …): the target must be the one unique key the rows can hit
 # #1267, per call: a column holds a value when it is inserted and not NULL in every row, or the
 # database fills it; an auto pk left out and a UUID PormG fills are new. Expected: a targeted DO

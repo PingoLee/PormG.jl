@@ -467,10 +467,10 @@ end
 
 # --- MySQL (#1130) – the same buckets, MySQL.jl's own values ---
 # MySQL.jl binds the native Julia types as themselves (measured in the phase-0 spike: integers,
-# floats, Bool, strings, bytes, Date, DateTime, Time, `missing`); the two it cannot bind, a
+# floats, Bool, strings, bytes, Date, DateTime, Time, `missing`); the two others, a
 # `Decimals.Decimal` and a `ZonedDateTime`, the extension converts at execution (`_bind_value`), so
-# the collector pushes the value it is given. MySQL has no array binding, so a list is one `?` per
-# element, as on SQLite. A UUID binds as its 36-character text, the `CHAR(36)` it is stored as (#1270).
+# the collector pushes the value it is given. An integer wider than 64 bits is converted here
+# (`_mysql_wide_integer`). MySQL has no array binding, so a list is one `?` per element, as on SQLite. A UUID binds as its 36-character text, the `CHAR(36)` it is stored as (#1270).
 function add_parameter!(sq::PormGMySQLParam, value::AbstractArray; contains::Bool=false, operator::String="", sql_type::Union{Nothing,String}=nothing)
   contains && (throw(FilterError("Contains option is not supported for array parameters")))
   for v in value
@@ -500,6 +500,16 @@ function _mysql_placeholder(v::Decimals.Decimal)::String
   return "CAST(? AS DECIMAL($(precision),$(scale)))"
 end
 _mysql_placeholder(::Any) = "?"
+# MySQL.jl binds integers up to 64 bits, signed or not, and refused a wider type whatever the value (`big(7)`). One
+# that fits an `Int64` binds as that; a larger one as the exact DECIMAL it is, so the column's own range decides.
+const _WideInteger = Union{BigInt,Int128,UInt128}
+function _mysql_wide_integer(v::_WideInteger)::Union{Int64,Decimals.Decimal}
+  typemin(Int64) <= v <= typemax(Int64) && return Int64(v)
+  ndigits(v) <= 65 || throw(QueryBuildError(
+    "An integer of $(ndigits(v)) digits cannot be bound on MySQL, whose DECIMAL holds at most 65 digits."))
+  return Decimals.Decimal(v < 0 ? 1 : 0, abs(BigInt(v)), 0)
+end
+_mysql_placeholder(v::_WideInteger)::String = _mysql_placeholder(_mysql_wide_integer(v))
 # #1130 phase 5: bytes bind as bytes, but MySQL types a `?` in a derived table's row by the statement
 # around it: in bulk_update's `(VALUES ROW(?, ?)) AS source (blob, slug)` beside a text column it was a
 # string in the connection's utf8mb4, and a byte sequence that is not UTF-8 was refused (measured: 1366,
@@ -516,6 +526,7 @@ function add_parameter!(sq::PormGMySQLParam, value::PormGArrayLiteral; contains:
   throw(BackendCapabilityError("An ArrayField value cannot be bound on MySQL: MySQL has no array type, and PormG does not emulate one. Run this model on PostgreSQL."))
 end
 _mysql_collect_value(v::PormGBytes) = v.bytes
+_mysql_collect_value(v::_WideInteger) = _mysql_wide_integer(v)
 _mysql_collect_value(v::UUIDs.UUID) = Models.format_uuid_sql(v)
 # #1130: a duration is the microseconds a `DurationField` stores there (MySQL.jl binds no `Period`), so
 # a literal (`Value(Hour(1))`) binds as the count the column it meets holds.

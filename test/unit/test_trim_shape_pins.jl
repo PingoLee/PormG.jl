@@ -3467,13 +3467,10 @@ else
     # and the text a timestamp is written as, by hand for years 0-9999: `Dates.format` padded a field through code a
     # trimmed image had no code for (`repeat(::Char, ::Int)` from `rpad`), so a filled timestamp with a field that
     # needed a leading zero raised `MissingCodeError`.
-    @test isdefined(M, :_canonicalize_datetime_other)
-    if isdefined(M, :_canonicalize_datetime_other)
-      @test isempty(_dynamic_calls(M._canonicalize_datetime_utc, (M.ZonedDateTime,)))
-      @test isempty(_dynamic_calls(M._print_zero_padded, (Base.IOBuffer, Int, Int)))
-    end
+    @test isempty(_dynamic_calls(M._canonicalize_datetime_utc, (M.ZonedDateTime,)))
+    @test isempty(_dynamic_calls(M._print_zero_padded, (Base.IOBuffer, Int, Int)))
     # The reflection above passes on `Dates.format` too (its wall shows only in a trimmed image), so the body is
-    # pinned by its text: the fields written by hand, `Dates.format` only in the open arm.
+    # pinned by its text: the fields written by hand.
     @test occursin("function _canonicalize_datetime_utc(value::ZonedDateTime)::String\n  dt = value.utc_datetime", m_src)
     @test occursin("_print_zero_padded(io, millisecond(dt), 3)", m_src)
     # and a non-UTC offset's zone name is built from bytes, without `print_to_string`. The write grammar's field check
@@ -3536,9 +3533,8 @@ else
     end
     @test length(reached) > 10   # the walk read something
     @test any(t -> occursin("parse_timestamp_text", t), reached) && any(t -> occursin("read_zoned_timestamp", t), reached)
-    # A `DateFormat` beside a `ZonedDateTime` is a parse, except in `Dates.format`: the canonical writer's open arm
-    # (`_canonicalize_datetime_other`, a year outside 0-9999) formats with it, which reads no text.
-    tz_parse(t) = occursin("DateFormat", t) && occursin("ZonedDateTime", t) && !startswith(t, "Tuple{typeof(Dates.format)") ||
+    # A `DateFormat` beside a `ZonedDateTime` is a parse, or the `Dates.format` a year past 9999 took.
+    tz_parse(t) = occursin("DateFormat", t) && occursin("ZonedDateTime", t) ||
                   occursin("_parse_zoned_other", t) ||
                   occursin("tryparsenext", t) && occursin("TimeZones", t) ||
                   occursin(r"Tuple\{Type\{TimeZones\.(FixedTimeZone|ZonedDateTime)\}, (Sub)?String\}", t) ||

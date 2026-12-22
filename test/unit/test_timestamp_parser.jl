@@ -45,6 +45,8 @@ function _tsp_old_normalize(value::AbstractString)
   m_no_ms === nothing || return "$(something(m_no_ms[1])).000$(something(m_no_ms[2]))"
   return s
 end
+# Its canonical text, as `Dates.format` wrote it for every year: PormG's writer refuses a year outside 0-9999 now.
+_tsp_old_text(z) = Dates.format(_TSP_ASTZ(z, _TSP_M._DATETIME_UTC_TZ), _TSP_M._DATETIME_DATEFORMAT)
 function _tsp_old_write(value::AbstractString, format::AbstractString = PormG.DATETIME_FORMAT)
   s = replace(strip(String(value)), ' ' => 'T', count = 1)
   s = replace(s, r"(\.[0-9]{3})[0-9]+" => s"\1")
@@ -54,14 +56,14 @@ function _tsp_old_write(value::AbstractString, format::AbstractString = PormG.DA
       throw(PormG.InvalidValueError("Invalid UTC offset (out of range) in the datetime value", :range))
     end
     try
-      return _TSP_M._canonicalize_datetime_utc(_TSP_ZDT(_tsp_old_normalize(s), _TSP_M._DATETIME_DATEFORMAT))
+      return _tsp_old_text(_TSP_ZDT(_tsp_old_normalize(s), _TSP_M._DATETIME_DATEFORMAT))
     catch e
       e isa InterruptException && rethrow()
       throw(PormG.InvalidValueError("Invalid timezone format. Expected format: $format", :format))
     end
   else
     try
-      return _TSP_M._canonicalize_datetime_utc(_TSP_ZDT(DateTime(s), _TSP_M._DATETIME_UTC_TZ))
+      return _tsp_old_text(_TSP_ZDT(DateTime(s), _TSP_M._DATETIME_UTC_TZ))
     catch e
       e isa InterruptException && rethrow()
       throw(PormG.InvalidValueError("Invalid timezone format. Expected format: $format", :format))
@@ -423,25 +425,71 @@ end
 end
 
 # What: `_canonicalize_datetime_utc(zdt)`, the text a timestamp is written as, against the `Dates.format` it
-#   replaced, over a grid of years (0 through 9999, and outside it: 10000, 12009, -1, -5), months, days,
-#   milliseconds and zones, and a deterministic sweep of 20,000 instants.
+#   replaced, over a grid of years (0 through 9999), months, days, milliseconds and zones, and a deterministic
+#   sweep of 20,000 instants.
 # Expected: the same text for every one.
-# Why: it is written by hand for years 0-9999 (`Dates.format` pads through code a trimmed image has no code for,
-#   #1599 layer 7); every other year keeps `Dates.format`, which writes a year's last four digits.
+# Why: it is written by hand (`Dates.format` pads through code a trimmed image has no code for, #1599 layer 7).
+#   Any other year is refused (the next testset): `Dates.format` wrote its last four digits.
 @testset "a timestamp's canonical text is the one Dates.format wrote (#1599 layer 7)" begin
-  old(z) = Dates.format(_TSP_ASTZ(z, _TSP_M._DATETIME_UTC_TZ), _TSP_M._DATETIME_DATEFORMAT)
   zones = [_TSP_M._DATETIME_UTC_TZ, _TSP_M.FixedTimeZone("UTC+05:30", 19800), _TSP_M.FixedTimeZone("UTC-03:00", -10800),
            _TSP_M.FixedTimeZone("Z", 0), _TSP_M.FixedTimeZone("UTC+14:00", 50400)]
-  for y in (0, 1, 9, 10, 99, 100, 999, 1000, 1969, 1970, 2009, 9998, 9999, 10000, 12009, -1, -5), m in (1, 12),
+  for y in (0, 1, 9, 10, 99, 100, 999, 1000, 1969, 1970, 2009, 9998, 9999), m in (1, 12),
       d in (1, 28), ms in (0, 7, 45, 999), tz in zones
     z = _TSP_ZDT(DateTime(y, m, d, 1, 2, 3, ms), tz)
-    @test (z, _TSP_M._canonicalize_datetime_utc(z)) == (z, old(z))
+    0 <= year(z.utc_datetime) <= 9999 || continue   # an offset moved the instant out of the range
+    @test (z, _TSP_M._canonicalize_datetime_utc(z)) == (z, _tsp_old_text(z))
   end
   mismatches = 0
   for k in 0:19_999
     dt = DateTime(k % 10_000, 1 + k % 12, 1 + k % 28, k % 24, (7k) % 60, (13k) % 60, (37k) % 1000)
     z = _TSP_ZDT(dt, zones[1 + k % length(zones)])
-    _TSP_M._canonicalize_datetime_utc(z) == old(z) || (mismatches += 1)
+    _TSP_M._canonicalize_datetime_utc(z) == _tsp_old_text(z) || (mismatches += 1)
   end
   @test mismatches == 0
+end
+
+# What: a `DateTime` or `ZonedDateTime` whose UTC year is outside 0 to 9999, through the field's formatter, an array
+#   element's text, `create`, `update` and a filter (built, not sent).
+# Expected: `InvalidValueError`, kind `:range`, naming the field where one is known. The instant decides, not the wall
+#   clock: 9999-12-31T23:00-03:00 is in year 10000. The years at both ends are still written.
+# Why: the text has a four-digit year, and the writer kept a longer year's last four digits, so year 12024 was stored as
+#   2024 with no error, and a filter for it matched the rows of 2024. Text whose offset or `T24:00:00` leaves the range
+#   went the same way.
+_TSPYearRace::PormG.Models.ModelType = PormG.Models.Model("tsp_year_race", id = PormG.Models.IDField(),
+  start_at = PormG.Models.DateTimeField(null = true))
+struct _TSPYearMock <: PormG.PormGSQLite end
+@testset "a datetime outside years 0 to 9999 is refused, not written as another year" begin
+  refused(f) = try f(); nothing catch e e end
+  is_year(e) = e isa PormG.InvalidValueError && e.kind === :range && occursin("four-digit year", e.msg)
+  utc = _TSP_M._DATETIME_UTC_TZ
+  west = _TSP_M.FixedTimeZone("UTC-03:00", -10800)
+  bad = (DateTime(12024, 5, 6), DateTime(10000, 1, 1), DateTime(-1, 12, 31), _TSP_ZDT(DateTime(10000, 1, 1), utc),
+         _TSP_ZDT(DateTime(9999, 12, 31, 23), west), "9999-12-31T23:00-03:00", "9999-12-31T24:00:00",
+         "0000-01-01T00:00+05:00")
+  for v in bad
+    @test is_year(refused(() -> _TSP_M.format_timezone_sql(v)))
+  end
+  @test _TSP_M.format_timezone_sql(DateTime(0, 1, 1)) == "0000-01-01T00:00:00.000+00:00"
+  @test _TSP_M.format_timezone_sql(DateTime(9999, 12, 31, 23, 59, 59, 999)) == "9999-12-31T23:59:59.999+00:00"
+  @test _TSP_M.format_timezone_sql(_TSP_ZDT(DateTime(0, 1, 1), west)) == "0000-01-01T03:00:00.000+00:00"
+  naive = PormG.Models.ArrayField(PormG.Models.DateTimeField(type = "TIMESTAMP"))
+  aware = PormG.Models.ArrayField(PormG.Models.DateTimeField())
+  for f in (naive, aware)
+    @test is_year(refused(() -> f.formatter([DateTime(12024, 5, 6)])))
+  end
+  # The array literal's own text of a naive element, called without the field formatter that refuses the year first.
+  @test is_year(refused(() -> _TSP_M.pg_array_element_text(PormG.Kernel.CDateTime(false), DateTime(12024, 5, 6))))
+
+  PormG.config["tsp_year"] = PormG.Configuration.Settings(connections = _TSPYearMock(), change_data = true)
+  _TSPYearRace.connect_key = "tsp_year"
+  try
+    for call in (() -> _TSPYearRace.objects.create("start_at" => bad[1]; show_query = :dict),
+                 () -> _TSPYearRace.objects.filter("id" => 1).update("start_at" => bad[1]; show_query = :dict),
+                 () -> _TSPYearRace.objects.filter("start_at" => bad[1]).list(show_query = :sql))
+      e = refused(call)
+      @test is_year(e) && occursin("start_at", sprint(showerror, e))
+    end
+  finally
+    delete!(PormG.config, "tsp_year")
+  end
 end

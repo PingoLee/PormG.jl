@@ -922,9 +922,18 @@ end
         # The tables come from PormG's own DDL, not a hand-written CREATE: the first draft of this
         # workload wrote its own, left out AUTOINCREMENT, and `bulk_insert` then failed on the
         # missing `sqlite_sequence` table. A workload must exercise the schema migrations produce.
-        for m in (Driver, Constructor, Race, Result)
+        for m in (Driver, Constructor, Race)
           CP.fetch(pool, PormG.Dialect.create_table(pool, m))
         end
+        # `Result`'s table through `ensure_table!` (#1969), the call a library makes at boot for a table it owns
+        # (#1230; `force = true` because this entry, like a production one, is not `change_db`): its DDL render, the
+        # same `_add_new_table` a migration plan uses (two foreign keys and their indexes), and SQLite's
+        # `_ensure_table_locked` were compiled at that first call, since no workload ran them. Checked (#348).
+        PormG.Migrations.ensure_table!(Result, key; force = true) === :created || throw(AssertionError(
+          "PormGSQLiteExt precompile workload: ensure_table! did not create the result table"))
+        # The plain call's entry too, as the server extensions compile both (`_offline_terminal_workload`).
+        precompile(PormG.Migrations.ensure_table!, (Models.ModelType, String)) || throw(AssertionError(
+          "PormGSQLiteExt precompile workload: no ensure_table!(::ModelType, ::String) to precompile"))
 
         # ── Writes: row-level, bulk, and inside a transaction ──
         Driver.objects.create("driverid" => 1, "code" => "SEN", "forename" => "Ayrton",

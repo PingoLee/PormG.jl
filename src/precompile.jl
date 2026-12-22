@@ -209,11 +209,26 @@ function _offline_terminal_workload(mod::Module, key::String,
     # compiled at the first call: a first `ensure_table!` took 6.5 s on Postgres.jl, 4.5 s of it the render (medians
     # of 5 and 3). It is a pure render (no connection), so it is rendered here, after the driver has loaded, once per
     # server pool, for `Result` (three foreign keys and the indexes they carry). A model of field types `Result` does
-    # not have (text, timestamp, boolean, decimal, JSON) was as fast after it (#1969). The connection, the existence
-    # check (about 1.75 s together) and the DDL's execution stay run time, and so does SQLite's render: `PormGSQLiteExt`
-    # does not run this workload. Checked, not just called (#348).
+    # not have (text, timestamp, boolean, decimal, JSON) was as fast after it (#1969). The connection and the DDL's
+    # execution stay run time; the entries and `_ensure_table_locked` are compiled below. `PormGSQLiteExt` does not run
+    # this workload: its own calls `ensure_table!`, which compiles SQLite's render. Checked, not just called (#348).
     isempty(Migrations._ensure_table_statements(pool, Result; indexes = true)) && throw(AssertionError(
       "PormG precompile workload: _ensure_table_statements on $(key) rendered no statement"))
+    # The rest of a first `ensure_table!` that needs no connection to compile (#1969): its entries and the pool's
+    # `_ensure_table_locked`, which talks to the database, so it is compiled by signature rather than called. The
+    # entries are the plain call and `force = true` (what a library passes for its own table, #1677); both reach one
+    # keyword body, on `ModelType`, the concrete type every model is. `_ensure_table_locked` is reached by dynamic
+    # dispatch on the pool `ensure_table!` reads off its `Settings` untyped, so its signature is the pool's concrete
+    # type, which only a driver's own workload can name. Checked, not just called (#348): `precompile` returns false
+    # for a signature with no method.
+    ensure_table_sigs = (
+      (Migrations.ensure_table!, (Models.ModelType, String)),
+      (Core.kwcall, (NamedTuple{(:force,), Tuple{Bool}}, typeof(Migrations.ensure_table!), Models.ModelType, String)),
+      (Migrations._ensure_table_locked, (typeof(pool), Configuration.Settings, String, Vector{String})))
+    for (f, sig) in ensure_table_sigs
+      precompile(f, sig) || throw(AssertionError(
+        "PormG precompile workload: no method of $(nameof(f)) for $(sig) to precompile on $(key)"))
+    end
   finally
     Core.eval(mod, :(Driver = Constructor = Race = Result = nothing))
     record = Base.invokelatest(Models._model_set, mod)

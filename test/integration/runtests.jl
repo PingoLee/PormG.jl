@@ -50,6 +50,7 @@ include("leak_detector.jl")
     @testset "db_table Authoritative"        begin checked_include("test_db_table_db.jl")        end
     @testset "Field Expressions"            begin checked_include("test_field_expressions.jl")  end
     @testset "Value Representation (#564)"  begin checked_include("test_value_repr_property.jl") end
+    @testset "Random Writes Property"       begin checked_include("test_write_property.jl")      end
     @testset "TimeField Filter Values (#1904)" begin checked_include("test_time_filter_1904.jl") end
     @testset "DateTimeField String Grammar (#1927)" begin checked_include("test_datetime_grammar_1927.jl") end
     @testset "Tables.jl source (#1344)"     begin checked_include("test_tables_source.jl")      end

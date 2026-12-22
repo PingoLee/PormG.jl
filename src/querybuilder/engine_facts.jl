@@ -137,6 +137,15 @@ _bulk_source_type(@nospecialize(conn::PormGMySQL), @nospecialize(field)) =
   field isa Union{Models.sTextField, Models.sJSONField, Models.sImageField, Models.sEmailField} ? "CHAR(1073741823)" :
   field isa Models.sBinaryField ? "BINARY(4294967295)" : ""
 
+# A formatted cell as `bulk_update`'s row source holds it. MySQL assigns a timestamp from the source's text column, and
+# converts an offset there only for an instant from 1970 to 3001: `1950-05-13T14:00:00.000+00:00` was refused (1292),
+# where `create` and `update`, whose `?` the column itself types, store it. The text is always UTC, as the session is, so
+# it goes without its offset. The other engines read the text as they do in every write.
+_bulk_source_cell(@nospecialize(conn::PormGPostgres), @nospecialize(field), @nospecialize(cell)) = cell
+_bulk_source_cell(@nospecialize(conn::PormGSQLite), @nospecialize(field), @nospecialize(cell)) = cell
+_bulk_source_cell(@nospecialize(conn::PormGMySQL), @nospecialize(field), @nospecialize(cell)) =
+  field isa Models.sDateTimeField && cell isa String ? String(chopsuffix(cell, "+00:00")) : cell
+
 # A pre-allocated id written into a `generated_always` identity needs `OVERRIDING SYSTEM VALUE`.
 # SQLite has no identity column to override.
 _overrides_generated_identity(@nospecialize(conn::PormGPostgres)) = true

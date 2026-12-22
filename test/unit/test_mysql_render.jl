@@ -2097,11 +2097,12 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 # What: bulk_update of a text, a JSON, a binary and a timestamp column, two of them renamed by `db_column`.
 # Expected SQL: on MySQL the rows follow `SELECT NULL, CAST(NULL AS CHAR(1073741823)), … FROM DUAL WHERE FALSE UNION ALL`,
-#   one item per source column: the widest type of its kind for a long SET column, NULL for any other and for the key.
-#   PostgreSQL and SQLite render none of it.
-# Why: MySQL holds a `?` of a derived table as 65535 bytes, so a longer value was stored cut, with no error.
+#   one item per source column: the widest type of its kind for a long SET column, NULL for any other and for the key. The
+#   timestamp binds its UTC text without `+00:00`, a text that ends that way is left alone. PostgreSQL and SQLite: neither.
+# Why: MySQL holds a `?` of a derived table as 65535 bytes, so a longer value was stored cut, with no error; and it
+#   converts an offset there only from 1970 to 3001, so a 1950 race raised 1292.
 # ─────────────────────────────────────────────────────────────────────────────
-@testset "MySQL bulk_update: long values in the row source" begin
+@testset "MySQL bulk_update: long values and early timestamps in the row source" begin
   model(conn_key) = (m = PormG.Models.Model("mr_long_race"; raceid = PormG.Models.IDField(), ref = PormG.Models.TextField(db_column = "race_ref"),
     notes = PormG.Models.TextField(null = true, db_column = "race_notes"), telemetry = PormG.Models.JSONField(null = true),
     photo = PormG.Models.BinaryField(null = true), poster = PormG.Models.ImageField(null = true),
@@ -2116,11 +2117,13 @@ end
                       "`poster`" => "CAST(NULL AS CHAR(1073741823))", "`contact`" => "CAST(NULL AS CHAR(1073741823))",
                       "`photo`" => "CAST(NULL AS BINARY(4294967295))", "`start_at`" => "NULL", "`ref`" => "NULL")
   @test occursin("`Tb`.`race_notes` = source.`notes`", d[:sql_text]) && occursin("`Tb`.`race_ref` = source.`ref`", d[:sql_text])
+  @test "1950-05-13T14:00:00.000" in d[:parameters] && "a+00:00" in d[:parameters] && "b+00:00" in d[:parameters]
   # Nothing long in SET: the rows alone.
   @test !occursin("DUAL", render(MrMyUp; columns = ["start_at"])[:sql_text])
   for m in (MrPGUp, MrSLUp)
     d = render(m)
     @test !occursin("CAST(NULL", d[:sql_text])
+    @test any(p -> isequal(p, "1950-05-13T14:00:00.000+00:00") || (p isa AbstractVector && "1950-05-13T14:00:00.000+00:00" in p), d[:parameters])
   end
 end
 

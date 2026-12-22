@@ -3841,7 +3841,9 @@ function _bulk_update_frame(work::SQLObjectHandler, model::PormGModel, settings,
         end
 
         # Format the whole row before keeping any of it, so the PostgreSQL columns never go ragged.
-        cells = Any[_format_bulk_cell(model, field, joined_metas[j], _bulk_cell(joined_sources[j], index), "bulk_update", index; conn = connection) for (j, field) in enumerate(joined_columns)]
+        cells = Any[_bulk_source_cell(connection, joined_metas[j],
+                                      _format_bulk_cell(model, field, joined_metas[j], _bulk_cell(joined_sources[j], index), "bulk_update", index; conn = connection))
+                    for (j, field) in enumerate(joined_columns)]
         if pg_arrays
           for j in 1:min(length(chunk_columns), length(cells))   # as in `bulk_insert` (#1599 layer 7)
             push!(chunk_columns[j], _pg_array_element_at(cells[j]))

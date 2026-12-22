@@ -377,6 +377,24 @@ if only_on(:mysql, "bulk writes through the MySQL query builder (phase 3c)")
             @test e isa PormG.StatementError && occursin("too long", sprint(showerror, e))
             @test only(K.Kit.objects.filter("slug" => "long1").values("notes").list())[:notes] == "old"
         end
+
+        # What: bulk_update of a `DateTimeField` before 1970 and after 3001, alone, beside a later one, and as a match key.
+        # SQL: the cell binds `1950-05-13T14:00:00.000`, the UTC text without its `+00:00`.
+        # Why: assigning text with an offset from a derived table's column, MySQL converts it only between 1970 and 3001,
+        #      so the first championship race raised 1292 (Incorrect datetime value) here and nowhere else.
+        @testset "bulk_update writes a timestamp of any year" begin
+            instants = [DateTime(1950, 5, 13, 14), DateTime(2024, 3, 2, 15), DateTime(9999, 12, 31, 23, 59, 59, 999), DateTime(0, 1, 1)]
+            bulk_insert(K.Stint, DataFrame(time = [9001.0, 9002.0, 9003.0, 9004.0]))
+            for chunk in (1, 1000)
+                K.Stint.objects.filter("time__@gte" => 9001.0).update("at" => nothing)
+                @test bulk_update(K.Stint, DataFrame(time = [9001.0, 9002.0, 9003.0, 9004.0], at = instants);
+                                  match_on = ["time"], chunk_size = chunk).count == 4
+                got = [row[:at] for row in K.Stint.objects.filter("time__@gte" => 9001.0).order_by("time").values("at").list()]
+                @test [DateTime(t, PormG.Dates.UTC) for t in got] == instants
+            end
+            @test bulk_update(K.Stint, DataFrame(at = instants[1:1], pitted = [true]); match_on = ["at"]).count == 1
+            K.Stint.objects.filter("time__@gte" => 9001.0).delete()
+        end
     finally
         run("DROP TABLE IF EXISTS `$(rel.through_table)`")
         for t in _MYK_TABLES

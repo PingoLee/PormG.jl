@@ -922,12 +922,12 @@ _handle_renew(pool, conn, read_only::Bool) = backend_renew_connection(pool, conn
 # barge (HikariCP / Go database/sql style). Fair (FIFO) and event-driven; sub-100ms handoff.
 
 # One parked acquirer. `chan` is capacity-1: exactly ONE producer — a release-handoff OR the
-# waiter's Timer — ever put!s to it, decided by read-modify-writing `done` under the pool lock
+# pool's wait clock — ever put!s to it, decided by read-modify-writing `done` under the pool lock
 # (that lock IS the compare-and-set). `mode` types the waiter for SQLite split pools (:any on PG).
 # A handoff delivers `(slot, handle)` — the handle the slot held at handoff time, or `nothing`
 # for a slot emptied first — and acquire branch A re-checks that pair under the lock before it
-# trusts the slot (#584); the Timer delivers `_POOL_WAIT_TIMEOUT`, or `_POOL_WAIT_RETRY` for a
-# waiter that parked after a failed connect (#1518). `retry` records that last case: such a waiter
+# trusts the slot (#584); the clock delivers `sentinel` once `wake_at` (seconds, `time_ns`'s clock) has
+# passed: `_POOL_WAIT_TIMEOUT`, or `_POOL_WAIT_RETRY` for a waiter that parked after a failed connect (#1518). `retry` records that last case: such a waiter
 # paces its own connect attempts, so a slot freed by ANOTHER caller's failed connect is not handed to
 # it (`_handoff_or_free!(…; skip_retry = true)`, #1540).
 mutable struct PoolWaiter
@@ -935,8 +935,11 @@ mutable struct PoolWaiter
   chan::Channel{Any}
   done::Bool
   retry::Bool
+  sentinel::Symbol
+  wake_at::Float64
 end
-PoolWaiter(mode::Symbol, retry::Bool = false) = PoolWaiter(mode, Channel{Any}(1), false, retry)
+PoolWaiter(mode::Symbol, retry::Bool = false, sentinel::Symbol = _POOL_WAIT_TIMEOUT, wake_at::Float64 = Inf) =
+  PoolWaiter(mode, Channel{Any}(1), false, retry, sentinel, wake_at)
 
 # Delivered to a waiter's channel when its timeout budget elapses (vs. a slot index on handoff).
 const _POOL_WAIT_TIMEOUT = :__pormg_pool_wait_timeout__
@@ -960,14 +963,14 @@ const _CONNECT_RETRY_BACKOFF_MAX = 0.5
 _connect_retry_backoff(n::Int)::Float64 =
   min(_CONNECT_RETRY_BACKOFF_MAX, _CONNECT_RETRY_BACKOFF_MIN * 2.0^(max(n, 1) - 1))
 
-# When a parked waiter's Timer fires, and what it delivers (#1518). A caller parks for one of two
+# How long a parked waiter waits for the clock, and what the clock delivers (#1518). A caller parks for one of two
 # reasons, and only the first is what the #124 handoff was built for:
 #
 #   * every slot is leased: a release or a discard will hand it one, so it waits to its deadline;
 #   * a connect FAILED in this pass (a restart, a refused or timed-out connect) and the pool still
 #     has free capacity. Nothing is leased, so nothing will ever be released to wake it, and before
 #     #1518 it waited out `pool_timeout` even after the server came back. It still parks, in the
-#     same locked section, so a release still hands it a slot at once; but its Timer fires after the
+#     same locked section, so a release still hands it a slot at once; but the clock wakes it after the
 #     backoff and delivers `_POOL_WAIT_RETRY`, and the caller scans and connects again.
 #
 # `retry_pass` counts the passes of this acquire call that parked after a failed connect (0 = a
@@ -1089,16 +1092,16 @@ function _handoff_or_free!(pool, i::Int; skip_retry::Bool = false)
     pool.available[i] = true
   else
     w = ws[idx]
-    w.done = true                 # win the race against this waiter's timeout Timer
+    w.done = true                 # win the race against the wait clock
     deleteat!(ws, idx)
     put!(w.chan, _Handed((i, pool.connections[i])))   # cap-1 + empty → never blocks; slot stays leased (available[i]=false)
   end
   return nothing
 end
 
-# The timer producer, symmetric with `_handoff_or_free!`: deliver `sentinel` (the timeout, or the
+# The clock's producer, symmetric with `_handoff_or_free!`: deliver `sentinel` (the timeout, or the
 # #1518 retry) iff the waiter has not already been handed a slot. The `done` read-modify-write under
-# pool.lock resolves the timer↔handoff race — exactly one producer ever put!s the waiter's channel.
+# pool.lock resolves the clock↔handoff race — exactly one producer ever put!s the waiter's channel.
 function _pool_wait_timeout!(pool, w::PoolWaiter, sentinel::Symbol = _POOL_WAIT_TIMEOUT)
   Base.lock(pool.lock) do
     if !w.done
@@ -1108,6 +1111,77 @@ function _pool_wait_timeout!(pool, w::PoolWaiter, sentinel::Symbol = _POOL_WAIT_
       k === nothing || deleteat!(ws, k)
       put!(w.chan, sentinel)
     end
+  end
+  return nothing
+end
+
+# The pool's wait clock (#1965): ONE `Timer` per pool, set for the earliest `wake_at` among its waiters.
+# Each waiter used to create a Timer of its own and close it when it woke. Both take libuv's global lock,
+# which every socket operation takes too, and the close ran after the waiter had been handed its slot, so
+# the connection sat leased and idle meanwhile: with 500 callers on 20 connections the pool served less
+# than half the statements it serves with the shared clock (test/performance/pool_contention.jl).
+#
+# A waiter normally parks with a later `wake_at` than the ones already queued, so parking finds a clock
+# that is set early enough and touches no Timer. A served waiter leaves the clock alone: it fires at its
+# time, wakes whoever is due, and is set again for the earliest waiter left, or stays off when none is.
+# While anyone is parked a Timer is therefore open, which is also what lets a Ctrl-C reach a parked
+# thread 1 (see `_fetch_interruptible`).
+mutable struct _WaitClock
+  timer::Union{Nothing, Timer}
+  due::Float64
+end
+
+# Registry guarded by `_POOL_WAITERS_LOCK`, as the queues are; a clock is read and set only under its
+# pool's `lock`.
+const _POOL_WAIT_CLOCKS = _PoolRegistry{_WaitClock}()
+
+_monotonic_seconds()::Float64 = time_ns() / 1e9
+
+_wait_clock_for(pool)::_WaitClock =
+  Base.lock(() -> get!(() -> _WaitClock(nothing, Inf), _POOL_WAIT_CLOCKS, pool), _POOL_WAITERS_LOCK)
+
+# Called UNDER pool.lock: make sure the clock fires no later than `at`.
+function _set_wait_clock!(pool, at::Float64)
+  clock = _wait_clock_for(pool)
+  armed = clock.timer
+  if armed !== nothing
+    clock.due <= at && return nothing
+    close(armed)
+  end
+  clock.due = at
+  clock.timer = Timer(t -> _wake_due_waiters!(pool, clock, t), max(at - _monotonic_seconds(), 0.0))
+  return nothing
+end
+
+# The clock fired: wake every waiter whose time has come, then set it for the earliest one left. A Timer
+# that was replaced by an earlier one may still get here, and does nothing.
+function _wake_due_waiters!(pool, clock::_WaitClock, fired::Timer)
+  Base.lock(pool.lock) do
+    clock.timer === fired || return nothing
+    clock.timer = nothing
+    now = _monotonic_seconds()
+    ws = _waiters_for(pool)
+    for w in filter(w -> w.wake_at <= now, ws)          # a copy: waking a waiter removes it from `ws`
+      _pool_wait_timeout!(pool, w, w.sentinel)
+    end
+    next = minimum(w -> w.wake_at, ws; init = Inf)
+    isfinite(next) && _set_wait_clock!(pool, next)
+    return nothing
+  end
+  return nothing
+end
+
+# Turn the clock off when nobody waits, so a closed pool leaves no Timer pending: it would keep the pool
+# alive, and a precompiling process waiting, until it fired.
+function _stop_idle_wait_clock!(pool)
+  Base.lock(pool.lock) do
+    clock = _wait_clock_for(pool)
+    armed = clock.timer
+    if armed !== nothing && isempty(_waiters_for(pool))
+      close(armed)
+      clock.timer = nothing
+    end
+    return nothing
   end
   return nothing
 end
@@ -1127,7 +1201,7 @@ _timeout_arg(t::Real)::Float64 = Float64(t)
 # channel was lost the same way. Under the lock, the `done` compare-and-set decides which happened:
 # no producer yet → dequeue the waiter, so no producer ever will; a producer already delivered → take
 # what it put, and record a handed slot in `owned` for `_drop_owned!` to pass on. A sentinel left by
-# the Timer is dropped.
+# the clock is dropped.
 function _abandon_wait!(pool, w::PoolWaiter, owned::_OwnedSlot)
   disable_sigint() do                                  # a second Ctrl-C must not abort it half-way
     Base.lock(pool.lock) do
@@ -1806,6 +1880,8 @@ function _close_pool_slots!(pool::_SQLEngine; drain_seconds::Real)
     return taken, leased
   end
 
+  _stop_idle_wait_clock!(pool)
+
   # 3. Close through the #327 seam: immediate for PostgreSQL and for a SQLite handle the global
   #    worker is done with; deferred until the ledger drains otherwise. Never throws.
   for conn in handles
@@ -2064,7 +2140,7 @@ function _acquire_connection!(pool::Union{PormGPostgres, PormGMySQL}, owned::_Ow
   # Passes of this call that parked after a failed connect: the backoff before the next try (#1518).
   retry_pass = 0
   # The connect of the previous pass failed. The pass that follows finishes that one — it scans only
-  # for a live handle, then parks with the #1518 retry timer — so it is not counted as a new pass:
+  # for a live handle, then parks for the #1518 backoff — so it is not counted as a new pass:
   # before #1540 both halves ran in one locked section.
   failed_connect = false
 
@@ -2079,10 +2155,12 @@ function _acquire_connection!(pool::Union{PormGPostgres, PormGMySQL}, owned::_Ow
     # once per pass, so the closure below captures values rather than reassigned variables.
     scan_budget_spent = attempts - retry_pass >= max_retries
     connect_failed_before = failed_connect
+    # The backoff pass this pass parks with if its connect failed. Read here, not in the closure below.
+    park_pass = retry_pass + 1
     failed_connect = false
 
     outcome = Base.lock(pool.lock) do
-      # Did a connect fail while the pool had room? Then (D) parks with a retry timer instead of
+      # Did a connect fail while the pool had room? Then (D) parks for a backoff instead of
       # waiting for a handoff that nothing may ever make (#1518). One connect attempt per pass: after a
       # failure the server is not answering, so this pass only looks for a live handle.
       connect_failed = connect_failed_before
@@ -2195,12 +2273,14 @@ function _acquire_connection!(pool::Union{PormGPostgres, PormGMySQL}, owned::_Ow
       # Enqueue happens in the SAME locked section as the "no capacity" check, so a concurrent
       # release can't slip a wakeup in between (no lost wakeup). Two reasons to be here: every slot
       # is leased (`:wait` — a release will wake us), or a connect just failed while the pool had
-      # room (`:wait_retry` — also woken by a release, but its timer retries the connect, #1518).
+      # room (`:wait_retry` — also woken by a release, but the clock wakes it to retry the connect, #1518).
       if scan_budget_spent || time() >= deadline
         return (:timeout, nothing)
       end
-      waiter = PoolWaiter(:any, connect_failed)
+      sentinel, wake_in = _waiter_wake(deadline, connect_failed ? park_pass : 0)
+      waiter = PoolWaiter(:any, connect_failed, sentinel, _monotonic_seconds() + wake_in)
       push!(_waiters_for(pool), waiter)
+      _set_wait_clock!(pool, waiter.wake_at)             # one Timer for every waiter (#1965)
       return (connect_failed ? :wait_retry : :wait, waiter)
     end
 
@@ -2231,7 +2311,7 @@ function _acquire_connection!(pool::Union{PormGPostgres, PormGMySQL}, owned::_Ow
       end
       got = _connect_reserved!(pool, owned, outcome[2]::Int, last_connect_error)
       if got === _CONNECT_FAILED
-        failed_connect = true                            # the next pass parks with the retry timer
+        failed_connect = true                            # the next pass parks for the backoff
         continue
       elseif got === _CONNECT_PERMANENT
         # Permanent connect failure (bad password / missing role|db) with fast-fail on: don't wait the
@@ -2256,16 +2336,12 @@ function _acquire_connection!(pool::Union{PormGPostgres, PormGMySQL}, owned::_Ow
     else # :wait / :wait_retry — park until a slot is handed to us, the retry is due, or the deadline.
       w = outcome[2]::PoolWaiter   # the park branch made it (#1599 layer 2: a static `take!`)
       kind === :wait_retry && (retry_pass += 1)
-      sentinel, wake_in = _waiter_wake(deadline, kind === :wait_retry ? retry_pass : 0)
-      timer = Timer(_ -> _pool_wait_timeout!(pool, w, sentinel), wake_in)
       handed = try
         take!(w.chan)
       catch
         # swallows nothing: abandons the wait, then rethrows.
         _abandon_wait!(pool, w, owned)                   # dequeue, or keep what was handed (#1535)
         rethrow()
-      finally
-        close(timer)
       end
       if handed === _POOL_WAIT_TIMEOUT
         err = _acquire_terminal_error(pool, _backend_name(pool), last_connect_error[], pool.pool_size, ceiling, attempts, time() - start_time)
@@ -2323,6 +2399,8 @@ function _acquire_connection!(pool::PormGSQLite, owned::_OwnedSlot,
     # once per pass, so the closure below captures values rather than reassigned variables.
     scan_budget_spent = attempts - retry_pass >= max_retries
     connect_failed_before = failed_connect
+    # The backoff pass this pass parks with if its connect failed. Read here, not in the closure below.
+    park_pass = retry_pass + 1
     failed_connect = false
 
     outcome = Base.lock(pool.lock) do
@@ -2393,12 +2471,14 @@ function _acquire_connection!(pool::PormGSQLite, owned::_OwnedSlot,
       end
 
       # (D) No connection this pass: time out or park (enqueue in the same locked section → no lost
-      # wakeup); after a failed connect, park with a retry timer — see the PormGPostgres twin (#1518).
+      # wakeup); after a failed connect, park for a backoff — see the PormGPostgres twin (#1518).
       if scan_budget_spent || time() >= deadline
         return (:timeout, nothing)
       end
-      waiter = PoolWaiter(mode, connect_failed)
+      sentinel, wake_in = _waiter_wake(deadline, connect_failed ? park_pass : 0)
+      waiter = PoolWaiter(mode, connect_failed, sentinel, _monotonic_seconds() + wake_in)
       push!(_waiters_for(pool), waiter)
+      _set_wait_clock!(pool, waiter.wake_at)             # one Timer for every waiter (#1965)
       return (connect_failed ? :wait_retry : :wait, waiter)
     end
 
@@ -2439,16 +2519,12 @@ function _acquire_connection!(pool::PormGSQLite, owned::_OwnedSlot,
     else # :wait / :wait_retry — see the PormGPostgres twin (#1518).
       w = outcome[2]::PoolWaiter   # the park branch made it (#1599 layer 2: a static `take!`)
       kind === :wait_retry && (retry_pass += 1)
-      sentinel, wake_in = _waiter_wake(deadline, kind === :wait_retry ? retry_pass : 0)
-      timer = Timer(_ -> _pool_wait_timeout!(pool, w, sentinel), wake_in)
       handed = try
         take!(w.chan)
       catch
         # swallows nothing: abandons the wait, then rethrows.
         _abandon_wait!(pool, w, owned)                   # see the PormGPostgres twin (#1535)
         rethrow()
-      finally
-        close(timer)
       end
       if handed === _POOL_WAIT_TIMEOUT
         err = _acquire_terminal_error(pool, "SQLite", last_connect_error[], pool.pool_size, ceiling, attempts, time() - start_time)
@@ -4885,7 +4961,7 @@ function _reset_image_latches!()::Nothing
   end
   Base.@lock _sqlite_pending_lock empty!(_sqlite_pending)
   Base.@lock _POOL_MONITOR_LOCK empty!(_POOL_MONITOR)
-  Base.@lock _POOL_WAITERS_LOCK empty!(_POOL_WAITERS)
+  Base.@lock _POOL_WAITERS_LOCK (empty!(_POOL_WAITERS); empty!(_POOL_WAIT_CLOCKS))
   _MONITOR_ANY[] = false
   _LEAK_ANY[] = false
   return nothing

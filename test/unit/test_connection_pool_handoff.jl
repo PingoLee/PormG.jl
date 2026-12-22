@@ -540,3 +540,102 @@ PormG.Configuration.ensure_before_connect!(::MockPGHookGate) = HOOK_GATE_1535[]
   for c in held[2:end]; CP.release_connection(p, c); end
   @test count(!, p.available) == 0
 end
+
+# ── One wait clock per pool (#1965) ──────────────────────────────────────────
+
+# The active timers of Julia's event loop, asked of libuv itself, so the count does not depend on how the
+# pool keeps its deadlines.
+function _count_timer(handle::Ptr{Cvoid}, n::Ptr{Cvoid})::Cvoid
+  if ccall(:uv_handle_get_type, Cint, (Ptr{Cvoid},), handle) == 13 &&   # UV_TIMER
+     ccall(:uv_is_active, Cint, (Ptr{Cvoid},), handle) != 0
+    counter = Ptr{Int}(n)
+    unsafe_store!(counter, unsafe_load(counter) + 1)
+  end
+  return nothing
+end
+function _active_timers()::Int
+  n = Ref(0)
+  walk = @cfunction(_count_timer, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}))
+  ccall(:jl_iolock_begin, Cvoid, ())
+  GC.@preserve n ccall(:uv_walk, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}), Base.eventloop(), walk,
+                       Base.unsafe_convert(Ptr{Int}, n))
+  ccall(:jl_iolock_end, Cvoid, ())
+  return n[]
+end
+
+@testset "waiting callers share one timer, and each is still served (#1965)" begin
+  # What: 40 callers park on a full pool. The event loop gains at most one timer, not one per caller, and
+  # once the slots come back every caller is served, with every slot returned.
+  # Why: a timer per waiter was created and closed on every wait, the close while the waiter already held
+  # its slot, and a pool with hundreds of waiters served less than half of what it can.
+  for (label, pool) in (("PostgreSQL", MockPGHandoff(1)), ("SQLite", MockSQLiteHandoff(1)))
+    @testset "$label" begin
+      held = _saturate(pool)
+      before = _active_timers()
+      served = Threads.Atomic{Int}(0)
+      tasks = [Threads.@spawn begin
+                 c = CP.acquire_connection(pool; timeout_seconds = 60)
+                 Threads.atomic_add!(served, 1)
+                 CP.release_connection(pool, c)
+               end for _ in 1:40]
+      @test _wait_until(() -> CP.pool_stats(pool).waiting == 40)
+      # `_wait_until` sleeps on a timer of its own, which has fired by now.
+      @test _active_timers() - before <= 1
+      foreach(c -> CP.release_connection(pool, c), held)
+      foreach(wait, tasks)
+      @test served[] == 40
+      @test CP.pool_stats(pool).in_use == 0 && CP.pool_stats(pool).waiting == 0
+      @test length(pool.connections) == 10             # the ceiling held
+    end
+  end
+end
+
+@testset "each waiter keeps its own deadline on the shared clock (#1965)" begin
+  timed_out(p, s) = try
+    CP.release_connection(p, CP.acquire_connection(p; timeout_seconds = s)); false
+  catch e
+    e isa PormG.PoolTimeoutError || rethrow()
+    true
+  end
+  # (a) A caller that parks LATER with a SHORTER deadline times out while the first still waits, and the
+  # first, whose deadline is now the clock's next one, is still served by a release.
+  p = MockPGHandoff(1)
+  held = _saturate(p)
+  long = Threads.@spawn timed_out(p, 60)
+  @test _wait_until(() -> CP.pool_stats(p).waiting == 1)
+  @test timed_out(p, 0.2)
+  @test CP.pool_stats(p).waiting == 1 && !istaskdone(long)
+  CP.release_connection(p, pop!(held))
+  @test fetch(long) == false
+
+  # (b) The clock is set again after it fires: with nothing released, waiters that parked together with
+  # different deadlines all time out, and so does one that parks after the clock went off.
+  held2 = [held; CP.acquire_connection(p)]
+  waits = [Threads.@spawn timed_out(p, s) for s in (0.1, 0.3, 0.5, 0.3)]
+  @test all(fetch, waits)
+  @test timed_out(p, 0.1)
+
+  # (c) A served waiter leaves the clock set. A later waiter must not inherit its deadline.
+  first_ = Threads.@spawn timed_out(p, 0.4)
+  @test _wait_until(() -> CP.pool_stats(p).waiting == 1)
+  CP.release_connection(p, pop!(held2))
+  @test fetch(first_) == false
+  push!(held2, CP.acquire_connection(p))
+  second = Threads.@spawn timed_out(p, 60)
+  @test _wait_until(() -> CP.pool_stats(p).waiting == 1)
+  sleep(0.6)                                             # past the served waiter's deadline
+  @test !istaskdone(second) && CP.pool_stats(p).waiting == 1
+  foreach(c -> CP.release_connection(p, c), held2)
+  @test fetch(second) == false
+  @test CP.pool_stats(p).in_use == 0
+end
+
+@testset "a closed pool with no waiter leaves no timer pending (#1965)" begin
+  # A pending timer would keep the pool alive, and hold up a precompiling process, until it fired.
+  pool = CP.PostgresConnectionPool("host=mock"; pool_size = 1)
+  Base.lock(() -> CP._set_wait_clock!(pool, CP._monotonic_seconds() + 60), pool.lock)
+  timer = CP._wait_clock_for(pool).timer
+  @test isopen(timer)
+  CP.close_pool!(pool; drain_seconds = 0)
+  @test !isopen(timer) && CP._wait_clock_for(pool).timer === nothing
+end

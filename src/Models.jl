@@ -5066,6 +5066,22 @@ end
 function format_number_sql(value::Union{Missing, Nothing})
     return missing
 end
+# The text of the fewest digits, from 15 up, that reads back as the same `Float64` (`0.1`, where `%.17g` gives
+# `0.10000000000000001`): the decimal the caller wrote, for a value an engine stores or compares as an exact decimal. In
+# `%g`'s layout, as `format_number_sql`'s, so `1234567.89` gains no exponent. A whole number below 1e17
+# keeps `format_number_sql`'s digits: an integer column takes `1000000000000000`, not `1e+15`. From there up that text has
+# an exponent too, and 17 digits (`1e23` was `9.9999999999999992e+22`).
+function float_decimal_text(value::Float64)::String
+  isinteger(value) && abs(value) < 1e17 && return format_number_sql(value)
+  s = @sprintf("%.15g", value)
+  tryparse(Float64, s) === value && return s   # `nothing` where rounding passed the largest double
+  s = @sprintf("%.16g", value)
+  tryparse(Float64, s) === value && return s
+  return format_number_sql(value)
+end
+# A narrower float as the `Float64` its shortest text spells (`1.1f0` is 1.1, not its widened 1.100000023841858).
+float_decimal_value(value::Union{Float16, Float32})::Float64 = isfinite(value) ? parse(Float64, string(value)) : Float64(value)
+
 function format_number_sql(value::Union{Float16, Float32, Float64}) # TODO: @sprintf is necessary?
   # Use @sprintf to avoid scientific notation and ensure full precision
   return @sprintf("%.17g", value)

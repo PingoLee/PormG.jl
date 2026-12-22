@@ -2719,9 +2719,11 @@ else
         @test not_open(QB._checked_formatted, (T, String, String), "_checked_formatted_other")
       end
     end
-    # The same answer as the old body, which read the field inside it.
+    # The same answer as the old body, which read the field inside it. A float for a `DecimalField` is formatted from the
+    # text of the decimal it spells (`_written_decimal`).
     old_fs(f_meta, field, value, op, conn) = begin
       QB._refuse_collection(f_meta, field, value, op)
+      f_meta isa M.sDecimalField && (value = QB._written_decimal(value))
       formatted = try
         QB._write_formatter(f_meta, conn)(value)
       catch e
@@ -6329,7 +6331,7 @@ else
     # The field's formatter is called through the value walk (wall 2), never through its `Function` slot on the
     # untyped cell; the walk makes no dynamic call (its open arm is an `invoke`).
     QB = PormG.QueryBuilder
-    @test occursin("_depuration_format_at(model.fields[field].formatter, value)", body) && !occursin(".formatter(value)", body)
+    @test occursin("_depuration_format_at(model.fields[field].formatter, _written_value(model.fields[field], nothing, value))", body) && !occursin(".formatter(value)", body)
     @test _dynamic_calls(QB._depuration_format_at, (Any, Any)) == String[]
     # The refusals it raises take the cell unspecialized (wall 3). The pass's keyword body makes no dynamic call, and
     # neither do the two checks it hands a failing cell to, followed down: the expression refusal (its type name and

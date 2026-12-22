@@ -1638,6 +1638,30 @@ end
     end
 end
 
+@testset "A float written to a DecimalField is found by a filter on the same float" begin
+    # What: 0.1, 2.67 and `1.1f0` written to `price`, a DecimalField(max_digits = 10, decimal_places = 2), then a filter on
+    # the same value, alone, in an `@in` list beside an integer, and on a `Max` alias; and 0.1 beside the text "0.10".
+    # Expected: each finds its row on every engine, and the column holds the decimal the float spells. SQL: `"price" = $1`
+    # with the text `0.1`. Why: the filter bound `0.10000000000000001`, which PostgreSQL and MySQL compare exactly with a
+    # numeric, so it found nothing.
+    label = "decimal-float-text"
+    q() = M.Django_contract_scratch.objects.filter("label" => label)
+    q().exists() && q().delete()
+    try
+        for (value, spelled) in ((0.1, "0.1"), (2.67, "2.67"), (1.1f0, "1.1"), (Float16(0.5), "0.5"))
+            M.Django_contract_scratch.objects.create("label" => label, "price" => value)
+            @test q().filter("price" => value).count() == 1
+            @test q().filter("price" => spelled).count() == 1
+            @test q().filter("price__@in" => Any[value, 7]).count() == 1
+            @test length(q().values("label", "top" => Max("price")).filter("top" => value).list()) == 1
+            @test (q().values("price").list() |> first)[:price] == Decimals.decimal(spelled)
+            q().delete()
+        end
+    finally
+        q().exists() && q().delete()
+    end
+end
+
 @testset "An expression too wide for its DecimalField raises 22003 on every engine and writes nothing (#1330)" begin
     # What: `update("price" => Round(F("price") * 100_000_000, 2))` over 10.50 (1050000000.00, ten digits
     # before the point of a DecimalField(10, 2)) raises StatementError with sqlstate 22003 on every

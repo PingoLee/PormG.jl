@@ -306,7 +306,7 @@ _d648_parts(d) = (Int(d.s), d.c, Int(d.q))
         ("dec15",   _D648_D.Decimal(1, 999999999999999, -4), (1, 999999999999999, -4)),
         ("float",   1234567.89,                      (0, 123456789, -2)),        # was 1.23456789e6 in JSON
         ("whole",   14,                              (0, 14, 0)),                # stored as INTEGER
-        ("tenth",   0.1,                             (0, 1, -1)),                # bound as "%.17g" text
+        ("tenth",   0.1,                             (0, 1, -1)),                # bound as the text "0.1"
     ]
     for (label, value, _) in written
         D648.Amount.objects.create("label" => label, "v" => value)
@@ -426,4 +426,78 @@ end
     # Declared with no width: the computed number, a 15-digit Decimal on every row.
     @test bare["fit1276"] isa _D648_D.Decimal && _d648_parts(bare["fit1276"]) == (0, 123456789012345, -4)
     @test bare["unfit1276"] isa _D648_D.Decimal && _d648_parts(bare["unfit1276"]) == (0, 123456712345679, -8)
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# What: a `Float32` and a `Float16` written to a `DecimalField` by `create`, `update`, `bulk_insert` and
+#   `bulk_update`, then found by a filter on the same value, alone and in an `@in` list; and a `BigFloat` written.
+# Expected: the column holds the decimal the float's shortest text spells (`1.1f0` is 1.1), and the filter finds it. The
+#   stored text is read with SQL, since a PormG read rounds the value to the column's scale and hides the difference.
+# Why: the width check measured `1.1`, and the write bound the widened double, `1.1000000238418579`: SQLite stored 17
+#   digits in a column of four decimal places.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a narrow float in a DecimalField is the decimal it spells" begin
+    q(label) = D648.Amount.objects.filter("label" => label)
+    stored(label) = only(fetch(_D648_POOL, "SELECT CAST(v AS TEXT) AS v FROM dec648_amount WHERE label = '$(label)';")).v
+    D648.Amount.objects.create("label" => "f32", "v" => 1.1f0)
+    D648.Amount.objects.create("label" => "f16", "v" => Float16(0.1))
+    @test (stored("f32"), stored("f16")) == ("1.1", "0.1")
+    q("f16").update("v" => 2.3f0)
+    @test stored("f16") == "2.3"
+    bulk_insert(D648.Amount.objects, DataFrame(label = ["b32"], v = Float32[7.7]))
+    @test stored("b32") == "7.7"
+    bulk_update(D648.Amount.objects, DataFrame(label = ["b32"], v = Float32[8.8]); columns = ["v"], match_on = ["label"])
+    @test stored("b32") == "8.8"
+    @test q("f32").filter("v" => 1.1f0).count() == 1
+    @test q("f32").filter("v__@in" => Float32[1.1, 2.2]).count() == 1
+    # A list with an integer beside the float, and an alias over the column, compare with the same decimal.
+    @test q("f32").filter("v__@in" => Any[1.1f0, 2]).count() == 1
+    @test q("f32").filter("v__@nin" => Any[1.1f0, 2]).count() == 0
+    for x in (PormG.Functions.Max("v"), PormG.Functions.Coalesce("v", 0), PormG.Functions.Sum("v"))
+        @test length(q("f32").values("label", "x" => x).filter("x" => 1.1f0).list()) == 1
+        @test length(q("f32").values("label", "x" => x).filter("x__@in" => Any[1.1f0, 2]).list()) == 1
+    end
+    D648.Amount.objects.create("label" => "big", "v" => big"2.5")   # raised a MethodError
+    @test stored("big") == "2.5"
+    # A match key finds the row the same float wrote.
+    D648.Amount.objects.create("label" => "key", "v" => 3.3f0)
+    @test bulk_update(D648.Amount.objects, DataFrame(v = Float32[3.3], label = ["key2"]); columns = ["label"], match_on = ["v"]).count == 1
+    @test stored("key2") == "3.3"
+    # The refusal names the field at fault, not the `BigFloat` beside it.
+    e = try bulk_insert(D648.Amount.objects, DataFrame(v = [big"2.5"], label = ["x"^41])); nothing catch err; err end
+    @test e isa PormG.InvalidValueError && occursin("label", sprint(showerror, e))
+    e = try bulk_insert(D648.Amount.objects, DataFrame(v = [NaN], label = ["nan"])); nothing catch err; err end
+    @test e isa PormG.InvalidValueError && occursin("non-finite", sprint(showerror, e))
+    D648.Amount.objects.filter("label__@in" => ["f32", "f16", "big", "b32", "key2"]).delete()
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# What: the text a `Float64` binds in a write to a `DecimalField` and in a filter, and what a `Decimal` and a `FloatField`
+#   bind.
+# Expected: the short text that is the same double (`0.1`); a whole number with no `.0`; a `Decimal` as itself, however
+#   wide; a `FloatField`'s write as before, and its narrow float in a filter at the widened double the column holds.
+# Why: `%.17g` gave `0.10000000000000001`. PostgreSQL and MySQL compare a `numeric` exactly, so `filter("v" => 0.1)`
+#   found no row although `create("v" => 0.1)` had stored 0.1000.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a Float64 against a decimal binds its shortest text" begin
+    params(q) = q.list(show_query = :params)
+    @test params(D648.Amount.objects.filter("v" => 0.1)) == Any["0.1"]
+    # A whole number against an integer column keeps its digits: PostgreSQL's bigint takes no `1e+15`.
+    @test params(D648.Amount.objects.filter("id" => 1e15)) == Any["1000000000000000"]
+    @test params(D648.Amount.objects.filter("id__@in" => [1e15, 2.0])) == Any["1000000000000000", "2"]
+    txt = Models.float_decimal_text
+    @test (txt(0.1), txt(1234567.89), txt(-2.675)) == ("0.1", "1234567.89", "-2.675")
+    @test (txt(3.0), txt(-0.0), txt(1e15), txt(2.0^53)) == ("3", "-0", "1000000000000000", "9007199254740992")
+    @test (txt(1e17), txt(1e23)) == ("1e+17", "1e+23")
+    for v in (0.1, 1 / 3, 1e23, 5e-324, 1.7976931348623157e308, 1e22, -2.675, nextfloat(1.0))
+        @test parse(Float64, txt(v)) === v
+    end
+    @test D648.Amount.objects.create("label" => "x", "v" => 0.1; show_query = :params) == Any["x", "0.1"]
+    wide = _D648_D.Decimal(0, 1, 400)
+    @test params(D648.Amount.objects.filter("v" => wide)) == Any[Models.format_number_sql(wide)]
+    Lap = Models.Model("dec648_lap"; id = Models.IDField(), gap = Models.FloatField())
+    Lap.connect_key = _D648_KEY
+    @test params(Lap.objects.filter("gap" => 0.1)) == Any["0.1"]
+    @test params(Lap.objects.filter("gap" => 1.1f0)) == Any["1.1000000238418579"]
+    @test Lap.objects.create("gap" => 0.1; show_query = :params) == Any["0.10000000000000001"]
 end

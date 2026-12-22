@@ -633,7 +633,10 @@ end
   formatter isa typeof(Models.format_number_sql) && _refuse_unformattable_number(value)
   value isa String && return _apply_lookup_formatter(formatter, value, ranged)
   value isa Int64 && return _apply_lookup_formatter(formatter, value, ranged)
-  value isa Float64 && return _apply_lookup_formatter(formatter, value, ranged)
+  # A `Float64` against a number binds its short text: the same double to a float column, and to a decimal, which
+  # PostgreSQL and MySQL compare exactly, the number the caller wrote (`0.1` found no row holding 0.100).
+  value isa Float64 && return formatter isa typeof(Models.format_number_sql) ? Models.float_decimal_text(value) :
+                              _apply_lookup_formatter(formatter, value, ranged)
   value isa Bool && return _apply_lookup_formatter(formatter, value, ranged)
   value isa SubString{String} && return _apply_lookup_formatter(formatter, value, ranged)
   value isa Dates.Date && return _apply_lookup_formatter(formatter, value, ranged)
@@ -804,12 +807,29 @@ _guarded_format(@nospecialize(formatter), @nospecialize(values), operator::Abstr
 _guarded_format(@nospecialize(formatter), @nospecialize(values), operator::AbstractString, @nospecialize(label),
                 @nospecialize(type_label), @nospecialize(conn::Union{Nothing,_SQLEngine}); subject::AbstractString = "field") =
   try
+    type_label == "DECIMAL" && (values = _decimal_filter_values(values))
     formatted = _format_filter_value(formatter, values, operator)
     conn !== nothing && formatter === Models.format_duration_sql && _check_filter_duration(conn, formatted)
     formatted
   catch e
     _locate_filter_refusal(e, label, type_label; subject = subject)
   end
+
+# A `Float32` or `Float16` compared with a decimal is the `Float64` a write of it stores (`_written_decimal`), alone or in
+# a list of any element type; every other value is returned as it is. Compared with a float column it stays the widened
+# double that column holds, so this runs only where the other side is a decimal: a `DecimalField` (`_guarded_format`) or
+# an alias over one (`_resolve_having_filter_value`).
+function _decimal_filter_values(@nospecialize(values))
+  values isa Union{Float16,Float32} && return Models.float_decimal_value(values)
+  values isa Union{String,Number,Vector{Float64},Vector{Int64},Vector{String}} && return values
+  values isa Vector{Any} && return _decimal_filter_list(values)
+  values isa AbstractArray && return _decimal_filter_list_other(values)
+  return values
+end
+_decimal_filter_list(values::AbstractArray) =
+  any(v -> v isa Union{Float16,Float32}, values) ?
+    Any[v isa Union{Float16,Float32} ? Models.float_decimal_value(v) : v for v in values] : values
+@noinline _decimal_filter_list_other(@nospecialize(values)) = _decimal_filter_list(values)
 
 # #576: the type label for a site that has a formatter but no `PormGField` to read `.type` off.
 # Every read-path coercion helper is named `format_<t>_sql` in `Models`, so what the value has to

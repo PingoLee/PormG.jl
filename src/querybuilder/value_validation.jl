@@ -638,8 +638,21 @@ _write_formatter(f_meta, ::Nothing) = f_meta.formatter
 # #1877: the value a write formats on `conn`. A `DurationField` duration takes the backend's rule first
 # (`_written_duration`, `value_repr.jl`): on PostgreSQL the period table, which refuses a sub-microsecond count the server
 # would round silently. The formatter stays the field's own, so the formatter walk keeps calling it statically.
-_written_value(f_meta, conn, @nospecialize(value)) = f_meta isa Models.sDurationField ? _written_duration(conn, value) : value
-_written_value(f_meta, ::Nothing, @nospecialize(value)) = value
+_written_value(f_meta, conn, @nospecialize(value)) =
+  f_meta isa Models.sDurationField ? _written_duration(conn, value) :
+  f_meta isa Models.sDecimalField ? _written_decimal(value) : value
+_written_value(f_meta, ::Nothing, @nospecialize(value)) = f_meta isa Models.sDecimalField ? _written_decimal(value) : value
+# A float written to a `DecimalField` is the decimal its shortest text spells, which is what the width check measured
+# (`_normalized_numeric_string`). `1.1f0` passed that check as `1.1` and was bound as its widened double,
+# `1.1000000238418579`, which SQLite stored whole in a column of three decimal places. Not every `AbstractFloat`: a
+# `Decimals.Decimal` is one, and binds itself. NaN and the infinities pass as they are, to the check that refuses them.
+function _written_decimal(@nospecialize(value))
+  value isa Union{Float16,Float32,Float64} && !isfinite(value) && return value
+  value isa Float64 && return Models.float_decimal_text(value)
+  value isa Union{Float16,Float32} && return Models.float_decimal_text(Models.float_decimal_value(value))
+  value isa BigFloat && return string(value)
+  return value
+end
 
 # Every expression `update` writes into its SET clause as SQL (#1320): an `F` expression, a function,
 # a joined-copy or CTE column and a scalar `Subquery`. `Value(x)` is not one: it wraps a literal, and

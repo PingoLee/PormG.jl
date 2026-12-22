@@ -217,6 +217,11 @@ release, `test/performance/app_workload_check.jl` (its header says how to run it
 whose workload calls `PormG.precompile_queries` still gets its first query under a second with HTTP and DataFrames
 loaded (#1958).
 
+**Pool throughput.** A change to how the pool hands out connections reports statements per second and
+the wait for a connection, base against branch, from `test/performance/pool_contention.jl` (#1965; its
+header lists the cells and options). It needs a scratch PostgreSQL database whose name contains `perf` or
+`trim`, and enough `max_connections` for the largest ceiling measured.
+
 **Compat floors.** The `Floor resolve` workflow (`.github/workflows/floor-resolve.yml`) resolves
 every `[compat]` range at its minimum and runs the unit suite there (#574). It runs when a release is
 cut, on a version tag push, not on pull requests. A change to a `[compat]` range, or a new call into a

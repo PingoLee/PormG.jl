@@ -863,7 +863,8 @@ end
 #   their total stays under a reviewed ceiling (10,941 measured on Julia 1.13.4 with Postgres.jl 2.6.0 and SQLite.jl
 #   1.11.0, where main before #1853's cuts gave 11,086; the ceiling leaves room for dependency releases). Julia 1.13.5
 #   alone moved it: on one commit and one Manifest, 11,273 on 1.13.4 and 12,637 on 1.13.5, past the first ceiling of
-#   12,000 (2026-12-10); the ceiling is 14,000 since.
+#   12,000 (2026-12-10); the ceiling was 14,000 from then. #1969 compiled `ensure_table!` in the SQLite workload, which
+#   added 694 (13,384 → 14,078 on Julia 1.13.5, 2026-12-21); the ceiling is 15,500 since.
 # Why: a second driver's load invalidated code in PormG's image, so a process with SQLite and Postgres.jl recompiled
 #   the typed build and read chains at its first query (#1853: 27 s for the first typed read). Each cut site called a
 #   Base or dependency method on a value whose type inference could not name, which a driver's dependency extends
@@ -918,9 +919,11 @@ end
     @test filter(p -> p.second != 0, sites) == Dict{String,Int}()
     # A floor, so a probe that collects nothing (a changed SnoopCompileCore result) fails instead of passing. The
     # ceiling is coarse on purpose: CI resolves the integration environment afresh, and a dependency or Julia release
-    # moves the total (Julia 1.13.5 alone added 1,364); the six sites above are the pin. The total is printed, so a
-    # red run says how far it moved.
-    @test (length(total) == 1 && 5_000 <= total[1] <= 14_000) ||
+    # moves the total (Julia 1.13.5 alone added 1,364); the six sites above are the pin. More code compiled ahead in
+    # `PormGSQLiteExt` moves it too: #1969's `ensure_table!` in that workload added 694 (13,384 → 14,078 locally,
+    # Julia 1.13.5), the SQLite DDL render chain, which Postgres.jl's load discards but which was not compiled at all
+    # before. The total is printed, so a red run says how far it moved.
+    @test (length(total) == 1 && 5_000 <= total[1] <= 15_500) ||
           (@info "the invalidation total left its window" total; false)
   end
 end

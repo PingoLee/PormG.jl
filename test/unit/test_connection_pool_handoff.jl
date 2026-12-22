@@ -639,3 +639,37 @@ end
   CP.close_pool!(pool; drain_seconds = 0)
   @test !isopen(timer) && CP._wait_clock_for(pool).timer === nothing
 end
+
+@testset "a busy thread does not hold up the other waiters' deadlines (#1965)" begin
+  # What: an `@async` caller sets the clock, then its thread computes without yielding past the deadline.
+  # A waiter on another thread still times out meanwhile.
+  # Why: a Timer's callback runs, by default, on the thread of the `@async` task that created it. With one
+  # clock per pool that thread would hold every waiter's deadline, not only its own caller's.
+  if Threads.nthreads(:default) < 2
+    @test_skip "needs two threads"
+  else
+    p = MockPGHandoff(1)
+    held = _saturate(p)
+    timeout_at(s) = try
+      CP.release_connection(p, CP.acquire_connection(p; timeout_seconds = s)); Inf
+    catch e
+      e isa PormG.PoolTimeoutError || rethrow()
+      time()
+    end
+    busy_until = Ref(0.0)
+    busy = Threads.@spawn begin
+      setter = @async timeout_at(0.3)
+      yield()                                            # `setter` parks and sets the clock
+      while CP.pool_stats(p).waiting == 0; yield(); end
+      busy_until[] = time() + 1.5
+      while time() < busy_until[]; end                   # this thread does not yield again until then
+      fetch(setter)
+    end
+    @test _wait_until(() -> CP.pool_stats(p).waiting == 1)
+    other = Threads.@spawn timeout_at(0.3)
+    @test fetch(other) < busy_until[]
+    @test isfinite(fetch(busy))
+    foreach(c -> CP.release_connection(p, c), held)
+    @test CP.pool_stats(p).in_use == 0
+  end
+end

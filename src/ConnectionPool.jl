@@ -926,10 +926,11 @@ _handle_renew(pool, conn, read_only::Bool) = backend_renew_connection(pool, conn
 # (that lock IS the compare-and-set). `mode` types the waiter for SQLite split pools (:any on PG).
 # A handoff delivers `(slot, handle)` — the handle the slot held at handoff time, or `nothing`
 # for a slot emptied first — and acquire branch A re-checks that pair under the lock before it
-# trusts the slot (#584); the clock delivers `sentinel` once `wake_at` (seconds, `time_ns`'s clock) has
-# passed: `_POOL_WAIT_TIMEOUT`, or `_POOL_WAIT_RETRY` for a waiter that parked after a failed connect (#1518). `retry` records that last case: such a waiter
-# paces its own connect attempts, so a slot freed by ANOTHER caller's failed connect is not handed to
-# it (`_handoff_or_free!(…; skip_retry = true)`, #1540).
+# trusts the slot (#584); the clock delivers `sentinel` once `wake_at` (seconds on `time_ns`'s clock)
+# has passed: `_POOL_WAIT_TIMEOUT`, or `_POOL_WAIT_RETRY` for a waiter that parked after a failed
+# connect (#1518). `retry` records that last case: such a waiter paces its own connect attempts, so a
+# slot freed by ANOTHER caller's failed connect is not handed to it
+# (`_handoff_or_free!(…; skip_retry = true)`, #1540).
 mutable struct PoolWaiter
   mode::Symbol
   chan::Channel{Any}
@@ -1149,24 +1150,28 @@ function _set_wait_clock!(pool, at::Float64)
     close(armed)
   end
   clock.due = at
-  clock.timer = Timer(t -> _wake_due_waiters!(pool, clock, t), max(at - _monotonic_seconds(), 0.0))
+  # `spawn = true`: by default the callback runs on the thread of a sticky (`@async`) caller, and that
+  # thread being busy would hold up every waiter's deadline, not only that caller's.
+  clock.timer = Timer(t -> _wake_due_waiters!(pool, clock, t), max(at - _monotonic_seconds(), 0.0); spawn = true)
   return nothing
 end
 
 # The clock fired: wake every waiter whose time has come, then set it for the earliest one left. A Timer
 # that was replaced by an earlier one may still get here, and does nothing.
 function _wake_due_waiters!(pool, clock::_WaitClock, fired::Timer)
-  Base.lock(pool.lock) do
-    clock.timer === fired || return nothing
-    clock.timer = nothing
-    now = _monotonic_seconds()
-    ws = _waiters_for(pool)
-    for w in filter(w -> w.wake_at <= now, ws)          # a copy: waking a waiter removes it from `ws`
-      _pool_wait_timeout!(pool, w, w.sentinel)
+  disable_sigint() do                                  # a Ctrl-C half-way would leave the rest with no clock
+    Base.lock(pool.lock) do
+      clock.timer === fired || return nothing
+      clock.timer = nothing
+      now = _monotonic_seconds()
+      ws = _waiters_for(pool)
+      for w in filter(w -> w.wake_at <= now, ws)       # a copy: waking a waiter removes it from `ws`
+        _pool_wait_timeout!(pool, w, w.sentinel)
+      end
+      next = minimum(w -> w.wake_at, ws; init = Inf)
+      isfinite(next) && _set_wait_clock!(pool, next)
+      return nothing
     end
-    next = minimum(w -> w.wake_at, ws; init = Inf)
-    isfinite(next) && _set_wait_clock!(pool, next)
-    return nothing
   end
   return nothing
 end
@@ -1175,7 +1180,8 @@ end
 # alive, and a precompiling process waiting, until it fired.
 function _stop_idle_wait_clock!(pool)
   Base.lock(pool.lock) do
-    clock = _wait_clock_for(pool)
+    clock = Base.lock(() -> get(_POOL_WAIT_CLOCKS, pool, nothing), _POOL_WAITERS_LOCK)
+    clock === nothing && return nothing                # nobody has waited on this pool
     armed = clock.timer
     if armed !== nothing && isempty(_waiters_for(pool))
       close(armed)
@@ -2273,7 +2279,8 @@ function _acquire_connection!(pool::Union{PormGPostgres, PormGMySQL}, owned::_Ow
       # Enqueue happens in the SAME locked section as the "no capacity" check, so a concurrent
       # release can't slip a wakeup in between (no lost wakeup). Two reasons to be here: every slot
       # is leased (`:wait` — a release will wake us), or a connect just failed while the pool had
-      # room (`:wait_retry` — also woken by a release, but the clock wakes it to retry the connect, #1518).
+      # room (`:wait_retry` — also woken by a release, but the clock wakes it to retry the connect,
+      # #1518).
       if scan_budget_spent || time() >= deadline
         return (:timeout, nothing)
       end

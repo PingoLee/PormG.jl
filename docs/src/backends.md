@@ -107,7 +107,7 @@ First call in a fresh process, in seconds (median of 3, measured on 2026-12-21 w
 | A typed read, `list(T)` | 1.37 | 1.29 | 30.0 |
 | A bulk update, `bulk_update` | 0.06 | 0.29 | 31.1 |
 
-The two-driver column was 19.6 s and 22.1 s on Julia 1.13.4 (2026-12-11), and Julia 1.13.5 raised it. Run again on Julia 1.13.4 with these same packages, it is 19.7 s and 22.0 s. On 1.13.5 about as much code is invalidated (3% more), and compiling it again takes about 1.5 times as long. The one-driver columns did not change ([#1853](https://github.com/PingoLee/PormG.jl/issues/1853)).
+The two-driver column was 19.6 s and 22.1 s on Julia 1.13.4 (2026-12-11), and Julia 1.13.5 raised it. Run again on Julia 1.13.4 with these same packages, it is 19.7 s and 22.0 s. The rise is a correction in Julia, not slower compilation: earlier 1.13 releases could leave compiled code in use after a change that should have invalidated it, and 1.13.5 fixed that ([JuliaLang/julia#64702](https://github.com/JuliaLang/julia/pull/64702)). The first typed read now compiles 1.78 times as many method instances (6,437 instead of 3,625), at about the same cost each. The one-driver columns did not change ([#1853](https://github.com/PingoLee/PormG.jl/issues/1853)).
 
 Only first calls pay this, once per process: in the same measurement, the second call of each query took about two milliseconds or less in every column. It matters most for short-lived processes, such as test runs, scripts and command-line tools, and for the first requests a server answers after it starts. The pair measured is SQLite with Postgres.jl; the mechanism is the same for any two drivers.
 

@@ -189,7 +189,9 @@ function _precompile_workload(shapes::F, adapter::Symbol, server_version::Union{
         entry = _precompile_offline_entry(key, adapter, version)
         config[key] = entry
         Models.set_models(set; key = key)
-        return shapes(key, Driver, Race, Result)
+        renders = shapes(key, Driver, Race, Result)
+        _WORKLOAD_RUNS[] += 1
+        return renders
     finally
         delete!(Models.REGISTERED_MODULES, _WorkloadModels)
         delete!(Models.REGISTERED_SETS, _WorkloadModels)
@@ -207,6 +209,13 @@ end
 const _WORKLOAD_KEY = "__pormg_precompile_workload__"
 const _WORKLOAD_SQLITE_VERSION = 3_045_000   # what `:sqlite` renders for when the caller names no version
 module _WorkloadModels end
+
+# How many runs of `_precompile_workload` have rendered their shapes and returned (#1984). A unit test reads it
+# to see that each public `precompile_workload` call reaches the body: the public call's other effects (it returns
+# `nothing`, leaves `config` as found, refuses bad arguments) are the same when it skips the body. Private; a run
+# that throws adds nothing, and like the rest of the call it assumes one task at a time. A run while an image is
+# built leaves its count in that image, so a reader compares two readings, never a reading against zero.
+const _WORKLOAD_RUNS = Base.RefValue{Int}(0)
 
 # `register_offline`'s entry (`Configuration._offline_settings`), without its refusal while an image is
 # written (#1606): that refusal keeps a loaded configuration's credentials out of the image, and this entry

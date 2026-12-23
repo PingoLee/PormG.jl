@@ -20,7 +20,7 @@ using Test
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 using PormG
 using PormG.QueryBuilder: F, Q, Qor, Count, Sum, Max
-using PormG.Functions: Avg, Cast, Value
+using PormG.Functions: Avg, Cast, Coalesce, Upper, Value
 using Dates
 using Decimals: Decimal
 
@@ -47,7 +47,8 @@ end
 const _HVMX_R = HvmxModels.Hvmx_race
 const _HVMX_ENGINES = (:postgres => HvmxMockPg(), :sqlite => HvmxMockSl(), :mysql => HvmxMockMy())
 
-# The aliases: an aggregate of each read kind, a text aggregate, a row expression, a cast and a literal.
+# The aliases: an aggregate of each read kind, a text aggregate, a row expression, a function that binds a value, one
+# that binds none, a cast over an aggregate and a literal.
 const _HVMX_ALIASES = (
   "n"  => () -> Count("raceid"),
   "s"  => () -> Sum("round"),
@@ -55,6 +56,8 @@ const _HVMX_ALIASES = (
   "mx" => () -> Max("date"),
   "mn" => () -> Max("name"),
   "r1" => () -> F("round") + 1,
+  "co" => () -> Coalesce("points", 0),
+  "up" => () -> Upper("name"),
   "ct" => () -> Cast(Count("raceid"), "text"),
   "v"  => () -> Value(3),
 )

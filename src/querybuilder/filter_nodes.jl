@@ -1117,8 +1117,8 @@ end
 # polarity itself, because it binds nothing. Since #972 the transform arms bind through the same
 # helper (`_bind_transform_value`), so `@range` and `@isnull` after a transform reach these arms
 # too. `expression` is the caller's explicit licence to put a call under `IS NULL`, which `ISNULL`
-# otherwise refuses (#197): the alias branch passes it for an aggregate projection (#654) and the
-# WHERE path for a transform column (#972). It is never inferred from the column text.
+# otherwise refuses (#197): the alias branch passes it for an aggregate projection (#654) or a computed
+# row-level one (#1993), and the WHERE path for a transform column (#972). It is never inferred from the column text.
 function _render_predicate(column::AbstractString, operator::AbstractString, placeholders,
                            instruc::SQLInstruction; expression::Bool = false)::String
   if operator in ["=", ">", "<", ">=", "<=", "<>", "!="]
@@ -1982,7 +1982,9 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
       # their `Concat` node carries no formatter. They take the same `ISNULL` licence as the other
       # transform columns (#972), granted from the node and never from the text: only a label
       # built NULL-propagating (`Y_Q` / `Y_QUAD`) is NULL exactly when its date is.
-      transform_lhs = _is_null_propagating_label(col)
+      # #1993: a `When` condition on a computed alias takes the licence the alias's own filter takes.
+      transform_lhs = _is_null_propagating_label(col) ||
+                      (alias_key !== nothing && _alias_takes_isnull(alias_key, instruc))
     elseif v.operator in ("BETWEEN", "NOT BETWEEN")
       # #467: both operands format in ONE guard and neither binds until both succeed — the
       # iterable-lookup arm of `_format_filter_value` is what does that now.

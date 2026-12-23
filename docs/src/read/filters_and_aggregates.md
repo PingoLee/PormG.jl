@@ -1620,6 +1620,25 @@ WHERE "Tb_2"."year" = $1 AND ("Tb"."grid" - "Tb"."positionorder") >= $2
 When a query projects both kinds, one `filter(...)` call splits the same way: the row alias goes to
 `WHERE` and the aggregate alias to `HAVING`.
 
+`@isnull` tests the whole expression for `NULL`, as Django's `isnull` does on an annotation. It works over
+arithmetic, a function (`Coalesce`, `Upper`, …), a `Case` or a scalar `Subquery`:
+
+```julia
+# 2010 results with no classified position, so no places gained to compute
+query = M.Result.objects
+query.filter("raceid__year" => 2010)
+query.values("resultid", "gained" => F("grid") - F("position"))
+query.filter("gained__@isnull" => true)
+```
+
+```sql
+WHERE "Tb_1"."year" = $1 AND ("Tb"."grid" - "Tb"."position") IS NULL
+```
+
+An expression built over an aggregate, such as `Sum("points") / 7`, still raises `FilterError`: test the bare `Sum`
+instead (see
+[Which Lookups Work on an Aggregate Alias](#Which-Lookups-Work-on-an-Aggregate-Alias)).
+
 ### How an Alias Filter's Value Is Typed
 
 A filter on an alias checks its value against the type of what the alias projects. The rule is the

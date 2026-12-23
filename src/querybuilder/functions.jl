@@ -2412,7 +2412,8 @@ function ISNULL(v::AbstractString, value::Bool; expression::Bool = false)
   # `v` is the rendered column text (#602: `AbstractString`, so a non-`String` spelling dispatches).
   # `expression`: the caller's licence for a column whose rendered text is a call by construction.
   # The HAVING alias branch passes it for a `Max`/`Min`/`Sum`/`Avg` projection (#654) —
-  # `MAX("Tb"."name") IS NULL` is meaningful there (every value in the group is NULL) — and the WHERE
+  # `MAX("Tb"."name") IS NULL` is meaningful there (every value in the group is NULL) — and for a computed
+  # row-level projection (#1993, `_alias_takes_isnull`), and the WHERE
   # path for a transform column (#972), `EXTRACT(YEAR FROM "Tb"."date") IS NULL`. Named `aggregate`
   # until #972 gave it a second, non-aggregate caller. The caller decides from the node, never from
   # the text, so the refusal below is unchanged for every other column.

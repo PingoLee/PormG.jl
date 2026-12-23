@@ -1299,6 +1299,13 @@ start = Time(14, 0, 0, 123, 456, 789)
 M.Race.objects.filter("raceid" => 1).update("time" => trunc(start, Microsecond))   # 14:00:00.123456
 ```
 
+`typemax(Time)` is `23:59:59.999999999`, so as an end-of-day bound (`"time__@lte" => typemax(Time)`, or the upper end of
+`@range`) it is refused on PostgreSQL and MySQL, where it worked before #2005. Use `trunc(typemax(Time), Microsecond)`:
+
+```julia
+M.Race.objects.filter("time__@range" => (Time(18), trunc(typemax(Time), Microsecond))).count()   # from 18:00 to the end of the day
+```
+
 On SQLite the stored text reads back as the `Time` that was written, every fraction digit included:
 `Time(9, 30, 0, 123, 456)` is stored as `09:30:00.123456` and read as `Time(9, 30, 0, 123, 456)`, also by a
 typed read (`list(T)` with a `Time` field). A stored text that is no time of day comes back as it is.

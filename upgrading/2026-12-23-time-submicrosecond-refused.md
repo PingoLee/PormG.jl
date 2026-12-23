@@ -16,6 +16,7 @@ midnight the column held `24:00:00`, which a Julia `Time` cannot hold, so every 
 | `create("time" => Time(23, 59, 59, 999, 999, 500), …)` | a read error (`StatementError`, or `ArgumentError` under LibPQ) | `InvalidValueError` naming `time` |
 | a write of `Time(10, 20, 30, 123, 456, 700)` | stored `10:20:30.123457` | `InvalidValueError` |
 | `filter("time" => Time(10, 20, 30, 123, 456, 100))`, `@in`, `@range`, `F("time") == …` | matched the rows holding `10:20:30.123456` | `InvalidValueError` |
+| `filter("time__@lte" => typemax(Time))`, or `typemax(Time)` as the upper end of `@range` | worked as an end-of-day bound | `InvalidValueError` |
 | `Value(Time(10, 20, 30, 123, 456, 700))` | rounded on PostgreSQL, cut to microseconds on MySQL | `InvalidValueError` |
 | `TimeField(default = Time(9, 30, 0, 0, 0, 1))` | rounded | `InvalidValueError` when a row takes it or a migration writes it |
 
@@ -25,10 +26,11 @@ expression produces (the operand of a `Cast` or a `Coalesce`, a `Case` branch) i
 ### How to find the calls to migrate
 
 `Time(now())` is whole milliseconds and is not affected. Look for a time built from nanoseconds, by a `Nanosecond`, by
-`time_ns()` or by the sixth argument of `Time(…)`, and for a time string of more than six fraction digits:
+`time_ns()` or by the sixth argument of `Time(…)`, for `typemax(Time)`, which is `23:59:59.999999999`, and for a time string
+of more than six fraction digits:
 
 ```
-grep -rnE "Nanosecond|time_ns\(|Time\(([^,()]+,){5}|:[0-9]{1,2}[.,][0-9]{7,9}" --include=*.jl .
+grep -rnE "Nanosecond|time_ns\(|typemax\(Time\)|Time\(([^,()]+,){5}|:[0-9]{1,2}[.,][0-9]{7,9}" --include=*.jl .
 ```
 
 ### Migrate your app
@@ -40,4 +42,16 @@ Cut the time to microseconds yourself:
 M.Race.objects.filter("raceid" => 1).update("time" => start)
 # after
 M.Race.objects.filter("raceid" => 1).update("time" => trunc(start, Microsecond))
+```
+
+The same for an end-of-day bound. `typemax(Time)` worked there on PostgreSQL and MySQL;
+`trunc(typemax(Time), Microsecond)` is `23:59:59.999999`, the last time either column keeps:
+
+```julia
+# before
+M.Race.objects.filter("time__@lte" => typemax(Time))
+M.Race.objects.filter("time__@range" => (Time(18), typemax(Time)))
+# after
+M.Race.objects.filter("time__@lte" => trunc(typemax(Time), Microsecond))
+M.Race.objects.filter("time__@range" => (Time(18), trunc(typemax(Time), Microsecond)))
 ```

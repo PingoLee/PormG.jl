@@ -363,6 +363,9 @@ end
 function add_parameter!(pq::PormGPostgresParam, value::AbstractArray; contains::Bool=false, operator::String="", sql_type::Union{Nothing,String}=nothing)
   contains && (throw(FilterError("Contains option is not supported for array parameters")))
   pq.parameter_count += 1
+  # #2005: a list holding a `Time` is refused where the server would round one. Asked first, while `value` still has its
+  # own type: the two arms below may replace it, and after them `any` is a run-time call a trimmed image does not hold.
+  any(v -> v isa Dates.Time, value) && _pg_written_time(value)
   # #466: a membership list over a BinaryField arrives as `PormGBytes` elements (the formatter maps
   # per element, #411), and LibPQ's array renderer would `show` the wrapper into the literal. Unwrap
   # to the scalar arm's hex text; `= ANY($N)` infers `bytea[]` from the column. Any other list is
@@ -385,6 +388,7 @@ function add_parameter!(pq::PormGPostgresParam, value; contains::Bool=false, ope
   pq.parameter_count += 1
   # #1877: a duration is pushed in a unit PostgreSQL's interval input takes (`_pg_interval_period`, the one table):
   # `Quarter(1)` as `Month(3)`, an exact `Nanosecond` as microseconds; an inexact one is refused here.
+  value isa Dates.Time && _pg_written_time(value)   # #2005: a `Value(Time(…))` literal, refused where the server would round it
   _push_parameter!(pq, value isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(value) : value)
   return "\$$(pq.parameter_count)$(_postgres_parameter_cast(sql_type))"  # PostgreSQL style
 end
@@ -531,6 +535,11 @@ _mysql_collect_value(v::UUIDs.UUID) = Models.format_uuid_sql(v)
 # #1130: a duration is the microseconds a `DurationField` stores there (MySQL.jl binds no `Period`), so
 # a literal (`Value(Hour(1))`) binds as the count the column it meets holds.
 _mysql_collect_value(v::Union{Dates.Period,Dates.CompoundPeriod}) = Dialect._format_mysql_duration(v)
+# #2005: a literal time (`Value(Time(…))`); a column's own values are text by here, checked where they are formatted.
+function _mysql_collect_value(v::Dates.Time)::Dates.Time
+  Models._submicrosecond_time(v) && Models._refuse_submicrosecond_time("MySQL")
+  return v
+end
 _mysql_collect_value(v) = v
 
 # #903: a scalar `Sockets.IPAddr` literal — `Value(ip"…")`, a `Value` operand, a `Case` branch — binds

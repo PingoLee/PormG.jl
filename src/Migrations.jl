@@ -22,7 +22,7 @@ import PormG.ConnectionPool: _cancel_abandoned_statement!
 # before BEGIN, and asserts the suspension took. Both must be on this list — an export from
 # ConnectionPool alone is an UndefVarError here, and only the migration path would hit it.
 import PormG.ConnectionPool: acquire_connection, _assert_foreign_keys_suspended
-import PormG.ConnectionPool: run_in_transaction   # #740: `run_once`'s transactional step
+import PormG.ConnectionPool: run_in_transaction, _refuse_ended_transaction   # #740: `run_once`'s transactional step
 import PormG.Configuration
 import PormG.Configuration: get_settings
 using Logging

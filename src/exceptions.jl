@@ -590,16 +590,26 @@ function Base.show(io::IO, e::DatabaseError)
 end
 
 """
-    TransactionError(msg) <: PormGError
+    TransactionError(msg; cause = nothing) <: PormGError
 
-The transaction API was used in a way that cannot work — `atomic(durable=true)` or
+A transaction block could not do what its caller would assume. Two groups:
+
+**Misuse, refused before any statement is sent**: `atomic(durable=true)` or
 [`without_foreign_keys`](@ref PormG.ConnectionPool.without_foreign_keys) nested inside an open
 transaction on the same database, or an operation on a model bound to one connection attempted
 while a transaction is open on another.
 
-Not a [`DatabaseError`](@ref): nothing was sent, and the database is not involved. Every case is
-caught before any statement is issued. A deadlock or a rollback the *server* forces is an
-[`OperationalError`](@ref) instead.
+**A block that caught a database error and returned, after the server had rolled its transaction
+back** (#2003), raised at the end of the outermost block. On PostgreSQL any failed statement does that, and none
+of the block's writes was kept. On MySQL a deadlock does, or a full lock table: the writes sent before it were not
+kept, and once PormG has seen that error, the next statement of the block and the end of a nested block raise this
+one too, instead of letting a statement commit by itself. `cause` holds the [`DatabaseError`](@ref) that made the
+server roll back, or `nothing` when PormG saw none: the deadlock on MySQL, and on PostgreSQL the last error before
+the refusals (SQLSTATE `25P02`) that follow it. On PostgreSQL, put the statement that may fail in an `atomic` block
+of its own; on MySQL, let the deadlock leave the block and run the block again.
+
+Not a [`DatabaseError`](@ref): the server's own error was the one the block caught. A deadlock or a
+forced rollback that is *not* caught leaves the block as an [`OperationalError`](@ref).
 
 Introduced in #268 so the two checks stop reporting as unrelated types (`QueryBuildError` said
 "query shape" for what is a transaction-nesting mistake; `InvalidConfigurationError` said "your
@@ -607,7 +617,8 @@ config is wrong" when the config was fine and the call pattern was not).
 """
 struct TransactionError <: PormGError
   msg::String
-  TransactionError(msg::AbstractString) = new(_emsg(msg))
+  cause::Union{Nothing, IntegrityError, OperationalError, StatementError}
+  TransactionError(msg::AbstractString; cause = nothing) = new(_emsg(msg), cause)
 end
 
 # ── Schema, configuration and migration errors (#239) ───────────────────────

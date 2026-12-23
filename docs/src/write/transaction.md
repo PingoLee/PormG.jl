@@ -440,14 +440,40 @@ q.filter("raceid" => 1)
 
 !!! warning "Catching an exception inside the block cancels the rollback"
     PormG rolls back when an exception **escapes** the `run_in_transaction` block — the rollback
-    lives in that function's `catch`. If an inner `try`/`catch` swallows the error, the block
-    returns normally, and what is kept depends on the error:
+    lives in that function's `catch`. If an inner `try`/`catch` swallows the error, the block goes
+    on, and what is kept depends on the error:
 
     - **An error of your own, or one PormG raises before it sends the statement**: the transaction
       **commits**, including the writes that came before the failure.
-    - **An error from the database**: SQLite and MySQL commit the earlier writes. PostgreSQL has
-      already aborted the transaction, so **nothing is kept, and the block still returns
-      normally**.
+    - **An error from the database, on PostgreSQL**: any failed statement aborts the transaction.
+      **Nothing is kept**, and the block raises [`TransactionError`](../errors.md) when it ends. This
+      includes a block that only reads: it had no write to lose, and it raises all the same. A nested
+      `atomic` that swallows the error inside itself raises `StatementError` at its own end instead.
+    - **An error from the database, on SQLite and MySQL**: the failed statement alone is undone, and
+      the block **commits** the rest.
+    - **A deadlock, on MySQL** (error 1213, and 1206, a full lock table): MySQL rolls the whole transaction back at once, savepoints
+      included. The writes sent before it are lost, and a statement sent after it would commit by
+      itself, so PormG refuses it with `TransactionError`. The block raises the same error when
+      it ends. Let the deadlock leave the block, and run the whole block again. PormG sees the deadlock
+      when the block awaits the statement through an ORM call, `fetch(conn, sql)` or `await_result`: not in
+      a task nobody awaits, nor in the raw task of `with_transaction_async`. A statement already started
+      by then, in another task for example, may be stored on its own: if the block starts any, check for it
+      before running the block again. A lock wait timeout (1205) undoes
+      only its own statement, unless the server runs with `innodb_rollback_on_timeout=ON` (off by
+      default). PormG cannot see that setting's rollback, so do not swallow a 1205 on such a server.
+
+    The `cause` field of a `TransactionError` raised for either reason holds the error that made the
+    server roll back, as far as PormG saw it: the deadlock on MySQL, and on PostgreSQL the last error
+    before the refusals (SQLSTATE `25P02`) that follow it. An error a nested `atomic` undid is not kept.
+
+    After a deadlock on MySQL, and after any failed statement on PostgreSQL, a cleanup statement in a
+    `finally` inside the block is refused too, and its error replaces the one that was leaving the
+    block, so keep such statements out of the `finally`. On MySQL the new error is a `TransactionError`
+    whose `cause` is the deadlock: a retry that depends on the error's type has to look there as well.
+    A session setting changed inside the block then stays on the pooled connection on MySQL
+    (PostgreSQL undoes a `SET` when it rolls back). A block that must change one leases its own
+    connection, runs the lifecycle by hand, and ends it with
+    `finalize_transaction_connection!(pool, conn; renew = true)`.
 
     To log an inner failure *and* still abort, `rethrow()` after logging, or use a
     savepoint (see [Nested Transactions and Savepoints](#Nested-Transactions-and-Savepoints)) to
@@ -462,9 +488,25 @@ PormG.run_in_transaction("db_2") do
   catch e
     e isa PormGError || rethrow()
     @warn "Inner write failed, aborting the transaction" msg=error_message(e)
-    rethrow()          # ← without this the block returns normally: SQLite and MySQL keep the first insert
+    rethrow()          # ← without this, SQLite and MySQL keep the first insert; PostgreSQL raises TransactionError
   end
 end
+```
+
+To skip a write that fails and keep the rest, on every engine, give it an `atomic` of its own and
+catch the error **outside** that inner block:
+
+```julia
+atomic("db_2") do
+  M.Status.objects.create("statusid" => 9001, "status" => "Retired: hydraulics")
+  try
+    atomic("db_2") do                                                     # SAVEPOINT
+      M.Status.objects.create("statusid" => 1, "status" => "Finished")    # status 1 exists
+    end                                                                   # ROLLBACK TO SAVEPOINT
+  catch e
+    e isa IntegrityError || rethrow()
+  end
+end   # status 9001 is kept
 ```
 
 ### Connection Loss During a Transaction
@@ -499,8 +541,9 @@ dropped connection raises `OperationalError`, because the statement may already 
 
 ### Misusing the transaction API
 
-[`TransactionError`](../errors.md) is raised *before* anything is sent, for three call patterns that
-cannot work:
+[`TransactionError`](../errors.md) is raised *before* anything is sent for three call patterns that
+cannot work (a block that swallows a database error raises it at its end instead, see
+[Nested Exception Handling](#Nested-Exception-Handling)):
 
 - `atomic(durable = true)` nested inside an already-open transaction on the same database — it must
   be outermost. A transaction open on a different database does not count.
@@ -511,7 +554,7 @@ cannot work:
   or the one `.db("<key>")` routes it to. Wrap the call in `atomic("<that key>")`, or move it
   outside the transaction.
 
-It is deliberately **not** a `DatabaseError` — the database was never involved.
+It is deliberately **not** a `DatabaseError`: for these three, the database was never involved.
 
 If the work must survive connection loss, retry the **whole transaction** at the application
 level — the standard contract across ORMs:
@@ -837,7 +880,9 @@ short by `Ctrl+C`, the driver may still be on it — end it with
 !!! tip "Prefer nested `atomic` for savepoints"
     For savepoints, reach for nested [`atomic`](#Nested-Transactions-and-Savepoints) — it manages the
     `SAVEPOINT` / `RELEASE` / `ROLLBACK TO` lifecycle and naming for you, on every backend. The
-    hand-rolled version below is shown only to illustrate the underlying mechanics.
+    hand-rolled version below is shown only to illustrate the underlying mechanics. It also does not
+    get the check above: if the code inside swallows a database error, PostgreSQL answers this `COMMIT`
+    with a rollback, and nothing raises.
 
 ```julia
 import PormG.Configuration: with_tx_context, get_tx_connection

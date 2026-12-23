@@ -993,3 +993,95 @@ TX_DEFERS_FKS && @testset "without_foreign_keys must be the outermost transactio
     cleanup()
   end
 end
+
+# Transactions: a block that catches a database error (#2003)
+# What: a block writes a row, catches the duplicate key of a second write, and returns; then the same with an error of
+#   its own, with the failing write in a nested `atomic` caught outside it, and with a failed SELECT in a block that only
+#   reads.
+# Expected: the first raises `TransactionError` where a failed statement aborts the transaction, with no row kept, and
+#   returns its value with the first row kept elsewhere. The next two return on every engine and keep the row;
+#   the last raises where the first does. SQL:
+#   BEGIN, INSERT, INSERT (refused), COMMIT, and nothing after it; with the nested block, SAVEPOINT and
+#   ROLLBACK TO SAVEPOINT around the refused INSERT.
+# Why: PostgreSQL answers that COMMIT with `ROLLBACK` and no error, so the block returned "done" with nothing kept.
+@testset "a block that swallows a database error (#2003)" begin
+  aborts = by_engine(postgres = true, sqlite = false, mysql = false)   # a failed statement aborts the transaction
+  key = 920_030
+  names() = sort(String[r[:name] for r in M.Just_a_test_deletion.objects.filter("id__@gte" => key).values("name").list()])
+  row(offset, name) = M.Just_a_test_deletion.objects.create("id" => key + offset, "name" => name, "test_result" => nothing)
+  cleanup() = M.Just_a_test_deletion.objects.filter("id__@gte" => key).delete()
+  pool = settings.connections
+  the_conn() = PormG.run_in_transaction(() -> PormG.Configuration.transaction_connection_for(pool), PORMG_DB_FOLDER)
+  swallow(f) = try f() catch e; e isa PormG.IntegrityError || rethrow() end
+  cleanup()
+  try
+    row(0, "exists")
+    seen = Ref{Any}(nothing)
+    block() = PormG.run_in_transaction(PORMG_DB_FOLDER) do
+      seen[] = PormG.Configuration.transaction_connection_for(pool)
+      row(1, "before")
+      swallow(() -> row(0, "duplicate"))
+      "done"
+    end
+    if aborts
+      err = try block(); nothing catch e; e end
+      @test err isa PormG.TransactionError
+      @test occursin("caught a database error", PormG.error_message(err))
+      @test err.cause isa PormG.IntegrityError
+      @test names() == ["exists"]
+    else
+      @test block() == "done"
+      @test names() == ["before", "exists"]
+    end
+    # The connection went back open and in its slot, not renewed.
+    @test any(c -> c === seen[], pool.connections)
+    @test the_conn() !== nothing
+    M.Just_a_test_deletion.objects.filter("id" => key + 1).delete()
+
+    own = PormG.run_in_transaction(PORMG_DB_FOLDER) do
+      row(2, "own error")
+      try error("not the database's") catch; end
+      "done"
+    end
+    @test own == "done"
+
+    nested = PormG.atomic(PORMG_DB_FOLDER) do
+      row(3, "outer")
+      swallow(() -> PormG.atomic(() -> row(0, "duplicate"), PORMG_DB_FOLDER))
+      row(4, "after")
+      "done"
+    end
+    @test nested == "done"
+    @test names() == ["after", "exists", "outer", "own error"]
+
+    # A block that only reads gives the same answer: the COMMIT's reply does not depend on what the block wrote.
+    read_only() = PormG.run_in_transaction(PORMG_DB_FOLDER) do
+      try PormG.fetch(pool, "SELECT * FROM no_such_table_2003") catch e; e isa PormG.StatementError || rethrow() end
+      "done"
+    end
+    if aborts
+      err = try read_only(); nothing catch e; e end
+      @test err isa PormG.TransactionError && err.cause isa PormG.StatementError
+    else
+      @test read_only() == "done"
+    end
+
+    # `without_foreign_keys` runs the caller's code in a transaction of its own, and gives the same answer.
+    if requires(:deferred_foreign_keys)
+      wfk() = PormG.without_foreign_keys(PORMG_DB_FOLDER) do
+        row(5, "without keys")
+        swallow(() -> row(0, "duplicate"))
+        "done"
+      end
+      if aborts
+        @test_throws PormG.TransactionError wfk()
+        @test !("without keys" in names())
+      else
+        @test wfk() == "done"
+        @test "without keys" in names()
+      end
+    end
+  finally
+    cleanup()
+  end
+end

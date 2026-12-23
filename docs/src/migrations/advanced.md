@@ -132,7 +132,9 @@ nothing, as `migrate` does.
   code says now. To change what a step does, give it a new name. There is no down step.
 - **One transaction** (the default). The block's ORM calls and `fetch(conn, sql)` run in it, and
   the record commits with them. If the block throws, both roll back, nothing is recorded, and the
-  next call runs the step again. On MySQL a DDL statement inside the step commits the transaction implicitly, so keep a transactional step to writes.
+  next call runs the step again. A step that catches an error after which PostgreSQL
+  or MySQL had rolled the transaction back (any failed statement on PostgreSQL, a deadlock on MySQL)
+  records nothing either, and `run_once` raises. On MySQL a DDL statement inside the step commits the transaction implicitly, so keep a transactional step to writes.
 - **Once, even with several instances.** On PostgreSQL it takes the advisory lock `migrate` takes
   and waits up to `lock_wait` seconds (default `30`), so a data step and a schema migration never run
   at once and two instances booting together run a step once. MySQL takes its named lock (`GET_LOCK`) the same way. SQLite has no such lock: there a step

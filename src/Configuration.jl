@@ -6,6 +6,7 @@ import PormG.Kernel: Settings  # the struct `config` holds (#1622); its keyword 
 import PormG: _SQLEngine  # every engine (#1130): the pool a Settings holds, the transaction context's pool
 import PormG: model_table_name  # physical table name (db_table when set, #59) — defined in Kernel
 import PormG: ConfigurationError, InvalidConfigurationError  # semantic error taxonomy (#239); defined in Kernel
+import PormG: IntegrityError, OperationalError, StatementError  # what a block's failure record holds (#2003)
 import PormG: TransactionError  # cross-connection transaction misuse (#268); the config is valid, the call pattern is not
 import PormG: PORMG_DB_CONFIG_FILE_NAME, DB_PATH, MODEL_FILE, DATETIME_FORMAT, UTC_TIMEZONE, DEFAULT_POOL_TIMEOUT
 import PormG: _suggest_name  # typo suggestion helper (Kernel)
@@ -419,6 +420,15 @@ Base.showerror(io::IO, e::MissingConfigurationError) =
 # This ensures that fetch() calls within a transaction use the same connection
 #
 
+# What the statements of one `run_in_transaction` block met on the server (#2003). Written only when a statement fails,
+# by whichever task awaited it, hence atomic.
+mutable struct _TransactionFailure
+  # The latest database error not undone by a savepoint: the one that discarded the transaction, when it was discarded.
+  @atomic cause::Union{Nothing, IntegrityError, OperationalError, StatementError}
+  @atomic ended::Bool   # the server ended the transaction at that error: a later statement would commit by itself
+  _TransactionFailure() = new(nothing, false)
+end
+
 """
     TransactionContext
 
@@ -448,11 +458,15 @@ mutable struct TransactionContext
   # on the same pool, like the reservations: it is a fact about the one pinned connection, which the
   # outermost block's cleanup acts on (`ConnectionPool._run_in_transaction_impl`).
   abandoned_await::Threads.Atomic{Bool}
+  # What a failed statement inside the block did to the transaction (#2003). Shared along the chain for the same
+  # reason. `nothing` when the caller runs its own `BEGIN` and `COMMIT` around `with_tx_context`: no block of PormG's
+  # reads it then, and the caller's own `ROLLBACK` must not be refused.
+  failure::Union{Nothing, _TransactionFailure}
   @atomic closed::Bool  # the block that created it has ended (#839)
 
-  TransactionContext(abandoned_await::Threads.Atomic{Bool}) =
-    new(nothing, nothing, 0, Dict{Tuple{String, String}, Int64}(), nothing, abandoned_await, false)
-  TransactionContext() = TransactionContext(Threads.Atomic{Bool}(false))
+  TransactionContext(abandoned_await::Threads.Atomic{Bool}, failure::Union{Nothing, _TransactionFailure}) =
+    new(nothing, nothing, 0, Dict{Tuple{String, String}, Int64}(), nothing, abandoned_await, failure, false)
+  TransactionContext() = TransactionContext(Threads.Atomic{Bool}(false), nothing)
 end
 
 # Task-local storage for transaction context; TODO i need study this more
@@ -603,7 +617,8 @@ including on a throw. A spawned task that is still running after the block ends 
 as open: its statements run in autocommit on a connection of their own (#839).
 """
 function with_tx_context(f::F, pool::_SQLEngine, @nospecialize(conn);
-                         abandoned_await::Union{Nothing, Threads.Atomic{Bool}} = nothing) where {F<:Function}
+                         abandoned_await::Union{Nothing, Threads.Atomic{Bool}} = nothing,
+                         failure::Union{Nothing, _TransactionFailure} = nothing) where {F<:Function}
   # `@nospecialize(conn)` (#1622): the connection comes from a pool slot or the transaction context,
   # both untyped (`Any`), and this only stores it; one instance per (body, pool) serves every handle
   # type, so a caller holding the `Any` resolves to it statically. (Here, not above the signature: a
@@ -612,10 +627,13 @@ function with_tx_context(f::F, pool::_SQLEngine, @nospecialize(conn);
   # its block and opens one of its own starts a fresh chain at depth 1.
   old_ctx = _open_tx_context()
   same_pool = _tx_context_for(pool)
-  # The caller's flag when it passes one (the outermost `run_in_transaction` reads it after the block,
-  # #1588); otherwise the enclosing same-pool block's, so a savepoint marks the transaction it is in.
+  # The caller's flags when it passes them (the outermost `run_in_transaction` reads them after the block,
+  # #1588, #2003); otherwise the enclosing same-pool block's, so a savepoint marks the transaction it is in. The failure
+  # record is about one connection: a caller's own lifecycle on another one does not take it.
   new_ctx = TransactionContext(abandoned_await !== nothing ? abandoned_await :
-                               same_pool !== nothing ? same_pool.abandoned_await : Threads.Atomic{Bool}(false))
+                               same_pool !== nothing ? same_pool.abandoned_await : Threads.Atomic{Bool}(false),
+                               failure !== nothing ? failure :
+                               same_pool !== nothing && same_pool.conn === conn ? same_pool.failure : nothing)
   new_ctx.conn = conn
   new_ctx.pool = pool
   new_ctx.depth = old_ctx.depth + 1
@@ -646,6 +664,13 @@ function _mark_abandoned_await!(@nospecialize(pool::_SQLEngine))
   ctx = _tx_context_for(pool)
   ctx === nothing || (ctx.abandoned_await[] = true)
   return nothing
+end
+
+# The failure record of the block open on `pool` when `conn` is that block's own connection, else `nothing` (#2003): a
+# statement sent on another one (`ignore_tx`, the caller's `conn`) says nothing about the block's transaction.
+function _transaction_failure(@nospecialize(pool::_SQLEngine), @nospecialize(conn))::Union{Nothing, _TransactionFailure}
+  ctx = _tx_context_for(pool)
+  return ctx !== nothing && ctx.conn === conn ? ctx.failure : nothing
 end
 
 function connection_key_for_pool(@nospecialize(pool::_SQLEngine))::Union{String, Nothing}

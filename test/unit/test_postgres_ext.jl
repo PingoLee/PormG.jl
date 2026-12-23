@@ -74,6 +74,7 @@ struct NetClosingError <: Exception end
     (PormG.backend_drain_connection!, (PostgresPool, PgConn)),
     (PormG.backend_num_affected_rows, (PostgresPool, Any)),
     (PormG.backend_num_rows, (PostgresPool, Any)),
+    (PormG.backend_commit_rolled_back, (PostgresPool, Any)),   # #2003: the COMMIT's own command tag
     (PormG.backend_copy_in!, (PostgresPool, PgConn, String, Any)),
     # The handle type its pool holds, for the pool's handle barrier (#1683).
     (PormG.backend_handle_type, (Type{PostgresPool},)),
@@ -96,6 +97,7 @@ struct NetClosingError <: Exception end
   # and MySQL's driver parameter limit, and MySQL's idle ping (#1548: only a backend with the
   # `idle_validation` capability is ever pinged). PostgreSQL's parameter limit is core's for both drivers
   # (#1662): Postgres.jl binds the protocol's 65535, as libpq does, so it has no row and resolves to PormG.
+  # `backend_ended_transaction` is MySQL's (#2003): PostgreSQL answers at the COMMIT, so core's `false` holds.
   # `backend_execute_rows` (#1605) has core's fallback for every engine, the decode of
   # `backend_execute`'s materialized result, which is right for both PostgreSQL drivers. Only SQLite
   # adds a method, to decode without materializing; it never falls to LibPQ's marker-typed methods.
@@ -107,6 +109,7 @@ struct NetClosingError <: Exception end
     (startswith(s, "backend_") && name ∉ (:backend_sqlite_version, :backend_mysql_version, :backend_last_insert_id,
                                              :backend_insert_report, :backend_is_duplicate_key,
                                              :backend_mysql_parameter_limit, :backend_ping,
+                                             :backend_ended_transaction,
                                              :backend_execute_rows, :backend_postgres_parameter_limit) &&
      getfield(PormG, name) isa Function) || continue
     @test name in pg_generics

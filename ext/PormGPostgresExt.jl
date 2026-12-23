@@ -1118,6 +1118,11 @@ _run(conn::Postgres.Connection, sql::String, params) = _with_bare_interrupt() do
   _execute(conn, sql, params)
 end
 
+# Did the server answer this COMMIT with the tag `ROLLBACK` (#2003)? The tag Postgres.jl keeps on the result the
+# COMMIT returned, prepared or not; no round trip.
+PormG.backend_commit_rolled_back(::_Pool, @nospecialize(result)) =
+  result isa Postgres.Result && Postgres.command_tag(result) == "ROLLBACK"
+
 PormG.backend_execute(pool::_Pool, conn::Postgres.Connection, sql::String, params) =
   _run(conn, sql, _bind(params))
 

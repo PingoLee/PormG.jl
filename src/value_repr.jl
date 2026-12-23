@@ -334,6 +334,49 @@ end
 @noinline _pg_check_written_text_other(@nospecialize(value)) =
   _pg_check_duration_text(Models._normalize_duration_string(String(value)))
 
+# #2005 — a time finer than a microsecond. PostgreSQL's `time` and MySQL's `TIME(6)` keep microseconds, and the server
+# rounded a finer one with no error, `23:59:59.9999995` to `24:00:00`, which no `Time` holds, so the row could not be
+# read back; a filter compared the rounded value. Refused there, as a duration is (#1877, #1886): a `Time` and a text
+# alike. SQLite stores the text whole and keeps the nanoseconds. One method per engine and no fallback: a new backend
+# says what its time column keeps. `value` is what a caller gave or what the formatter returned for it: one value, or
+# the list of an `@in` or `@range`.
+_check_time(@nospecialize(conn::PormGPostgres), @nospecialize(value))::Nothing = _check_time_precision(value, "PostgreSQL")
+_check_time(@nospecialize(conn::PormGMySQL), @nospecialize(value))::Nothing = _check_time_precision(value, "MySQL")
+_check_time(@nospecialize(conn::PormGSQLite), @nospecialize(value))::Nothing = nothing
+function _check_time_precision(@nospecialize(value), engine::String)::Nothing
+  if value isa Dates.Time
+    Models._submicrosecond_time(value) && Models._refuse_submicrosecond_time(engine)
+  elseif value isa String
+    Models._submicrosecond_time(value) && Models._refuse_submicrosecond_time(engine)
+  elseif value isa Vector{String}
+    for s in value
+      Models._submicrosecond_time(s) && Models._refuse_submicrosecond_time(engine)
+    end
+  else
+    _check_time_precision_other(value, engine)
+  end
+  return nothing
+end
+# Any other string type, or a list of another element type: iterated at run time behind `@noinline`.
+@noinline function _check_time_precision_other(@nospecialize(value), engine::String)::Nothing
+  if value isa AbstractString
+    _check_time_precision(String(value), engine)
+  elseif value isa Union{AbstractVector,Tuple}
+    for x in value
+      x isa Dates.Time && _check_time_precision(x, engine)
+      x isa AbstractString && _check_time_precision(String(x), engine)
+    end
+  end
+  return nothing
+end
+# The value a `TimeField` write formats on `conn`, unchanged once checked, as `_written_duration` is for a duration.
+function _written_time(@nospecialize(conn), @nospecialize(value))
+  _check_time(conn, value)
+  return value
+end
+# `bulk_copy` is PostgreSQL's alone and holds no connection where it formats a cell.
+_pg_written_time(@nospecialize(value)) = (_check_time_precision(value, "PostgreSQL"); value)
+
 # #648: the field's own formatter, named here for the same reason as the four above. Nothing ASKS for
 # it yet — every consumer of slot 1 narrows to a date kind first — but a kind a field declares must
 # answer, which is what `test_value_repr_table.jl`'s totality testset holds the table to.

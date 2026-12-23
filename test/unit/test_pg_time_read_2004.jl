@@ -41,6 +41,35 @@ include(joinpath(@__DIR__, "..", "load_drivers.jl"))
   @test !occursin("rpad(fraction", body)
 end
 
+# What: the byte read of the common form against the pattern, over every hour, minutes and seconds in and out of range,
+# every fraction length, both separators, and near misses. Expected: where the byte read answers, the pattern's answer; for
+# the common form it always answers. Why: it is the pattern's shortcut, and a text the two read apart would make a write and
+# a read of one value disagree.
+@testset "the common form reads as the pattern does (#2004)" begin
+  function by_pattern(s)
+    m = match(PormG.Models._TIME_TEXT, s)
+    m === nothing && return :format
+    h, mi = parse(Int, m[1]), parse(Int, m[2])
+    se = m[3] === nothing ? 0 : parse(Int, m[3])
+    (h <= 23 && mi <= 59 && se <= 59) || return :range
+    return Time(h, mi, se) + Nanosecond(m[4] === nothing ? 0 : parse(Int, rpad(m[4], 9, '0')))
+  end
+  two(n) = lpad(n, 2, '0')
+  tails = vcat(["", ".", ".000001", ".999999999", ".1234567890", ".12a", " ", "\n", ".5\n", "+00", ".٣"],
+               [sep * "123456789"[1:k] for sep in (".", ",") for k in 1:9])
+  wrong, slow = String[], String[]
+  for h in 0:25, mi in (0, 9, 59, 60), se in (0, 30, 59, 60), tail in tails
+    s = string(two(h), ":", two(mi), ":", two(se), tail)
+    PormG.Models._time_of_text(s) === by_pattern(s) || push!(wrong, s)
+    by_pattern(s) === :format || PormG.Models._time_of_common_text(s) !== nothing || push!(slow, s)
+  end
+  for s in ("", "9:5", "09:30", "9:05:07", "09-30-00", "0a:30:00", "09:3b:00", "09:30:0c", "09:30:00;5", "٠٩:30:00", "123:45:67", "09:30:001")
+    PormG.Models._time_of_text(s) === by_pattern(s) || push!(wrong, s)
+  end
+  @test isempty(wrong)
+  @test isempty(slow)
+end
+
 # What: `24:00:00`, and a text that is no time. Expected: `StatementError`, naming the value PostgreSQL allows, and for
 # the other without repeating its text. Never a `UsageError`: errors.md tells an app to answer one with a 400, and the value
 # is in the database, not in the call. Why: LibPQ let a bare `ArgumentError` out.

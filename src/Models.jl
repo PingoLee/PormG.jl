@@ -5336,8 +5336,8 @@ end
 
 # The refusal, for the engines whose TIME keeps microseconds. `engine` names the one at hand; never the value (#971).
 @noinline _refuse_submicrosecond_time(engine::String) = throw(InvalidValueError(
-  "A time that is not a whole number of microseconds cannot be bound on $(engine): its time columns keep microseconds, " *
-  "and the server would round it silently, past the last microsecond of the day to 24:00:00. Cut it to microseconds " *
+  "A time that is not a whole number of microseconds cannot be used on $(engine): its time columns keep microseconds, " *
+  "so the rest would be rounded or lost with no error, and near midnight the column would hold 24:00:00. Cut it to microseconds " *
   "first (`trunc(t, Microsecond)`).", :type))
 
 function _format_time_text(s::String)::String

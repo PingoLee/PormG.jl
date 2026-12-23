@@ -70,7 +70,7 @@ function smt_run(engine::Symbol, f)
 end
 smt_build(engine, q) = smt_run(engine, () -> inspect_query(q(); connection = SMT_ENGINES[engine]))
 smt_refused(r, engine) = r.error !== nothing && r.error[1] === InvalidValueError &&
-  occursin("A time that is not a whole number of microseconds cannot be bound on $(SMT_NAME[engine])", r.error[2])
+  occursin("A time that is not a whole number of microseconds cannot be used on $(SMT_NAME[engine])", r.error[2])
 
 const SMT_FINE = (Time(23, 59, 59, 999, 999, 500), Time(10, 20, 30, 123, 456, 1), "23:59:59.9999995", "10:20:30,1234567")
 # An exact time beside the text it binds as.
@@ -195,4 +195,9 @@ end
     @test D._format_default_sql_value(exact, SMT_ENGINES[engine]) == "'09:30:00.000001'"
   end
   @test D._format_default_sql_value(fine, SMT_ENGINES.sl) == "'09:30:00.000000001'"
+  # The column's own DDL names the column, so a model with several times says which default to change.
+  for engine in (:pg, :my)
+    e = _smt_error(() -> D.field_to_column("starts", SMT_P.fields["starts"], SMT_ENGINES[engine]))
+    @test e isa InvalidValueError && e.field == "starts" && occursin("`starts`", PormG.error_message(e))
+  end
 end

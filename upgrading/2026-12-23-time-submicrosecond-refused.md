@@ -7,8 +7,8 @@
 
 ### What changed
 
-PostgreSQL's `time` and MySQL's `TIME(6)` keep microseconds. The server rounded a finer time with no error, and near
-midnight it stored `24:00:00`, which a Julia `Time` cannot hold, so every later read of that row raised.
+PostgreSQL's `time` and MySQL's `TIME(6)` keep microseconds. A finer time was rounded or cut with no error, and near
+midnight the column held `24:00:00`, which a Julia `Time` cannot hold, so every later read of that row raised.
 
 | call on PostgreSQL or MySQL | before | now |
 |---|---|---|
@@ -16,18 +16,19 @@ midnight it stored `24:00:00`, which a Julia `Time` cannot hold, so every later 
 | `create("time" => Time(23, 59, 59, 999, 999, 500), …)` | a read error (`StatementError`, or `ArgumentError` under LibPQ) | `InvalidValueError` naming `time` |
 | a write of `Time(10, 20, 30, 123, 456, 700)` | stored `10:20:30.123457` | `InvalidValueError` |
 | `filter("time" => Time(10, 20, 30, 123, 456, 100))`, `@in`, `@range`, `F("time") == …` | matched the rows holding `10:20:30.123456` | `InvalidValueError` |
-| `Value(Time(10, 20, 30, 123, 456, 700))` | rounded | `InvalidValueError` |
+| `Value(Time(10, 20, 30, 123, 456, 700))` | rounded on PostgreSQL, cut to microseconds on MySQL | `InvalidValueError` |
 | `TimeField(default = Time(9, 30, 0, 0, 0, 1))` | rounded | `InvalidValueError` when a row takes it or a migration writes it |
 
-A string follows the same rule. `"10:20:30.123456000"` is exact and is still accepted.
+A string follows the same rule. `"10:20:30.123456000"` is exact and is still accepted. A string inside an
+expression (`Cast(Value("…"), "time")`, a `Case` branch) is text and is not checked.
 
 ### How to find the calls to migrate
 
-A time read from the clock has nanoseconds: `Time(now())` is exact to the millisecond, but `Dates.Time(Nanosecond(…))`
-and arithmetic with a `Nanosecond` are not.
+`Time(now())` is whole milliseconds and is not affected. Look for a time built from nanoseconds, by a `Nanosecond`, by
+`time_ns()` or by the sixth argument of `Time(…)`, and for a time string of more than six fraction digits:
 
 ```
-grep -rnE "Nanosecond|time_ns\(" --include=*.jl .
+grep -rnE "Nanosecond|time_ns\(|Time\(([^,()]+,){5}|:[0-9]{2}[.,][0-9]{7,9}" --include=*.jl .
 ```
 
 ### Migrate your app

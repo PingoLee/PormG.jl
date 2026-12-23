@@ -340,9 +340,9 @@ end
 # alike. SQLite stores the text whole and keeps the nanoseconds. One method per engine and no fallback: a new backend
 # says what its time column keeps. `value` is what a caller gave or what the formatter returned for it: one value, or
 # the list of an `@in` or `@range`.
-_check_time(::PormGPostgres, @nospecialize(value))::Nothing = _check_time_precision(value, "PostgreSQL")
-_check_time(::PormGMySQL, @nospecialize(value))::Nothing = _check_time_precision(value, "MySQL")
-_check_time(::PormGSQLite, @nospecialize(value))::Nothing = nothing
+_check_time(@nospecialize(conn::PormGPostgres), @nospecialize(value))::Nothing = _check_time_precision(value, "PostgreSQL")
+_check_time(@nospecialize(conn::PormGMySQL), @nospecialize(value))::Nothing = _check_time_precision(value, "MySQL")
+_check_time(@nospecialize(conn::PormGSQLite), @nospecialize(value))::Nothing = nothing
 function _check_time_precision(@nospecialize(value), engine::String)::Nothing
   if value isa Dates.Time
     Models._submicrosecond_time(value) && Models._refuse_submicrosecond_time(engine)

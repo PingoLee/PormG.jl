@@ -2411,7 +2411,7 @@ else
     # #1886: the method the filter sites call, with the statement's engine; its duration check splits over the engines.
     @test isempty(_named_dynamic_calls(Tuple{typeof(QB._guarded_format), Function, Any, String, Any, Any,
                                              Union{Nothing,PormG._SQLEngine}},
-                                       ("_locate_filter_refusal", "_format_filter_value", "_check_filter_duration");
+                                       ("_locate_filter_refusal", "_format_filter_value", "_check_filter_duration", "_check_time");
                                        depth = 2))
     @test isempty(_dynamic_calls(QB._pattern_text_kind, (Any,)))
     if has(:_pattern_kind_read_any)

@@ -1264,7 +1264,7 @@ instead.
 
 A value written to the column or compared with it in a filter is a `Time` or a time-of-day string in
 Django's `parse_time` shape (#1954): a one- or two-digit hour and minute, optional one- or two-digit seconds, and
-up to nine fraction digits after a `.` or a `,` (kept to the nanosecond). `default=` and a default read from the
+up to nine fraction digits after a `.` or a `,` (how many a column keeps is in the table below). `default=` and a default read from the
 database take the same shape, so a microsecond default declares and reads back exactly. A time is bound as the
 text `string(::Time)` gives, so
 `"9:30"`, `"09:30"` and `Time(9, 30)` all write and match `09:30:00`. This matters on SQLite, which
@@ -1286,12 +1286,13 @@ What the column keeps depends on the engine:
 | MySQL (`TIME(6)`) | microseconds | `InvalidValueError`, before any SQL |
 | SQLite (`TEXT`) | nanoseconds, all a Julia `Time` holds | never: every digit is stored |
 
-The server would round such a time with no error, and `Time(23, 59, 59, 999, 999, 500)` would become `24:00:00`, which no
-Julia `Time` holds, so the row could not be read back (#2005). The rule covers every write (`create`, `update`, `save`,
-`update_or_create`, `bulk_insert`, `bulk_update`, `bulk_copy`), a filter value in any position, a literal
+A finer time would be rounded or cut with no error, and `Time(23, 59, 59, 999, 999, 500)` would become `24:00:00`, which no
+Julia `Time` holds, so the row could not be read back (#2005). The rule covers a value given to any write (`create`, `update`, `save`,
+`update_or_create`, `bulk_insert`, `bulk_update`, `bulk_copy`), a filter value, a literal
 `Value(Time(…))`, and a `default=`, which is refused when a row takes it or a migration writes it. A string follows it
-too, and its digits past the sixth may be zeros: `"10:20:30.123456000"` is exact. Cut a time to microseconds with
-`trunc(t, Microsecond)`:
+too, and its digits past the sixth may be zeros: `"10:20:30.123456000"` is exact. A string inside an expression is text, not a time, and is
+not checked: `Cast(Value("23:59:59.9999995"), "time")` is converted by the server, which rounds it. Give the expression a
+`Time`. Cut a time to microseconds with `trunc(t, Microsecond)`:
 
 ```julia
 start = Time(14, 0, 0, 123, 456, 789)

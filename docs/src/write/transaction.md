@@ -440,14 +440,21 @@ q.filter("raceid" => 1)
 
 !!! warning "Catching an exception inside the block cancels the rollback"
     PormG rolls back when an exception **escapes** the `run_in_transaction` block — the rollback
-    lives in that function's `catch`. If an inner `try`/`catch` swallows the error, the block
-    returns normally, and what is kept depends on the error:
+    lives in that function's `catch`. If an inner `try`/`catch` swallows the error, the block goes
+    on, and what is kept depends on the error:
 
     - **An error of your own, or one PormG raises before it sends the statement**: the transaction
       **commits**, including the writes that came before the failure.
-    - **An error from the database**: SQLite and MySQL commit the earlier writes. PostgreSQL has
-      already aborted the transaction, so **nothing is kept, and the block still returns
-      normally**.
+    - **An error from the database, on PostgreSQL**: any failed statement aborts the transaction.
+      **Nothing is kept**, and the block raises [`TransactionError`](../errors.md) when it ends.
+    - **An error from the database, on SQLite and MySQL**: the failed statement alone is undone, and
+      the block **commits** the rest.
+    - **A deadlock, on MySQL** (error 1213): MySQL rolls the whole transaction back at once, savepoints
+      included. The writes sent before it are lost, and any sent after it run outside the
+      transaction, each committing by itself. The block raises `TransactionError` when it ends. Let
+      the deadlock leave the block, and run the whole block again. A lock wait timeout (1205) undoes
+      only its own statement, unless the server runs with `innodb_rollback_on_timeout=ON` (off by
+      default). PormG cannot see that setting's rollback, so do not swallow a 1205 on such a server.
 
     To log an inner failure *and* still abort, `rethrow()` after logging, or use a
     savepoint (see [Nested Transactions and Savepoints](#Nested-Transactions-and-Savepoints)) to
@@ -462,9 +469,25 @@ PormG.run_in_transaction("db_2") do
   catch e
     e isa PormGError || rethrow()
     @warn "Inner write failed, aborting the transaction" msg=error_message(e)
-    rethrow()          # ← without this the block returns normally: SQLite and MySQL keep the first insert
+    rethrow()          # ← without this, SQLite and MySQL keep the first insert; PostgreSQL raises TransactionError
   end
 end
+```
+
+To skip a write that fails and keep the rest, on every engine, give it an `atomic` of its own and
+catch the error **outside** that inner block:
+
+```julia
+atomic("db_2") do
+  M.Status.objects.create("statusid" => 9001, "status" => "Retired: hydraulics")
+  try
+    atomic("db_2") do                                                     # SAVEPOINT
+      M.Status.objects.create("statusid" => 1, "status" => "Finished")    # status 1 exists
+    end                                                                   # ROLLBACK TO SAVEPOINT
+  catch e
+    e isa IntegrityError || rethrow()
+  end
+end   # status 9001 is kept
 ```
 
 ### Connection Loss During a Transaction
@@ -499,8 +522,9 @@ dropped connection raises `OperationalError`, because the statement may already 
 
 ### Misusing the transaction API
 
-[`TransactionError`](../errors.md) is raised *before* anything is sent, for three call patterns that
-cannot work:
+[`TransactionError`](../errors.md) is raised *before* anything is sent for three call patterns that
+cannot work (a block that swallows a database error raises it at its end instead, see
+[Nested Exception Handling](#Nested-Exception-Handling)):
 
 - `atomic(durable = true)` nested inside an already-open transaction on the same database — it must
   be outermost. A transaction open on a different database does not count.
@@ -511,7 +535,7 @@ cannot work:
   or the one `.db("<key>")` routes it to. Wrap the call in `atomic("<that key>")`, or move it
   outside the transaction.
 
-It is deliberately **not** a `DatabaseError` — the database was never involved.
+It is deliberately **not** a `DatabaseError`: for these three, the database was never involved.
 
 If the work must survive connection loss, retry the **whole transaction** at the application
 level — the standard contract across ORMs:

@@ -35,7 +35,7 @@ import PormG: backend_connect, backend_renew_connection, backend_is_alive, backe
               backend_execute_async, backend_is_connection_error, backend_is_permanent_connect_error,
               backend_cancel_query!, backend_drain_connection!,
               backend_copy_in!, backend_classify_error, backend_error_fields, backend_is_retry_safe,
-              backend_is_cancellation, backend_handle_type, backend_result_type,
+              backend_is_cancellation, backend_commit_rolled_back, backend_ended_transaction, backend_handle_type, backend_result_type,
               _NO_ERROR_FIELDS, _ErrorFields, _field_text
 # Which PostgreSQL driver a pool uses (#785).
 import PormG: postgres_driver, _PG_DRIVER_PACKAGES
@@ -57,7 +57,7 @@ export pool_stats
 
 # Import transaction context helpers from Configuration
 import PormG.Configuration: get_tx_connection, get_tx_pool, with_tx_context, transaction_connection_for, get_settings, ensure_before_connect!, connection_key_for_pool, in_transaction_context, in_transaction_on, current_transaction_depth, redact_secret,
-                                   _mark_abandoned_await!
+                                   _mark_abandoned_await!, _mark_server_ended!
 import PormG.Configuration: _is_offline_key, _offline_server_version  # #1452: an offline SQLite key's stated version
 
 # #218: a raw-SQL manual-params array/tuple the caller binds with backend-native placeholders
@@ -3766,6 +3766,8 @@ function _await_on(pool::_SQLEngine, ft::FetchTask)
     # (#1723): `_as_database_error` hands an interrupt back unwrapped. Raised on this task, it is `e`
     # itself and rethrown with its backtrace; out of the driver's task, it is thrown below.
     wrapped = _as_database_error(pool, e)
+    # Recorded on the open block even if the body catches this error (#2003).
+    backend_ended_transaction(pool, _driver_cause(wrapped)) && _mark_server_ended!(pool, ft.conn)
     wrapped === e && rethrow()
     wrapped
   finally
@@ -4217,6 +4219,7 @@ function with_transaction(pool::_SQLEngine, sql::String;
     # SQLSTATE and `error_message` only, which renders from the error's safe fields (#987). A Ctrl-C is
     # the one result that is not a `PormGError` (#1723): it has no message to render, only its type.
     err = _as_database_error(pool, e)
+    backend_ended_transaction(pool, _driver_cause(err)) && _mark_server_ended!(pool, conn)   # #2003, as `_await_on`
     @error "Failed to execute SQL transaction, rolling back" type=typeof(err) cause_type=typeof(_driver_cause(err)) sqlstate=_err_sqlstate(err) msg=(err isa PormGError ? error_message(err) : "interrupted")
     err
   finally
@@ -4573,6 +4576,11 @@ This is the recommended way to run transactions as it ensures:
 3. Automatic ROLLBACK on error
 4. Connection is properly released back to the pool
 
+If `f` catches a database error and returns, and the server had rolled the transaction back because of
+it (any failed statement on PostgreSQL, a deadlock on MySQL), the block raises
+[`TransactionError`](@ref) instead of returning. Put a statement that may fail in a nested
+[`atomic`](@ref) and catch its error outside that inner block.
+
 # Example using PormG objects
 ```julia
 include("db/models.jl")
@@ -4658,6 +4666,20 @@ function _nested_savepoint(f::F, pool::_SQLEngine, settings::PormGSettings) wher
   end
 end
 
+# What a block raises when it caught a database error and the server kept none of its earlier writes (#2003), per
+# engine: PostgreSQL aborts the transaction at any failed statement, and a savepoint confines that; MySQL drops the
+# transaction, savepoints included, at a deadlock, so only running the block again helps. No SQL and no driver detail.
+_swallowed_error(::PormGPostgres) = TransactionError(
+  "The transaction block caught a database error and returned, but PostgreSQL had already aborted the transaction and " *
+  "rolled it back: none of the block's writes was kept. Put the statement that may fail in an `atomic` block of its " *
+  "own inside this one: a failure then rolls back that inner block only, and the rest is kept.")
+_swallowed_error(::PormGMySQL) = TransactionError(
+  "The transaction block caught a deadlock error and returned, but MySQL had already rolled the whole transaction back: " *
+  "the writes sent before the deadlock were not kept, and any sent after it ran outside the transaction. A nested " *
+  "`atomic` does not prevent this. Let the error leave the block, and run the whole block again.")
+_swallowed_error(::PormGSQLite) = TransactionError(   # unreachable today: SQLite's COMMIT raises when no transaction is open
+  "The transaction block caught a database error and returned, but SQLite had already rolled the transaction back.")
+
 function _run_in_transaction_impl(f::F, pool::_SQLEngine) where {F<:Function}
   conn = _acquire_in_mode(pool, :write)
   tx_started = false
@@ -4671,6 +4693,8 @@ function _run_in_transaction_impl(f::F, pool::_SQLEngine) where {F<:Function}
   # Was a statement's await in `f()` abandoned by an interrupt (#1588)? Marked by `await_result`
   # through the block's context, so it holds even when `f()` caught that error or raised its own.
   abandoned_in_body = Threads.Atomic{Bool}(false)
+  # Did a statement in `f()` fail in a way that made the server end the transaction (#2003)? Marked the same way.
+  ended_in_body = Threads.Atomic{Bool}(false)
   # The error `f()` (or the BEGIN/COMMIT) raised, for the terminal finalize's cancel gate (#1588, #1638).
   local body_error = nothing
   try
@@ -4697,13 +4721,21 @@ function _run_in_transaction_impl(f::F, pool::_SQLEngine) where {F<:Function}
     end
 
     # Execute the function within transaction context
-    result = with_tx_context(pool, conn; abandoned_await = abandoned_in_body) do
+    result = with_tx_context(pool, conn; abandoned_await = abandoned_in_body, server_ended = ended_in_body) do
       f()
     end
 
     # Commit on success
     task = _execute_async(pool, conn, "COMMIT;", nothing)
-    _await_tx_statement(pool, task)
+    committed = _await_tx_statement(pool, task)
+    # The COMMIT raised nothing, and the server may still have kept nothing: `f()` caught a database error and
+    # returned (#2003). Read from the COMMIT's own reply (PostgreSQL) or from the mark above (MySQL), so a block that
+    # commits pays no round trip. The transaction is over either way, so `tx_started` goes back to `false`: the
+    # `catch` below has nothing to roll back, and the `finally` releases a clean connection instead of renewing it.
+    if ended_in_body[] || backend_commit_rolled_back(pool, committed)
+      tx_started = false
+      throw(_swallowed_error(pool))
+    end
 
     return result
   catch e
@@ -4816,7 +4848,8 @@ Run `f()` in a database transaction — the friendly, Django-flavored alias for
 A **nested** `atomic`/`run_in_transaction` block on the *same* database automatically becomes
 a `SAVEPOINT`: if `f()` throws, only that inner block is rolled back to its savepoint and the
 error propagates, leaving the outer transaction intact (catch it outside the inner block to
-continue). Works identically on PostgreSQL and SQLite (#26).
+continue). Works identically on PostgreSQL and SQLite (#26). On MySQL a deadlock rolls back the whole
+transaction, the outer block's writes included, and the outer block then raises [`TransactionError`](@ref).
 
 ```julia
 atomic("db_2") do

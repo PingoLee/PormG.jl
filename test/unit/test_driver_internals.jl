@@ -62,7 +62,7 @@ const PINNED_NAMES = _NamePin[
   (name = "Postgres._param",                    status = :internal,   reader = "_wire_text, _wire_text_other, _param(::_PgBound) (_bind)"),
   # LibPQ.jl
   (name = "LibPQ.Connection",                   status = :documented, reader = "PormG.backend_execute, backend_is_alive, backend_cancel_query!, …"),
-  (name = "LibPQ.Result",                       status = :documented, reader = "_raise_if_failed, _server_named_failure, _copy_completed"),
+  (name = "LibPQ.Result",                       status = :documented, reader = "_raise_if_failed, _server_named_failure, _copy_completed, backend_commit_rolled_back"),
   (name = "LibPQ.AsyncResult",                  status = :documented, reader = "_CheckedAsyncResult"),
   (name = "LibPQ.CopyIn",                       status = :documented, reader = "PormG.backend_copy_in!"),
   (name = "LibPQ.ConnectionOption",             status = :documented, reader = "_preflight_conninfo"),
@@ -115,7 +115,7 @@ const PINNED_NAMES = _NamePin[
   (name = "LibPQ.libpq_c.PQisBusy",             status = :internal,   reader = "_drain_postgres_connection!"),
   (name = "LibPQ.libpq_c.PQgetResult",          status = :internal,   reader = "_drain_postgres_connection!"),
   (name = "LibPQ.libpq_c.PQclear",              status = :internal,   reader = "_drain_postgres_connection!"),
-  (name = "LibPQ.libpq_c.PQcmdStatus",          status = :internal,   reader = "_copy_completed"),
+  (name = "LibPQ.libpq_c.PQcmdStatus",          status = :internal,   reader = "_copy_completed, backend_commit_rolled_back"),
   (name = "LibPQ.libpq_c.PQconninfoParse",      status = :internal,   reader = "_preflight_conninfo"),
   (name = "LibPQ.libpq_c.PQconninfoFree",       status = :internal,   reader = "_preflight_conninfo"),
   (name = "LibPQ.libpq_c.PQfreemem",            status = :internal,   reader = "_preflight_conninfo"),
@@ -221,7 +221,7 @@ const PINNED_FIELDS = _FieldPin[
   # LibPQ.jl
   (type = LibPQ.Connection, fields = [:conn], status = :internal,
    reader = "PormG.backend_is_alive, backend_cancel_query!, _drain_postgres_connection!"),
-  (type = LibPQ.Result, fields = [:result], status = :internal, reader = "_copy_completed"),
+  (type = LibPQ.Result, fields = [:result], status = :internal, reader = "_copy_completed, backend_commit_rolled_back"),
   (type = LibPQ.ConnectionOption, fields = [:keyword, :val], status = :internal, reader = "_preflight_conninfo"),
   (type = LibPQ.Errors.PQConnectionError, fields = [:msg], status = :internal, reader = "PormG.backend_is_retry_safe"),
   (type = LibPQ.Errors.PQResultError, fields = [:msg], status = :internal, reader = "PormG.backend_error_fields"),

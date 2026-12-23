@@ -872,6 +872,11 @@ _copy_completed(res::LibPQ.Result) =
   LibPQ.status(res) == LibPQ.libpq_c.PGRES_COMMAND_OK &&
   Base.startswith(unsafe_string(LibPQ.libpq_c.PQcmdStatus(res.result)), "COPY")
 
+# Did the server answer this COMMIT with the tag `ROLLBACK` (#2003)? The result the COMMIT returned, no round trip.
+PormG.backend_commit_rolled_back(::PormG.ConnectionPool.PostgresConnectionPool{:libpq}, @nospecialize(result)) =
+  result isa LibPQ.Result && isopen(result) &&
+  unsafe_string(LibPQ.libpq_c.PQcmdStatus(result.result)) == "ROLLBACK"
+
 # PostgreSQL COPY FROM STDIN. `LibPQ.CopyIn` owns the connection until the stream is
 # fully consumed; the caller in core holds the pool lease for the whole call.
 #

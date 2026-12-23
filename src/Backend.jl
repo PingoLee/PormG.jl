@@ -85,6 +85,8 @@ _driver_hint(driver::Symbol)::String =
 #   backend_is_connection_error(pool, e)               -> Bool: is `e` a dropped-connection error
 #   backend_is_retry_safe(pool, e)                     -> Bool: did the statement provably never run (#1042; below, not in the loop)
 #   backend_is_cancellation(e)                         -> Bool: was the statement cancelled (#1277; below, not in the loop)
+#   backend_commit_rolled_back(pool, result)            -> Bool: did the server answer this COMMIT with a rollback (PG; #2003, below, not in the loop)
+#   backend_ended_transaction(pool, e)                  -> Bool: did this failure make the server roll the open transaction back at once (MySQL; #2003, below, not in the loop)
 #   backend_is_permanent_connect_error(pool, e)        -> Bool: is `e` a permanent connect failure (auth/cantopen) vs transient
 #   backend_cancel_query!(pool, conn)                  -> best-effort: stop the statement running on `conn` (#315)
 #   backend_drain_connection!(pool, conn)              -> Bool: is `conn` back to a clean, reusable state (#315)
@@ -419,6 +421,34 @@ function backend_is_cancellation(@nospecialize(e))
   end
   return false
 end
+
+"""
+    backend_commit_rolled_back(pool, result) -> Bool
+
+Did the server answer this `COMMIT` by rolling the transaction back? PostgreSQL does, with no error, when a
+statement in the transaction failed and the block caught it: the command tag of the reply is `ROLLBACK` instead
+of `COMMIT`. `result` is what the `COMMIT` itself returned, so asking costs no round trip (#2003).
+
+The default answers `false`: SQLite and MySQL keep the transaction open after a failed statement and commit the
+rest. An extension adds a method on its concrete pool type and tests the result with `isa`, so the call stays
+static for the untyped result core holds. Not in the missing-driver loop above: it is asked after a `COMMIT` the
+driver has already run.
+"""
+function backend_commit_rolled_back end
+backend_commit_rolled_back(::PormGBackend, @nospecialize(result)) = false
+
+"""
+    backend_ended_transaction(pool, e) -> Bool
+
+Did the failure `e` (the driver's exception) make the server roll back the whole open transaction and leave it, so
+that the next statement on the connection runs in autocommit? MySQL does on a deadlock, error 1213 (measured on
+8.4), and its `COMMIT` then succeeds with nothing to say about it (#2003).
+
+The default answers `false`. PostgreSQL's transaction stays open and aborted, which `backend_commit_rolled_back`
+reads at the `COMMIT`; SQLite's `COMMIT` raises when no transaction is open.
+"""
+function backend_ended_transaction end
+backend_ended_transaction(::PormGBackend, @nospecialize(e)) = false
 
 """
     backend_error_fields(e) -> NamedTuple{(:sqlstate, :constraint, :table, :column, :message)}

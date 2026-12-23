@@ -5,7 +5,7 @@
 # PostgreSQL drivers: the row a write returns, a plain read, a typed read, a DataFrame and a raw `fetch`. LibPQ.jl reads
 # at most three fraction digits, and `10:20:30.123456` came back as `10:20:30.123` with no error.
 #
-# PostgreSQL's `time` also holds `24:00:00`, which a Julia `Time` cannot: every read raises one `InvalidValueError`, the
+# PostgreSQL's `time` also holds `24:00:00`, which a Julia `Time` cannot: every read raises one `StatementError`, the
 # same under both drivers, and the connection stays usable.
 #
 # Isolation: races 920041-920049 of the F1 table, deleted before and after.
@@ -75,7 +75,8 @@ end
 
     if only_on(:postgres, "a stored 24:00:00 and the two PostgreSQL drivers that read it (#2004)")
       # What: a stored `24:00:00`, written by raw SQL, through each read.
-      # Expected: `InvalidValueError` of kind `:range` naming 24:00:00 from every one; cast to text it reads.
+      # Expected: `StatementError` naming 24:00:00 and the cast from every one, and no `UsageError`: an app answers
+      #   that one with a 400, and here the bad value is in the database. Cast to text it reads.
       # Why: LibPQ raised a bare `ArgumentError`, outside PormG's errors, and Postgres.jl a `StatementError` that did
       #   not say what was wrong.
       @testset "24:00:00 is one PormG error" begin
@@ -89,15 +90,15 @@ end
         for (name, read) in pairs(reads)
           @testset "$name" begin
             err = try read(); nothing catch e; e end
-            @test err isa PormG.InvalidValueError
-            err isa PormG.InvalidValueError && @test err.kind === :range && occursin("24:00:00", PormG.error_message(err))
+            @test err isa PormG.StatementError && !(err isa PormG.UsageError)
+            err isa PormG.StatementError && @test occursin("24:00:00", PormG.error_message(err)) && occursin("Cast", PormG.error_message(err))
           end
         end
         @test M.Race.objects.filter("raceid" => 920_042).values("t" => PormG.Functions.Cast("time", "text")).get()[:t] == "24:00:00"
         # Every connection of the pool still answers, inside a transaction too.
         @test all(_ -> M.Race.objects.filter("raceid" => 920_041).get()[:time] == micro, 1:4)
         PormG.run_in_transaction(PORMG_DB_FOLDER) do
-          @test_throws PormG.InvalidValueError q().list(TRRace2004)
+          @test_throws PormG.StatementError q().list(TRRace2004)
           @test M.Race.objects.filter("raceid" => 920_041).get()[:time] == micro
         end
       end

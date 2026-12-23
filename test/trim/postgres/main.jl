@@ -203,12 +203,12 @@ function time_step(key::String)::Bool
             fetch(settings, "SELECT '24:00:00'::time AS a")
             "read"
         catch e
-            e isa PormG.InvalidValueError || rethrow()
-            string("InvalidValueError ", (e::PormG.InvalidValueError).kind)
+            e isa PormG.StatementError || rethrow()
+            occursin("24:00:00", something((e::PormG.StatementError).message, "")) ? "StatementError" : "another StatementError"
         end
         ok = a == Time(10, 20, 30, 100) && b == Time(10, 20, 30, 123, 456) && c == Time(9, 5)
         say("time", string(ok ? "three read whole" : "read wrong", "; 24:00:00 ", refused))
-        return ok && refused == "InvalidValueError range"
+        return ok && refused == "StatementError"
     catch e
         failed("time", e); return false
     end

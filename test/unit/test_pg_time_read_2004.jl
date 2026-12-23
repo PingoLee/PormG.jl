@@ -6,7 +6,7 @@
 # CONTRACT being tested:
 #   LibPQ.jl 1.18.0 cuts a `time` to milliseconds, so every connection the LibPQ extension opens reads one through
 #   `PormG._pg_time`, over `Models._time_of_text`, and Postgres.jl's connections register the same reader. `24:00:00`,
-#   which PostgreSQL stores and a Julia `Time` cannot hold, raises one `InvalidValueError` from it.
+#   which PostgreSQL stores and a Julia `Time` cannot hold, raises one `StatementError` from it.
 #
 #   The end-to-end read is in test/integration/test_time_read_2004.jl.
 #
@@ -41,14 +41,15 @@ include(joinpath(@__DIR__, "..", "load_drivers.jl"))
   @test !occursin("rpad(fraction", body)
 end
 
-# What: `24:00:00`, and a text that is no time. Expected: `InvalidValueError`, `:range` naming the value PostgreSQL
-# allows, `:format` for the other without repeating its text. Why: LibPQ let a bare `ArgumentError` out.
+# What: `24:00:00`, and a text that is no time. Expected: `StatementError`, naming the value PostgreSQL allows, and for
+# the other without repeating its text. Never a `UsageError`: errors.md tells an app to answer one with a 400, and the value
+# is in the database, not in the call. Why: LibPQ let a bare `ArgumentError` out.
 @testset "24:00:00 raises PormG's error (#2004)" begin
   err = try PormG._pg_time("24:00:00"); nothing catch e; e end
-  @test err isa PormG.InvalidValueError && err.kind === :range
+  @test err isa PormG.StatementError && !(err isa PormG.UsageError) && err.adapter == "PostgreSQL"
   @test occursin("24:00:00", PormG.error_message(err)) && occursin("Cast", PormG.error_message(err))
   err = try PormG._pg_time("noon"); nothing catch e; e end
-  @test err isa PormG.InvalidValueError && err.kind === :format && !occursin("noon", PormG.error_message(err))
+  @test err isa PormG.StatementError && !occursin("noon", PormG.error_message(err))
 end
 
 # What: the reader is the one each driver's connections use. Why: the parser alone changes nothing.
@@ -61,7 +62,7 @@ end
   @test occursin(r"_register_parser!\(conn, 1083, Dates\.Time, _pg_time\)", source)
   pgx = Base.get_extension(PormG, :PormGPostgresExt)
   @test pgx._pg_time("10:20:30.123456") === Time(10, 20, 30, 123, 456)
-  @test_throws PormG.InvalidValueError pgx._pg_time("24:00:00")
+  @test_throws PormG.StatementError pgx._pg_time("24:00:00")
 end
 
 # What: LibPQ's own parser on the version known to be wrong. Why: a fixed release turns this red, and the override goes.

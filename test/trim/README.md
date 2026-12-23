@@ -378,7 +378,7 @@ The steps of #1694 (#1599 layer 7), in the write entries, after `bulk_conflict` 
   `StatementError` (a raw `BoundsError` before), and no row is written. Only PostgreSQL reads a created row from
   `RETURNING`.
 - `time` (exit code 61, the Postgres.jl entry only, #2004): a raw `fetch` of three `time` values, read whole by the parser
-  PormG registers with Postgres.jl, and of `24:00:00`, refused with `InvalidValueError`.
+  PormG registers with Postgres.jl, and of `24:00:00`, refused with `StatementError`.
 - `delete_rules` (exit code 49): `prep.jl` seeds a `Result` of the Monaco race by its driver. Deleting the race
   (`Result.raceid`, `PROTECT`) and the driver (`Result.driverid`, `RESTRICT`) is refused with `ProtectedError` before
   any row is deleted, and both stay; deleting a season clears the next season's reference to it (`Season.previousid`,
@@ -392,7 +392,7 @@ The steps of #1694 (#1599 layer 7), in the write entries, after `bulk_conflict` 
 ```
 step	bulk_table	columns= pairs: 2 rows: 2040 round 6, 2041 round 7; two filters= pairs: 2 rows: 2040 round 16, 2041 round 17; removed 2
 step	returning_refused	create: StatementError: create: the statement returned no race row: a trigger or rule may have skipped it.; 0 written
-step	time	three read whole; 24:00:00 InvalidValueError range
+step	time	three read whole; 24:00:00 StatementError
 step	delete_rules	PROTECT: refused with ProtectedError (result.raceid); RESTRICT: refused with ProtectedError (result.driverid); kept 1 race, 1 driver, 1 result
 step	delete_rules	SET_NULL: deleted 1, 2031 previous none
 ```

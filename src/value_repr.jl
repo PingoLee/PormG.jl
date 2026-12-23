@@ -605,19 +605,21 @@ function read_parser end
 # #2004: a PostgreSQL `time`'s text as a `Time`, for the decoder each driver's extension registers on its connections, so
 # a plain read, a typed read, a DataFrame and a raw `fetch` all get it. The parser is the one every time text goes
 # through (`Models._time_of_text`), which takes the six digits the server sends. PostgreSQL's `time` runs to `24:00:00`
-# and a Julia `Time` does not: refused, the same error under both drivers. The text is a time the server wrote, so
-# that is the only one the parser finds out of range.
+# and a Julia `Time` does not. Refused with a `StatementError`, the same under both drivers: the value is in the
+# database, not in the call, so it is no `UsageError` (which an app answers with a 400), as for a decimal too wide for
+# its declared type (`Dialect._decimal_overflow_error`). `24:00:00` is the only time the server writes that the parser
+# finds out of range.
 function _pg_time(s::AbstractString)::Dates.Time
   t = Models._time_of_text(s isa String ? s : String(s))
   t isa Dates.Time && return t
   t === :range && _refuse_pg_midnight()
   _refuse_pg_time_text()
 end
-@noinline _refuse_pg_midnight() = throw(InvalidValueError(
-  "A PostgreSQL time column holds 24:00:00, which a Julia Time cannot hold: its last instant is before midnight. Read " *
-  "it as text (`Cast(\"<column>\", \"text\")`), or store 00:00:00 or a time before midnight instead.", :range))
-@noinline _refuse_pg_time_text() = throw(InvalidValueError(
-  "PostgreSQL sent a time in a form PormG does not read. Read it as text: `Cast(\"<column>\", \"text\")`.", :format))
+@noinline _refuse_pg_midnight() = throw(StatementError("PostgreSQL",
+  "the result holds the time 24:00:00, which PostgreSQL stores and a Julia Time cannot hold: its last instant is " *
+  "before midnight. Read it as text (`Cast(\"<column>\", \"text\")`), or store 00:00:00 or a time before midnight instead."))
+@noinline _refuse_pg_time_text() = throw(StatementError("PostgreSQL",
+  "the result holds a time in a form PormG does not read. Read it as text: `Cast(\"<column>\", \"text\")`."))
 
 # PostgreSQL needs few: the drivers deliver typed values.
 function read_parser(@nospecialize(k::CanonicalType), ::PormGPostgres, label = nothing)::ReadParser

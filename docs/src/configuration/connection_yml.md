@@ -203,7 +203,7 @@ The rows `list()`, `list(:dict)`, `list(:json)`, `first` and `get` return hold t
 
 The two drivers decode every other column type PormG maps to the same Julia type: integers, floats, `numeric` (`Decimals.Decimal`), `boolean`, text, `date`, `time` (`Time`, to the microsecond), `timestamp`, `timestamptz` (`ZonedDateTime` in UTC), `json`/`jsonb`, `uuid`, `inet` (`String`) and `bytea` (`Vector{UInt8}`). LibPQ.jl 1.18.0 cuts a `time` to milliseconds, so PormG reads times on its LibPQ connections itself (#2004).
 
-PostgreSQL's `time` also takes `24:00:00`, which a Julia `Time` cannot hold. Reading one raises `InvalidValueError` (`kind = :range`) under both drivers, in every ORM read and when a raw `fetch`'s rows are read; `values("t" => Cast("time", "text"))` reads it as text.
+PostgreSQL's `time` also takes `24:00:00`, which a Julia `Time` cannot hold. Reading one raises `StatementError` under both drivers, in every ORM read and when a raw `fetch`'s rows are read; `values("t" => Cast("time", "text"))` reads it as text.
 
 ## Tables PormG leaves alone
 

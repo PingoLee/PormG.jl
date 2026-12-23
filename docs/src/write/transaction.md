@@ -446,13 +446,15 @@ q.filter("raceid" => 1)
     - **An error of your own, or one PormG raises before it sends the statement**: the transaction
       **commits**, including the writes that came before the failure.
     - **An error from the database, on PostgreSQL**: any failed statement aborts the transaction.
-      **Nothing is kept**, and the block raises [`TransactionError`](../errors.md) when it ends.
+      **Nothing is kept**, and the block raises [`TransactionError`](../errors.md) when it ends. A nested
+      `atomic` that swallows the error inside itself raises `StatementError` at its own end instead.
     - **An error from the database, on SQLite and MySQL**: the failed statement alone is undone, and
       the block **commits** the rest.
-    - **A deadlock, on MySQL** (error 1213): MySQL rolls the whole transaction back at once, savepoints
+    - **A deadlock, on MySQL** (error 1213, and 1206, a full lock table): MySQL rolls the whole transaction back at once, savepoints
       included. The writes sent before it are lost, and any sent after it run outside the
-      transaction, each committing by itself. The block raises `TransactionError` when it ends. Let
-      the deadlock leave the block, and run the whole block again. A lock wait timeout (1205) undoes
+      transaction, each committing by itself. The outermost block raises `TransactionError` when
+      it ends. Let the deadlock leave the block, and run the whole block again. PormG sees the deadlock
+      when the block awaits the statement, so await every task inside the block. A lock wait timeout (1205) undoes
       only its own statement, unless the server runs with `innodb_rollback_on_timeout=ON` (off by
       default). PormG cannot see that setting's rollback, so do not swallow a 1205 on such a server.
 
@@ -861,7 +863,9 @@ short by `Ctrl+C`, the driver may still be on it — end it with
 !!! tip "Prefer nested `atomic` for savepoints"
     For savepoints, reach for nested [`atomic`](#Nested-Transactions-and-Savepoints) — it manages the
     `SAVEPOINT` / `RELEASE` / `ROLLBACK TO` lifecycle and naming for you, on every backend. The
-    hand-rolled version below is shown only to illustrate the underlying mechanics.
+    hand-rolled version below is shown only to illustrate the underlying mechanics. It also does not
+    get the check above: if the code inside swallows a database error, PostgreSQL answers this `COMMIT`
+    with a rollback, and nothing raises.
 
 ```julia
 import PormG.Configuration: with_tx_context, get_tx_connection

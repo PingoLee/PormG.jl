@@ -4319,6 +4319,7 @@ function _run_once_locked(f::Function, connection::Union{PormGPostgres, PormGMyS
     if transaction
       run_in_transaction(connection) do
         f(connection)
+        _refuse_ended_transaction(connection)       # MySQL: a deadlock `f` swallowed, and the record would commit alone (#2003)
         _record_data_step(connection, step, true)   # inside the context: commits with the step
       end
     else

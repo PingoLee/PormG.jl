@@ -57,7 +57,7 @@ export pool_stats
 
 # Import transaction context helpers from Configuration
 import PormG.Configuration: get_tx_connection, get_tx_pool, with_tx_context, transaction_connection_for, get_settings, ensure_before_connect!, connection_key_for_pool, in_transaction_context, in_transaction_on, current_transaction_depth, redact_secret,
-                                   _mark_abandoned_await!, _mark_server_ended!
+                                   _mark_abandoned_await!, _mark_server_ended!, _tx_context_for
 import PormG.Configuration: _is_offline_key, _offline_server_version  # #1452: an offline SQLite key's stated version
 
 # #218: a raw-SQL manual-params array/tuple the caller binds with backend-native placeholders
@@ -4577,7 +4577,7 @@ This is the recommended way to run transactions as it ensures:
 4. Connection is properly released back to the pool
 
 If `f` catches a database error and returns, and the server had rolled the transaction back because of
-it (any failed statement on PostgreSQL, a deadlock on MySQL), the block raises
+it (any failed statement on PostgreSQL, a deadlock on MySQL), the outermost block raises
 [`TransactionError`](@ref) instead of returning. Put a statement that may fail in a nested
 [`atomic`](@ref) and catch its error outside that inner block.
 
@@ -4668,17 +4668,26 @@ end
 
 # What a block raises when it caught a database error and the server kept none of its earlier writes (#2003), per
 # engine: PostgreSQL aborts the transaction at any failed statement, and a savepoint confines that; MySQL drops the
-# transaction, savepoints included, at a deadlock, so only running the block again helps. No SQL and no driver detail.
+# transaction, savepoints included, at a deadlock or a full lock table, so only running the block again helps. No SQL and no driver detail.
 _swallowed_error(::PormGPostgres) = TransactionError(
   "The transaction block caught a database error and returned, but PostgreSQL had already aborted the transaction and " *
   "rolled it back: none of the block's writes was kept. Put the statement that may fail in an `atomic` block of its " *
   "own inside this one: a failure then rolls back that inner block only, and the rest is kept.")
 _swallowed_error(::PormGMySQL) = TransactionError(
-  "The transaction block caught a deadlock error and returned, but MySQL had already rolled the whole transaction back: " *
-  "the writes sent before the deadlock were not kept, and any sent after it ran outside the transaction. A nested " *
-  "`atomic` does not prevent this. Let the error leave the block, and run the whole block again.")
+  "The transaction block caught a deadlock (or a full lock table) and went on, but MySQL had already rolled the whole " *
+  "transaction back: the writes sent before that error were not kept, and any sent after it ran outside the transaction " *
+  "and are stored. A nested `atomic` does not prevent this. Let the error leave the block, and run the whole block " *
+  "again; check the writes already stored first, so that they are not applied twice.")
 _swallowed_error(::PormGSQLite) = TransactionError(   # unreachable today: SQLite's COMMIT raises when no transaction is open
   "The transaction block caught a database error and returned, but SQLite had already rolled the transaction back.")
+
+# Raise now when the server has already ended the transaction open on `pool` (#2003), for a statement PormG itself adds
+# at the end of a caller's block: `run_once` records its step there, and on MySQL the record would commit by itself.
+function _refuse_ended_transaction(pool::_SQLEngine)
+  ctx = _tx_context_for(pool)
+  (ctx !== nothing && ctx.server_ended[]) && throw(_swallowed_error(pool))
+  return nothing
+end
 
 function _run_in_transaction_impl(f::F, pool::_SQLEngine) where {F<:Function}
   conn = _acquire_in_mode(pool, :write)
@@ -4849,7 +4858,8 @@ A **nested** `atomic`/`run_in_transaction` block on the *same* database automati
 a `SAVEPOINT`: if `f()` throws, only that inner block is rolled back to its savepoint and the
 error propagates, leaving the outer transaction intact (catch it outside the inner block to
 continue). Works identically on PostgreSQL and SQLite (#26). On MySQL a deadlock rolls back the whole
-transaction, the outer block's writes included, and the outer block then raises [`TransactionError`](@ref).
+transaction, the outer block's writes included: let it leave the outer block too. An outer block that
+catches it raises [`TransactionError`](@ref) when it ends.
 
 ```julia
 atomic("db_2") do

@@ -600,8 +600,8 @@ transaction on the same database, or an operation on a model bound to one connec
 while a transaction is open on another.
 
 **A block that caught a database error and returned, after the server had rolled its transaction
-back** (#2003), raised at the end of the block. On PostgreSQL any failed statement does that, and none
-of the block's writes was kept. On MySQL a deadlock does: the writes sent before it were not kept, and
+back** (#2003), raised at the end of the outermost block. On PostgreSQL any failed statement does that, and none
+of the block's writes was kept. On MySQL a deadlock does, or a full lock table: the writes sent before it were not kept, and
 those sent after it ran outside the transaction. On PostgreSQL, put the statement that may fail in an
 `atomic` block of its own; on MySQL, let the deadlock leave the block and run the block again.
 

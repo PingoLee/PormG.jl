@@ -442,7 +442,7 @@ backend_commit_rolled_back(::PormGBackend, @nospecialize(result)) = false
 
 Did the failure `e` (the driver's exception) make the server roll back the whole open transaction and leave it, so
 that the next statement on the connection runs in autocommit? MySQL does on a deadlock, error 1213 (measured on
-8.4), and its `COMMIT` then succeeds with nothing to say about it (#2003).
+8.4) or a full lock table, 1206, and its `COMMIT` then succeeds with nothing to say about it (#2003).
 
 The default answers `false`. PostgreSQL's transaction stays open and aborted, which `backend_commit_rolled_back`
 reads at the `COMMIT`; SQLite's `COMMIT` raises when no transaction is open.

@@ -141,6 +141,14 @@ end
   pool = SEMyPool2003(size = 2)
   @test _SE_CP.run_in_transaction(() -> (_se_swallow(pool, "INSERT duplicate"); "done"), pool) == "done"
   @test _SE_CP.run_in_transaction(() -> (_se_swallow(pool, "UPDATE deadlock"; ignore_tx = true); "done"), pool) == "done"
+  # `run_once` asks before it records its step: nothing is sent after the deadlock, and outside a block it answers nothing.
+  e = _se_error(() -> _SE_CP.run_in_transaction(pool) do
+    _se_swallow(pool, "UPDATE deadlock")
+    _SE_CP._refuse_ended_transaction(pool)
+    PormG.fetch(pool, "INSERT record")
+  end)
+  @test e isa PormG.TransactionError && !any(startswith("INSERT record"), pool.log)
+  @test _SE_CP._refuse_ended_transaction(pool) === nothing
   # A deadlock that leaves the block is raised as itself, after a ROLLBACK, as before.
   e = _se_error(() -> _SE_CP.run_in_transaction(() -> PormG.fetch(pool, "UPDATE deadlock"), pool))
   @test e isa PormG.DatabaseError && e.cause isa SEDeadlock2003 && startswith(last(pool.log), "ROLLBACK")
@@ -163,4 +171,9 @@ end
   @test !ask(pool, result("COMMIT")) && !ask(pool, result(nothing)) && !ask(pool, nothing)
   @test !PormG.backend_ended_transaction(pool, ErrorException("x"))
   @test !ask(SEMyPool2003(), SEReply2003("ROLLBACK"))
+  # MySQL: the two numbers that end the transaction, and those that end the statement alone.
+  my = _SE_CP.MySQLConnectionPool("host='x'")
+  ended(no) = PormG.backend_ended_transaction(my, Main.MySQL.Error(no, "x", "HY000"))
+  @test ended(1213) && ended(1206)
+  @test !any(ended, (1205, 1062, 3024, 1317)) && !PormG.backend_ended_transaction(my, ErrorException("x"))
 end

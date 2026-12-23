@@ -543,7 +543,11 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
         errno_of(e) = Int(CP._driver_cause(e).errno)
         swallow(f, no) = try f() catch e; (e isa PormG.OperationalError && errno_of(e) == no) || rethrow() end
         kept() = sort(Int.(rows("SELECT driverid FROM $(_MY_PARENT) WHERE driverid BETWEEN 900 AND 999").driverid))
-        for (name, wrap) in (("in the block", f -> f()), ("in a nested atomic", f -> PormG.atomic(f, pool)))
+        step = "swallowed deadlock (#2003)"
+        block(f) = PormG.run_in_transaction(f, pool)
+        once(f) = PormG.run_once(_ -> f(), pool, PormG.config[PORMG_DB_FOLDER], step)
+        for (name, wrap, outer) in (("in the block", f -> f(), block), ("in a nested atomic", f -> PormG.atomic(f, pool), block),
+                                    ("in a run_once step", f -> f(), once))
             @testset "$name" begin
                 run("DELETE FROM $(_MY_PARENT)")
                 run("INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (1, 'Senna'), (2, 'Prost')")
@@ -556,7 +560,7 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
                     end
                     PormG.fetch(pool, "UPDATE $(_MY_PARENT) SET surname = 'Mansell' WHERE driverid = 2"; conn = other)
                     err = try
-                        PormG.run_in_transaction(pool) do
+                        outer() do
                             PormG.fetch(pool, "INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (900, 'before')")
                             PormG.fetch(pool, "UPDATE $(_MY_PARENT) SET surname = 'Hill' WHERE driverid = 1")
                             blocked = Threads.@spawn try
@@ -576,6 +580,8 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
                     err isa PormG.TransactionError && @test occursin("deadlock", msg(err))
                     @test fetch(blocked) === nothing
                     @test kept() == [901]
+                    # The step's record would have committed by itself, and the next call would have skipped the step.
+                    outer === once && @test isempty(rows("SELECT name FROM pormg_migrations_data WHERE name = '$(step)'").name)
                 finally
                     blocked === nothing || wait(blocked)
                     try; PormG.fetch(pool, "ROLLBACK"; conn = other); catch; end

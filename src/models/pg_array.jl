@@ -337,7 +337,10 @@ pg_array_element_text(::CBool, v::Bool) = v ? "t" : "f"
 pg_array_element_text(::Union{CText, CVarChar, CUUID}, v::AbstractString) = String(v)
 pg_array_element_text(::CDate, v::Date) = string(v)
 pg_array_element_text(::CDateTime, v::ZonedDateTime) = _canonicalize_datetime_utc(v)
-pg_array_element_text(::CDateTime, v::DateTime) = Dates.format(v, dateformat"yyyy-mm-ddTHH:MM:SS.sss")
+function pg_array_element_text(::CDateTime, v::DateTime)
+  0 <= year(v) <= 9999 || _refuse_datetime_year()   # `yyyy` keeps a year's last four digits
+  return Dates.format(v, dateformat"yyyy-mm-ddTHH:MM:SS.sss")
+end
 
 # A `Decimal` in plain fixed-point text with no trailing fractional zeros: `1.50` and `1.5` are one
 # value, and the catalog prints a default at the column's scale. Built from the coefficient and the

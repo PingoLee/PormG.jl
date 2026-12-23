@@ -5338,8 +5338,8 @@ end
 end
 
 
-# Precompiled once (issue #79): the canonical writer's open arm formats with it (`_canonicalize_datetime_other`), and
-# the UTC zone is built once rather than per value.
+# `DATETIME_FORMAT` compiled once, the format the canonical text is held to in the tests; the UTC zone is built once
+# rather than per value.
 const _DATETIME_DATEFORMAT = DateFormat(DATETIME_FORMAT)
 const _DATETIME_UTC_TZ = TimeZone("UTC")
 
@@ -5606,10 +5606,10 @@ end
 # `repeat(::Char, ::Int)` called from untyped code, which a trimmed image has no code for, so the full fixture
 # entry's auto-filled timestamp raised `MissingCodeError` whenever one of its fields needed a leading zero. The text
 # is the one `Dates.format` writes: each field zero-padded to its width (`yyyy`, `mm`, …, `sss`) and UTC's offset,
-# `+00:00`. Any other year takes `Dates.format` itself, in the open arm (it keeps a year's last four digits).
+# `+00:00`. Any other year is refused: `Dates.format` keeps a year's last four digits, so year 12024 was written as 2024.
 function _canonicalize_datetime_utc(value::ZonedDateTime)::String
   dt = value.utc_datetime
-  0 <= year(dt) <= 9999 || return _canonicalize_datetime_other(value)
+  0 <= year(dt) <= 9999 || _refuse_datetime_year()
   io = IOBuffer()
   _print_zero_padded(io, year(dt), 4); print(io, '-')
   _print_zero_padded(io, month(dt), 2); print(io, '-')
@@ -5621,8 +5621,9 @@ function _canonicalize_datetime_utc(value::ZonedDateTime)::String
   print(io, "+00:00")
   return String(take!(io))
 end
-@noinline _canonicalize_datetime_other(value::ZonedDateTime)::String =
-  Dates.format(astimezone(value, _DATETIME_UTC_TZ), _DATETIME_DATEFORMAT)
+# The rule a timestamp's text already has (`parse_timestamp_text`: a year of exactly four digits), for a value.
+@noinline _refuse_datetime_year() = throw(InvalidValueError(
+  "The datetime's year, in UTC, is outside 0 to 9999: a timestamp is written with a four-digit year.", :range))
 
 function _print_zero_padded(io::IOBuffer, v::Int, width::Int)
   for _ in (ndigits(v) + 1):width

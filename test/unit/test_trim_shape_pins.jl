@@ -8141,6 +8141,17 @@ else
     @test any(st -> st isa Expr && st.head === :invoke && occursin("PormGArrayLiteral", string(st.args[1])), ci.code)
   end
 
+  # What: PostgreSQL's bind of an array, for the element types a bulk write and a membership filter bind.
+  # Expected: no `any` at run time, so the search for a `Time` in the list is compiled for the list's own type.
+  # Why: #2005. Placed after the arms that may replace `value`, that search was a call on an untyped value: the trimmed
+  #   PostgreSQL binary raised `MethodError` in `bulk_insert` (exit 9), and nothing under the JIT showed it.
+  @testset "an array's search for a Time is static (#2005)" begin
+    QB = PormG.QueryBuilder
+    for V in (Vector{Any}, Vector{Union{Missing,Int64}}, Vector{Int64}, Vector{String})
+      @test filter(c -> occursin(r"\bany\b", c), _dynamic_calls_kw(QB.add_parameter!, (QB.PormGPostgresParam, V))) == String[]
+    end
+  end
+
   # What: the detector itself, on a function that does make a dynamic call.
   # Expected: it reports the call.
   # Why: a detector that never finds anything would pass every pin above for the wrong reason.

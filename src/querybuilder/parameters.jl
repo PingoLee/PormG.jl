@@ -363,6 +363,9 @@ end
 function add_parameter!(pq::PormGPostgresParam, value::AbstractArray; contains::Bool=false, operator::String="", sql_type::Union{Nothing,String}=nothing)
   contains && (throw(FilterError("Contains option is not supported for array parameters")))
   pq.parameter_count += 1
+  # #2005: a list holding a `Time` is refused where the server would round one. Asked first, while `value` still has its
+  # own type: the two arms below may replace it, and after them `any` is a run-time call a trimmed image does not hold.
+  any(v -> v isa Dates.Time, value) && _pg_written_time(value)
   # #466: a membership list over a BinaryField arrives as `PormGBytes` elements (the formatter maps
   # per element, #411), and LibPQ's array renderer would `show` the wrapper into the literal. Unwrap
   # to the scalar arm's hex text; `= ANY($N)` infers `bytea[]` from the column. Any other list is
@@ -375,7 +378,6 @@ function add_parameter!(pq::PormGPostgresParam, value::AbstractArray; contains::
   if any(v -> v isa Union{Dates.Period,Dates.CompoundPeriod}, value)
     value = map(v -> v isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(v) : v, value)
   end
-  any(v -> v isa Dates.Time, value) && _pg_written_time(value)   # #2005
   _push_parameter!(pq, value)
   return "\$$(pq.parameter_count)$(_postgres_parameter_cast(sql_type))"
 end

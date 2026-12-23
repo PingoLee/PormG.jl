@@ -58,7 +58,9 @@ Season = Models.Model("p3k_season",
 Kit = Models.Model("p3k_kit",
   id = Models.IDField(),
   slug = Models.CharField(unique = true),
-  blob = Models.BinaryField(null = true))
+  blob = Models.BinaryField(null = true),
+  notes = Models.TextField(null = true, db_column = "kit_notes"),
+  telemetry = Models.JSONField(null = true))
 Models.@models Team Car Status Stint Garage Sponsor Season Kit
 end
 
@@ -95,7 +97,7 @@ if only_on(:mysql, "bulk writes through the MySQL query builder (phase 3c)")
         run("CREATE TABLE `p3k_sponsor` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, `name` VARCHAR(255) NOT NULL)" * tail)
         run("CREATE TABLE `p3k_season` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, `year` INT NOT NULL)" * tail)
         run("CREATE TABLE `p3k_kit` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, `slug` VARCHAR(255) NOT NULL UNIQUE, " *
-            "`blob` LONGBLOB NULL)" * tail)
+            "`blob` LONGBLOB NULL, `kit_notes` LONGTEXT NULL, `telemetry` JSON NULL)" * tail)
         o, r = rel.owner_column, rel.related_column
         run("CREATE TABLE `$(rel.through_table)` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, `$(o)` BIGINT NOT NULL, " *
             "`$(r)` BIGINT NOT NULL, UNIQUE KEY `$(rel.through_table)_uq` (`$(o)`, `$(r)`), " *
@@ -328,7 +330,8 @@ if only_on(:mysql, "bulk writes through the MySQL query builder (phase 3c)")
         end
 
         # What: bytes with high values and a NUL round-trip through bulk_insert and bulk_update.
-        # SQL: bulk_update's `UPDATE `p3k_kit` AS `Tb`, (VALUES ROW(?, ?)) AS source (`blob`, `slug`) SET
+        # SQL: bulk_update's `UPDATE `p3k_kit` AS `Tb`, (SELECT CAST(NULL AS BINARY(4294967295)), NULL FROM DUAL WHERE FALSE UNION
+        #      ALL VALUES ROW(?, ?)) AS source (`blob`, `slug`) SET
         #      `Tb`.`blob` = source.`blob` WHERE `Tb`.`slug` = source.`slug``, the bytes bound as bytes.
         # Why: the derived table's column must stay binary: as text in the connection's utf8mb4, MySQL
         #      refuses a byte sequence that is not UTF-8 (1366).
@@ -342,6 +345,55 @@ if only_on(:mysql, "bulk writes through the MySQL query builder (phase 3c)")
                               columns = ["blob", "slug"], match_on = ["slug"])
             @test res.count == 2
             @test blob("k1") == updated && blob("k2") == payload
+        end
+
+        # What: bulk_update writes text, bytes and JSON longer than 65535 bytes, in a chunk of one row and beside a NULL
+        #      and a short value.
+        # SQL: UPDATE `p3k_kit` AS `Tb`, (SELECT CAST(NULL AS CHAR(…)), … FROM DUAL WHERE FALSE UNION ALL VALUES ROW(?, …), …) AS source (…) …
+        # Why: MySQL types a `?` of a derived table as a string of 65535 bytes. A one-row chunk stored the first 65535
+        #      bytes and reported success; more rows raised 1406 (Data too long).
+        @testset "bulk_update writes values longer than 64 KiB whole" begin
+            long_text = "é"^50_000                                   # 100000 bytes
+            long_blob = repeat(UInt8[0x00, 0xFF, 0x41], 30_000)      # 90000 bytes
+            long_json = Dict("laps" => "x"^80_000)
+            slugs = ["long1", "long2", "long3"]
+            bulk_insert(K.Kit, DataFrame(slug = slugs))
+            df = DataFrame(slug = slugs, notes = [long_text, missing, "short"], blob = [long_blob, missing, UInt8[0x01]],
+                           telemetry = [long_json, missing, Dict("laps" => 1)])
+            stored(slug) = only(K.Kit.objects.filter("slug" => slug).values("notes", "blob", "telemetry").list())
+            for chunk in (1, 2, 1000)
+                K.Kit.objects.filter("slug__@in" => slugs).update("notes" => "old", "blob" => UInt8[0x02], "telemetry" => Dict())
+                @test bulk_update(K.Kit, df; match_on = ["slug"], chunk_size = chunk).count == 3
+                row = stored("long1")
+                @test row[:notes] == long_text && collect(row[:blob]) == long_blob
+                @test length(row[:telemetry]) > 80_000 && occursin("x"^80_000, row[:telemetry])
+                @test all(ismissing, values(stored("long2")))
+                @test stored("long3")[:notes] == "short" && collect(stored("long3")[:blob]) == UInt8[0x01]
+            end
+            # A column too narrow for the value refuses it, as `update` does, and keeps what it had.
+            K.Kit.objects.filter("notes__@isnull" => false).update("notes" => "old")
+            run("ALTER TABLE `p3k_kit` MODIFY `kit_notes` TEXT NULL")
+            e = caught(() -> bulk_update(K.Kit, df[1:1, ["slug", "notes"]]; match_on = ["slug"]))
+            @test e isa PormG.StatementError && occursin("too long", sprint(showerror, e))
+            @test only(K.Kit.objects.filter("slug" => "long1").values("notes").list())[:notes] == "old"
+        end
+
+        # What: bulk_update of a `DateTimeField` before 1970 and after 3001, alone, beside a later one, and as a match key.
+        # SQL: the cell binds `1950-05-13T14:00:00.000`, the UTC text without its `+00:00`.
+        # Why: assigning text with an offset from a derived table's column, MySQL converts it only between 1970 and 3001,
+        #      so the first championship race raised 1292 (Incorrect datetime value) here and nowhere else.
+        @testset "bulk_update writes a timestamp of any year" begin
+            instants = [DateTime(1950, 5, 13, 14), DateTime(2024, 3, 2, 15), DateTime(9999, 12, 31, 23, 59, 59, 999), DateTime(0, 1, 1)]
+            bulk_insert(K.Stint, DataFrame(time = [9001.0, 9002.0, 9003.0, 9004.0]))
+            for chunk in (1, 1000)
+                K.Stint.objects.filter("time__@gte" => 9001.0).update("at" => nothing)
+                @test bulk_update(K.Stint, DataFrame(time = [9001.0, 9002.0, 9003.0, 9004.0], at = instants);
+                                  match_on = ["time"], chunk_size = chunk).count == 4
+                got = [row[:at] for row in K.Stint.objects.filter("time__@gte" => 9001.0).order_by("time").values("at").list()]
+                @test [DateTime(t, PormG.Dates.UTC) for t in got] == instants
+            end
+            @test bulk_update(K.Stint, DataFrame(at = instants[1:1], pitted = [true]); match_on = ["at"]).count == 1
+            K.Stint.objects.filter("time__@gte" => 9001.0).delete()
         end
     finally
         run("DROP TABLE IF EXISTS `$(rel.through_table)`")

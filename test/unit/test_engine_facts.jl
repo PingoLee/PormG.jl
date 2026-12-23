@@ -115,7 +115,7 @@ const _EF_MYSQL_DECIDED = Set([:_engine_key, :_begin_write_sql, :_after_begin_sq
                                :_bulk_binds_column_arrays, :_overrides_generated_identity, :_allocate_ids,
                                :_allocates_ids_in_transaction, :_counts_skips_from_report,
                                # Phase 3c-2 (bulk_update): a `VALUES ROW(…)` derived table.
-                               :_values_row_prefix,
+                               :_values_row_prefix, :_bulk_source_type, :_bulk_source_cell,
                                # Phase 4a (migrations on a schema created from nothing): alters in
                                # place, adopts no index it did not create, compares index names
                                # case-insensitively, its own ignore list, a parenthesized DEFAULT

@@ -334,10 +334,17 @@ end
 
 function set(manager::ManyToManyManager, targets...)
   _m2m_has_extra_fields(manager) && throw(QueryBuildError("Cannot use direct many-to-many manager mutators (add, remove, clear, set) on relationship with a custom through model that has extra fields. Create/delete through model objects directly instead."))
-  desired_ids = Set(_m2m_target_ids(manager, targets))
+  target_ids = _m2m_target_ids(manager, targets)
+  integer_field = _m2m_integer_key(manager.related_model.fields[manager.relation.related_pk])
   return _with_m2m_connection(manager) do settings, _, _
     return run_in_transaction(settings) do
       current_ids = Set(_m2m_current_ids(manager))
+      # An integer key given as text (`"5"`) is compared as the integer `add` binds (`_m2m_bound_id`), which is what the
+      # driver returns: as text it was never among the current ids, so `set` deleted a link that was already there,
+      # inserted it again under a new id, and counted both. The ids read back have the last word: a key that is a foreign
+      # key to a text key has an integer field type and text ids, where `"007"` and `"7"` are two rows.
+      integer_key = integer_field && !any(id -> id isa AbstractString, current_ids)
+      desired_ids = Set{Any}(_m2m_bound_id(id, integer_key) for id in target_ids)
       to_remove = collect(setdiff(current_ids, desired_ids))
       to_add = collect(setdiff(desired_ids, current_ids))
 

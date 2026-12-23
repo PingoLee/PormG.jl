@@ -577,6 +577,32 @@ end
     M.M2m_sponsor_scratch.objects.delete(allow_delete_all=true)
 end
 
+# What: `set` called with integer keys given as text (`"5"`), alone and mixed with numbers and a repeat.
+# Expected SQL: only the `SELECT` of the current ids when nothing changes; the `DELETE`/`INSERT` of `remove`/`add` for the
+#   real difference otherwise.
+# Why: `add` takes `5` and `"5"` as one target, but `set` compared the text with the integers it read back, so it deleted
+#   links that were already there, inserted them again under new ids, and reported them as added and removed.
+@testset "Many-to-Many: set takes an integer key's text as that key" begin
+    clean() = foreach(m -> m.objects.delete(allow_delete_all=true),
+                      (M.M2m_link_plain_scratch, M.M2m_driver_plain_scratch, M.M2m_team_plain_scratch))
+    clean()
+    a, b, c = [M.M2m_team_plain_scratch.objects.create("name" => n)[:id] for n in ("TextKeyA", "TextKeyB", "TextKeyC")]
+    manager = M.M2m_driver_plain_scratch.teams(M.M2m_driver_plain_scratch.objects.create("driverref" => "textkey1"))
+    # Each link row's own id and its team: a row deleted and inserted again gets a new id.
+    links() = Set((row[:id], row[:team]) for row in M.M2m_link_plain_scratch.objects.values("id", "team").list())
+
+    manager.add(a, b)
+    before = links()
+    @test manager.set(string(a), string(b)) == (added = 0, removed = 0)
+    @test manager.set(a, string(b), string(a)) == (added = 0, removed = 0)
+    @test links() == before
+
+    @test manager.set(string(b), string(c), c) == (added = 1, removed = 1)
+    @test Set(last.(links())) == Set([b, c])
+    @test intersect(links(), before) == filter(l -> last(l) == b, before)
+    clean()
+end
+
 @testset "Many-to-Many: set rolls back on failure" begin
     M.M2m_driver_endorsement_scratch.objects.delete(allow_delete_all=true)
     M.M2m_sponsor_scratch.objects.delete(allow_delete_all=true)

@@ -4153,7 +4153,7 @@ function JSONField(; kwargs...)
       (e isa InterruptException || e isa StackOverflowError) && rethrow()   # #472
       e isa InvalidValueError && throw(FieldValidationError("Invalid default value for JSONField: $(e.reason)"))
       default isa AbstractString && rethrow()
-      # Any other failure serializing a collection (`JSON.json` refuses `NaN`, for one) keeps the
+      # Any other failure serializing a collection (a type's own `lower` that throws no `ArgumentError`) keeps the
       # report it had before #954: `validate_default` raises it as a FieldValidationError.
       validate_default(default, Union{String, Nothing}, "JSONField", x -> format_json_sql(x))
       rethrow()

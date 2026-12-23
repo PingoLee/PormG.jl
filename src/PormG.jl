@@ -260,7 +260,8 @@ export PoolError, error_message, DefinitionError
 # report what the database itself refused once a statement got there, so
 # `catch PormGError` finally covers constraint violations, rejected SQL and dropped connections
 # without an app naming `SQLite.SQLiteException` / `LibPQ.Errors.*`. The driver exception stays
-# reachable on `.cause`. `TransactionError` is transaction-API misuse — not a database failure.
+# reachable on `.cause`. `TransactionError` is not a database failure: the transaction API was
+# misused, or a block swallowed a database error (#2003), which is then its `.cause`.
 export DatabaseError, IntegrityError, OperationalError, StatementError, TransactionError
 export with_advisory_lock  # try_advisory_lock / release_advisory_lock removed (not implemented)
 export fetch_async, await_result, FetchTask, run_in_transaction, atomic, with_savepoint  # Async-first API

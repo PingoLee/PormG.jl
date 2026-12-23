@@ -996,9 +996,11 @@ end
 
 # Transactions: a block that catches a database error (#2003)
 # What: a block writes a row, catches the duplicate key of a second write, and returns; then the same with an error of
-#   its own, and with the failing write in a nested `atomic` caught outside it.
+#   its own, with the failing write in a nested `atomic` caught outside it, and with a failed SELECT in a block that only
+#   reads.
 # Expected: the first raises `TransactionError` where a failed statement aborts the transaction, with no row kept, and
-#   returns its value with the first row kept elsewhere. The other two return on every engine and keep the row. SQL:
+#   returns its value with the first row kept elsewhere. The next two return on every engine and keep the row;
+#   the last raises where the first does. SQL:
 #   BEGIN, INSERT, INSERT (refused), COMMIT, and nothing after it; with the nested block, SAVEPOINT and
 #   ROLLBACK TO SAVEPOINT around the refused INSERT.
 # Why: PostgreSQL answers that COMMIT with `ROLLBACK` and no error, so the block returned "done" with nothing kept.
@@ -1025,6 +1027,7 @@ end
       err = try block(); nothing catch e; e end
       @test err isa PormG.TransactionError
       @test occursin("caught a database error", PormG.error_message(err))
+      @test err.cause isa PormG.IntegrityError
       @test names() == ["exists"]
     else
       @test block() == "done"
@@ -1050,6 +1053,18 @@ end
     end
     @test nested == "done"
     @test names() == ["after", "exists", "outer", "own error"]
+
+    # A block that only reads gives the same answer: the COMMIT's reply does not depend on what the block wrote.
+    read_only() = PormG.run_in_transaction(PORMG_DB_FOLDER) do
+      try PormG.fetch(pool, "SELECT * FROM no_such_table_2003") catch e; e isa PormG.StatementError || rethrow() end
+      "done"
+    end
+    if aborts
+      err = try read_only(); nothing catch e; e end
+      @test err isa PormG.TransactionError && err.cause isa PormG.StatementError
+    else
+      @test read_only() == "done"
+    end
 
     # `without_foreign_keys` runs the caller's code in a transaction of its own, and gives the same answer.
     if requires(:deferred_foreign_keys)

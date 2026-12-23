@@ -218,6 +218,9 @@ const _OKR_REVIEWED = Dict(
   # and an offline pool runs no statement (refused before a driver sees it), so it raises none.
   ("ext/PormGSQLiteExt.jl", "backend_error_fields") => 1,
   ("ext/PormGLibPQExt.jl", "backend_error_fields") => 1,
+  # Reads the command tag of the result a `COMMIT` returned (#2003). An offline pool opens no transaction: acquiring
+  # its connection is refused in `ensure_before_connect!`, so no COMMIT of its ever has a result.
+  ("ext/PormGLibPQExt.jl", "backend_commit_rolled_back") => 1,
 )
 
 # Every non-comment mention of a concrete pool type, per file, constructor calls aside: the backstop
@@ -242,7 +245,7 @@ const _OKR_MENTIONS = Dict(
   "ext/PormGMySQLExt.jl" => 1,           # `_Pool` (reviewed)
   "ext/PormGPostgresExt.jl" => 1,        # `_Pool` (reviewed)
   "ext/PormGSQLiteExt.jl" => 2,          # `backend_handle_type` (#1683), `backend_error_fields` (#1696), reviewed
-  "ext/PormGLibPQExt.jl" => 2,           # `backend_handle_type` (#1683), `backend_error_fields` (#1696), reviewed
+  "ext/PormGLibPQExt.jl" => 3,           # `backend_handle_type` (#1683), `backend_error_fields` (#1696), `backend_commit_rolled_back` (#2003), reviewed
 )
 
 function _okr_mentions(root::String)

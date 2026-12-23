@@ -551,6 +551,9 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
             @testset "$name" begin
                 run("DELETE FROM $(_MY_PARENT)")
                 run("INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (1, 'Senna'), (2, 'Prost')")
+                # A record an earlier failed run left would skip the step.
+                PormG.run_once(_ -> nothing, pool, PormG.config[PORMG_DB_FOLDER], "creates the history table (#2003)")
+                run("DELETE FROM pormg_migrations_data WHERE name LIKE '%(#2003)'")
                 other = CP.acquire_connection(pool)
                 blocked = nothing
                 try

@@ -453,8 +453,11 @@ q.filter("raceid" => 1)
     - **A deadlock, on MySQL** (error 1213, and 1206, a full lock table): MySQL rolls the whole transaction back at once, savepoints
       included. The writes sent before it are lost, and any sent after it run outside the
       transaction, each committing by itself. The outermost block raises `TransactionError` when
-      it ends. Let the deadlock leave the block, and run the whole block again. PormG sees the deadlock
-      when the block awaits the statement, so await every task inside the block. A lock wait timeout (1205) undoes
+      it ends, and a nested `atomic` that ends after the deadlock raises `StatementError`, its savepoint
+      being gone. Let the deadlock leave the block, and run the whole block again; if the block had gone
+      on, check the writes already stored first. PormG sees the deadlock when the block awaits the
+      statement through an ORM call, `fetch(conn, sql)` or `await_result`: not in a task nobody awaits, nor
+      in the raw task of `with_transaction_async`. A lock wait timeout (1205) undoes
       only its own statement, unless the server runs with `innodb_rollback_on_timeout=ON` (off by
       default). PormG cannot see that setting's rollback, so do not swallow a 1205 on such a server.
 

@@ -4577,9 +4577,10 @@ This is the recommended way to run transactions as it ensures:
 4. Connection is properly released back to the pool
 
 If `f` catches a database error and returns, and the server had rolled the transaction back because of
-it (any failed statement on PostgreSQL, a deadlock on MySQL), the outermost block raises
+it (any failed statement on PostgreSQL, a deadlock or a full lock table on MySQL), the outermost block raises
 [`TransactionError`](@ref) instead of returning. Put a statement that may fail in a nested
-[`atomic`](@ref) and catch its error outside that inner block.
+[`atomic`](@ref) and catch its error outside that inner block; on MySQL that does not survive a
+deadlock, which should leave the block.
 
 # Example using PormG objects
 ```julia

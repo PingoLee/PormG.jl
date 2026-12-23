@@ -19,8 +19,8 @@ midnight the column held `24:00:00`, which a Julia `Time` cannot hold, so every 
 | `Value(Time(10, 20, 30, 123, 456, 700))` | rounded on PostgreSQL, cut to microseconds on MySQL | `InvalidValueError` |
 | `TimeField(default = Time(9, 30, 0, 0, 0, 1))` | rounded | `InvalidValueError` when a row takes it or a migration writes it |
 
-A string follows the same rule. `"10:20:30.123456000"` is exact and is still accepted. A string inside an
-expression (`Cast(Value("…"), "time")`, a `Case` branch) is text and is not checked.
+A string follows the same rule. `"10:20:30.123456000"` is exact and is still accepted. A string an
+expression produces (the operand of a `Cast` or a `Coalesce`, a `Case` branch) is text and is not checked.
 
 ### How to find the calls to migrate
 
@@ -28,7 +28,7 @@ expression (`Cast(Value("…"), "time")`, a `Case` branch) is text and is not ch
 `time_ns()` or by the sixth argument of `Time(…)`, and for a time string of more than six fraction digits:
 
 ```
-grep -rnE "Nanosecond|time_ns\(|Time\(([^,()]+,){5}|:[0-9]{2}[.,][0-9]{7,9}" --include=*.jl .
+grep -rnE "Nanosecond|time_ns\(|Time\(([^,()]+,){5}|:[0-9]{1,2}[.,][0-9]{7,9}" --include=*.jl .
 ```
 
 ### Migrate your app

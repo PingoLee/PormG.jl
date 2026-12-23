@@ -5577,6 +5577,7 @@ else
     for P in (CP.SQLiteConnectionPool, CP.PostgresConnectionPool{:libpq}, CP.PostgresConnectionPool{:postgres},
               CP.MySQLConnectionPool)
       @test (P, _dynamic_calls(CP._await_on, (P, CP.FetchTask))) == (P, String[])
+      @test (P, _dynamic_calls(CP._note_transaction_failure!, (P, Any, Any))) == (P, String[])   # its error path (#2003)
       @test (P, _dynamic_calls_kw(CP._recover_abandoned_connection!, (P, Any, Any))) == (P, String[])
     end
     @test _dynamic_calls(CP._fetch_interruptible, (Any,)) == String[]

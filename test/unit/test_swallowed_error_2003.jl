@@ -11,6 +11,9 @@
 #   * MySQL rolls the whole transaction back at a deadlock (1213) and answers COMMIT with a plain OK, so the failure
 #     itself is recorded on the block's context (`backend_ended_transaction`), whichever call sent the statement
 #     and even when a nested `atomic` was around it.
+#   * After that failure PormG refuses every statement on the block's own connection: the session is in autocommit, so
+#     each would commit by itself. A caller's own lifecycle on another connection is not touched.
+#   * `TransactionError.cause` is the error the block caught.
 #   * A block that commits is unchanged: BEGIN, its statements, COMMIT, and its value returned.
 #
 # Hermetic: mock pools. The servers' real answers are in test/integration/test_transactions.jl and
@@ -28,6 +31,8 @@ mutable struct SEConn2003
 end
 Base.close(c::SEConn2003) = (c.closed = true; nothing)
 struct SEDeadlock2003 <: Exception end   # the mock MySQL driver's 1213
+struct SEAborted2003 <: Exception end    # the mock PostgreSQL driver's 25P02
+PormG.backend_error_fields(::SEAborted2003) = PormG._error_record("25P02", nothing, nothing, nothing, "mock: aborted")
 struct SEReply2003                        # the mock driver's result: a command tag
   tag::String
 end
@@ -57,11 +62,13 @@ for (P, A) in ((:SEPGPool2003, :PormGPostgres), (:SEMyPool2003, :PormGMySQL))
       startswith(sql, "COMMIT") && (p.commit isa Exception ? throw(p.commit) : return SEReply2003(p.commit))
       occursin("deadlock", sql) && throw(SEDeadlock2003())
       occursin("duplicate", sql) && error("mock: refused")
+      occursin("aborted", sql) && throw(SEAborted2003())
       SEReply2003("OK")
     end
   end
 end
 PormG.backend_commit_rolled_back(::SEPGPool2003, @nospecialize(r)) = r isa SEReply2003 && r.tag == "ROLLBACK"
+PormG.backend_copy_in!(::SEPGPool2003, conn, sql::String, data_itr) = error("mock: COPY refused")
 PormG.backend_ended_transaction(::SEMyPool2003, @nospecialize(e)) = e isa SEDeadlock2003
 
 # The error `f` raises, or `nothing`.
@@ -152,6 +159,129 @@ end
   # A deadlock that leaves the block is raised as itself, after a ROLLBACK, as before.
   e = _se_error(() -> _SE_CP.run_in_transaction(() -> PormG.fetch(pool, "UPDATE deadlock"), pool))
   @test e isa PormG.DatabaseError && e.cause isa SEDeadlock2003 && startswith(last(pool.log), "ROLLBACK")
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Transactions: MySQL, a statement sent after the swallowed deadlock
+# What: a block that catches a deadlock, directly and inside a nested `atomic`, and then sends an INSERT by `fetch`, by
+#   `fetch` with the block's own connection as `conn`, by `with_transaction` and by `with_transaction_async`; then a
+#   caller's own lifecycle around `with_tx_context`, alone and inside a block on another connection.
+# Expected: `TransactionError` for each INSERT, and none of them sent; no `ROLLBACK TO SAVEPOINT` after the deadlock. The
+#   caller's own ROLLBACK is sent.
+# Why: the server has left the transaction, so each of those INSERTs would have committed by itself.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a statement after a swallowed deadlock is refused (#2003)" begin
+  key = "se2003_after"
+  conn_of(p) = PormG.Configuration.transaction_connection_for(p)
+  for nested in (false, true)
+    pool = SEMyPool2003()
+    PormG.config[key] = PormG.Configuration.Settings(connections = pool)
+    try
+      later = Any[]
+      e = _se_error(() -> _SE_CP.run_in_transaction(pool) do
+        deadlock() = PormG.fetch(pool, "UPDATE deadlock")
+        @test _se_error(nested ? () -> PormG.atomic(deadlock, pool) : deadlock) isa PormG.DatabaseError
+        push!(later, _se_error(() -> PormG.fetch(pool, "INSERT after")))
+        push!(later, _se_error(() -> PormG.fetch(pool, "INSERT after"; conn = conn_of(pool))))
+        push!(later, _se_error(() -> _SE_CP.with_transaction(pool, "INSERT after"; conn = conn_of(pool))))
+        push!(later, _se_error(() -> _SE_CP.with_transaction_async(pool, "INSERT after"; conn = conn_of(pool))))
+        "done"
+      end)
+      @test e isa PormG.TransactionError
+      @test length(later) == 4 && all(x -> x isa PormG.TransactionError, later)
+      @test !any(startswith("INSERT after"), pool.log)
+      @test !any(startswith("ROLLBACK TO"), pool.log)
+      @test pool.available == [true] && pool.renewals[] == 0
+    finally
+      delete!(PormG.config, key)
+    end
+  end
+
+  # A nested block that swallows the deadlock inside itself raises the same error at its own end.
+  pool = SEMyPool2003()
+  PormG.config[key] = PormG.Configuration.Settings(connections = pool)
+  try
+    inner = Ref{Any}(nothing)
+    _se_error(() -> _SE_CP.run_in_transaction(pool) do
+      inner[] = _se_error(() -> PormG.atomic(() -> _se_swallow(pool, "UPDATE deadlock"), pool))
+    end)
+    @test inner[] isa PormG.TransactionError
+  finally
+    delete!(PormG.config, key)
+  end
+
+  pool = SEMyPool2003()
+  PormG.Configuration.with_tx_context(pool, pool.connections[1]) do
+    _se_swallow(pool, "UPDATE deadlock")
+    _SE_CP.with_transaction(pool, "ROLLBACK;"; conn = conn_of(pool))
+  end
+  @test last(pool.log) == "ROLLBACK;"
+
+  # The same lifecycle on a second connection, inside a healthy block: neither one touches the other.
+  pool = SEMyPool2003(size = 2)
+  @test _SE_CP.run_in_transaction(pool) do
+    other = only(c for c in pool.connections if c !== conn_of(pool))
+    PormG.Configuration.with_tx_context(pool, other) do
+      _se_swallow(pool, "UPDATE deadlock")
+      _SE_CP.with_transaction(pool, "ROLLBACK;"; conn = other)
+    end
+    PormG.fetch(pool, "INSERT outer")
+    "done"
+  end == "done"
+  @test "ROLLBACK;" in pool.log && "INSERT outer" in pool.log
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Transactions: the error the block caught is the `cause`
+# What: a PostgreSQL block that swallows a refused statement, then one whose first failure a nested `atomic` undid; and a
+#   MySQL block that swallows a deadlock.
+# Expected: `cause` is the very error the block caught; the undone failure is never the cause; `nothing` for misuse.
+# Why: the block hid the only account of what went wrong, and the `TransactionError` is all its caller gets.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "the swallowed error is the cause of the TransactionError (#2003)" begin
+  key = "se2003_cause"
+  for (pool, sql) in ((SEPGPool2003(commit = "ROLLBACK"), "INSERT duplicate"), (SEMyPool2003(), "UPDATE deadlock"))
+    caught = Ref{Any}(nothing)
+    e = _se_error(() -> _SE_CP.run_in_transaction(() -> (caught[] = _se_error(() -> PormG.fetch(pool, sql)); "done"), pool))
+    @test e isa PormG.TransactionError && caught[] isa PormG.DatabaseError
+    @test e.cause === caught[]
+  end
+
+  pool = SEPGPool2003(commit = "ROLLBACK")   # rolled back for a reason PormG did not see
+  PormG.config[key] = PormG.Configuration.Settings(connections = pool)
+  try
+    e = _se_error(() -> _SE_CP.run_in_transaction(pool) do
+      _se_error(() -> PormG.atomic(() -> PormG.fetch(pool, "INSERT duplicate"), pool))
+      "done"
+    end)
+    @test e isa PormG.TransactionError && e.cause === nothing
+  finally
+    delete!(PormG.config, key)
+  end
+  @test PormG.TransactionError("misuse").cause === nothing
+
+  # The refusal PostgreSQL gives every later statement (25P02) does not replace the error that aborted the transaction.
+  pool = SEPGPool2003(commit = "ROLLBACK")
+  first_error = Ref{Any}(nothing)
+  e = _se_error(() -> _SE_CP.run_in_transaction(pool) do
+    first_error[] = _se_error(() -> PormG.fetch(pool, "INSERT duplicate"))
+    @test _se_error(() -> PormG.fetch(pool, "SELECT aborted")).sqlstate == "25P02"
+  end)
+  @test first_error[] isa PormG.DatabaseError && e.cause === first_error[]
+
+  # Two statements in flight when the deadlock arrives: the deadlock stays the cause.
+  pool = SEMyPool2003()
+  e = _se_error(() -> _SE_CP.run_in_transaction(pool) do
+    a, b = PormG.fetch_async(pool, "UPDATE deadlock"), PormG.fetch_async(pool, "INSERT duplicate")
+    foreach(t -> (@test _se_error(() -> PormG.await_result(t)) isa PormG.DatabaseError), (a, b))
+  end)
+  @test e isa PormG.TransactionError && e.cause.cause isa SEDeadlock2003
+
+  # COPY does not go through `await_result`, and is recorded too.
+  pool = SEPGPool2003(commit = "ROLLBACK")
+  copied = Ref{Any}(nothing)
+  e = _se_error(() -> _SE_CP.run_in_transaction(() -> (copied[] = _se_error(() -> _SE_CP.fetch_copy(pool, "COPY t FROM STDIN", ["1"]))), pool))
+  @test copied[] isa PormG.DatabaseError && e.cause === copied[]
 end
 
 # ─────────────────────────────────────────────────────────────────────────────

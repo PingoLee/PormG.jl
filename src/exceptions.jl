@@ -590,7 +590,7 @@ function Base.show(io::IO, e::DatabaseError)
 end
 
 """
-    TransactionError(msg) <: PormGError
+    TransactionError(msg; cause = nothing) <: PormGError
 
 A transaction block could not do what its caller would assume. Two groups:
 
@@ -601,9 +601,12 @@ while a transaction is open on another.
 
 **A block that caught a database error and returned, after the server had rolled its transaction
 back** (#2003), raised at the end of the outermost block. On PostgreSQL any failed statement does that, and none
-of the block's writes was kept. On MySQL a deadlock does, or a full lock table: the writes sent before it were not kept, and
-those sent after it ran outside the transaction. On PostgreSQL, put the statement that may fail in an
-`atomic` block of its own; on MySQL, let the deadlock leave the block and run the block again.
+of the block's writes was kept. On MySQL a deadlock does, or a full lock table: the writes sent before it were not
+kept, and once PormG has seen that error, the next statement of the block and the end of a nested block raise this
+one too, instead of letting a statement commit by itself. `cause` holds the [`DatabaseError`](@ref) that made the
+server roll back, or `nothing` when PormG saw none: the deadlock on MySQL, and on PostgreSQL the last error before
+the refusals (SQLSTATE `25P02`) that follow it. On PostgreSQL, put the statement that may fail in an `atomic` block
+of its own; on MySQL, let the deadlock leave the block and run the block again.
 
 Not a [`DatabaseError`](@ref): the server's own error was the one the block caught. A deadlock or a
 forced rollback that is *not* caught leaves the block as an [`OperationalError`](@ref).
@@ -614,7 +617,8 @@ config is wrong" when the config was fine and the call pattern was not).
 """
 struct TransactionError <: PormGError
   msg::String
-  TransactionError(msg::AbstractString) = new(_emsg(msg))
+  cause::Union{Nothing, IntegrityError, OperationalError, StatementError}
+  TransactionError(msg::AbstractString; cause = nothing) = new(_emsg(msg), cause)
 end
 
 # ── Schema, configuration and migration errors (#239) ───────────────────────

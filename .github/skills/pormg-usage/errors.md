@@ -76,7 +76,7 @@ PormGError
 │   ├── IntegrityError          UNIQUE / FOREIGN KEY / NOT NULL / CHECK
 │   ├── OperationalError        transient: dropped connection, deadlock, advisory-lock timeout
 │   └── StatementError          invalid SQL, unknown table, privileges; also the unclassified landing type
-└── TransactionError            the transaction API was misused (durable=true nested, wrong connection)
+└── TransactionError            the transaction API was misused (durable=true nested, wrong connection), or a block swallowed a database error
 ```
 
 Catch an umbrella for a category, and a leaf for a specific reaction. `UsageError` is the one for
@@ -112,6 +112,10 @@ end
   raises the query-side type instead.
 - Around `migrate()`, catch `DatabaseError` as well as `MigrationError`: a failing `ALTER` arrives
   as a `StatementError`, not re-wrapped.
+- Never swallow a database error inside `atomic`. PostgreSQL has discarded the whole block at any failed
+  statement, and MySQL at a deadlock: the outermost block raises `TransactionError` at its end, with the
+  swallowed error in `.cause`. On PostgreSQL, give a statement that may fail a nested `atomic` and catch
+  outside that one. On MySQL, let the deadlock leave the block. Do not retry a `TransactionError` as it is.
 - On `OperationalError` inside a transaction, retry the **whole transaction**, never one statement.
 - Outside a transaction, wrap a read you know is safe to run twice in `with_read_retry() do … end`:
   it runs the block again on `OperationalError` (once by default; `attempts`, `backoff` seconds),
@@ -145,6 +149,7 @@ end
 | `migrate` on a database that changed since `makemigrations` | `PormG.Migrations.PlanPreconditionError` (nothing applied; regenerate the plan) |
 | `makemigrations` over a pending plan holding `Data (pre)`/`Data (post)` steps | `InvalidMigrationError` (`migrate` the plan first) |
 | a plan label that looks like a data step but is misspelt (`Data (Pre):`) | `InvalidMigrationError` |
+| a block that swallowed a database error on PostgreSQL, or a deadlock on MySQL | `TransactionError` at the end of the block (on MySQL also at the next statement); the block's earlier writes were not kept, the error is in `.cause` |
 | `run_once` inside an open transaction | `TransactionError` |
 
 ## Upgrading an app with old catch blocks

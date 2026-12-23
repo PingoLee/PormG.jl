@@ -533,7 +533,7 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
     # and once in a nested `atomic`; then one that catches a lock wait timeout (1205).
     # SQL: two transactions lock drivers 1 and 2 in opposite orders with UPDATE. The block under test has written
     # nothing but one row, and the other has written many, so InnoDB picks the block under test as the victim.
-    # Expected: `TransactionError` for the deadlock, the row written before it gone and the one written after it kept;
+    # Expected: `TransactionError` for the deadlock, the row written before it gone and the one after it never sent;
     # the 1205 block returns and keeps both of its rows.
     # Why: MySQL ends the whole transaction at a deadlock and answers the later COMMIT with a plain OK, so the block
     # returned normally without its earlier writes (#2003).
@@ -546,7 +546,7 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
         step = "swallowed deadlock (#2003)"
         block(f) = PormG.run_in_transaction(f, pool)
         once(f) = PormG.run_once(_ -> f(), pool, PormG.config[PORMG_DB_FOLDER], step)
-        for (name, wrap, outer) in (("in the block", f -> f(), block), ("in a nested atomic", f -> PormG.atomic(f, pool), block),
+        for (name, wrap, outer) in (("in the block", f -> f(), block), ("as the block's last statement", f -> f(), block), ("in a nested atomic", f -> PormG.atomic(f, pool), block),
                                     ("in a run_once step", f -> f(), once))
             @testset "$name" begin
                 run("DELETE FROM $(_MY_PARENT)")
@@ -573,7 +573,9 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
                             end
                             sleep(0.5)      # let the other transaction wait for driver 1 first
                             swallow(() -> wrap(() -> PormG.fetch(pool, "UPDATE $(_MY_PARENT) SET surname = 'Lauda' WHERE driverid = 2")), 1213)
-                            PormG.fetch(pool, "INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (901, 'after')")
+                            # Without this statement the block returns, and the check after its COMMIT is what raises.
+                            name == "as the block's last statement" ||
+                                PormG.fetch(pool, "INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (901, 'after')")
                             "done"
                         end
                     catch e
@@ -582,7 +584,8 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
                     @test err isa PormG.TransactionError
                     err isa PormG.TransactionError && @test occursin("deadlock", msg(err))
                     @test fetch(blocked) === nothing
-                    @test kept() == [901]
+                    err isa PormG.TransactionError && @test err.cause isa PormG.OperationalError && errno_of(err.cause) == 1213
+                    @test kept() == Int[]
                     # The step's record would have committed by itself, and the next call would have skipped the step.
                     outer === once && @test isempty(rows("SELECT name FROM pormg_migrations_data WHERE name = '$(step)'").name)
                 finally

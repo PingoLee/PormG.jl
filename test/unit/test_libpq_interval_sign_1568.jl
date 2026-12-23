@@ -99,10 +99,11 @@ _passes_override(call::Expr) = any(call.args) do a
   _is_override_kw(a) || (a isa Expr && a.head === :parameters && any(_is_override_kw, a.args))
 end
 
-@testset "every LibPQ connection reads an interval through the override (#1568)" begin
+@testset "every LibPQ connection reads an interval and a time through the overrides (#1568, #2004)" begin
   conv = LibPQ.PQConversions(_IVL_EXT._CONNECTION_CONVERSIONS)
   @test conv[(:interval, Dates.CompoundPeriod)] === _IVL_EXT._interval_conversion
-  @test length(conv) == 1
+  @test conv[(:time, Dates.Time)] === _IVL_EXT._time_conversion   # #2004
+  @test length(conv) == 2
   src = read(joinpath(pkgdir(PormG), "ext", "PormGLibPQExt.jl"), String)
   calls = _connection_calls(Meta.parseall(src))
   # One construction site, `_open_connection`. A second one — or a spelling the scan cannot see, such as

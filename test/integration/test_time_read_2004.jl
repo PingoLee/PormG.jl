@@ -64,7 +64,7 @@ end
       @test isequal(collect(DataFrame(q()).time), expected)
       @test isequal([something(r.time, missing) for r in q().list(TRRace2004)], expected)
       @test M.Race.objects.filter("raceid" => 920_041).values("time").get()[:time] == micro
-      if engine_key(PormG.config[PORMG_DB_FOLDER].connections) !== :sqlite   # SQLite's raw fetch is the stored text
+      if by_engine(postgres = true, sqlite = false, mysql = true)   # SQLite's raw fetch is the stored text
         raw = PormG.fetch(PormG.config[PORMG_DB_FOLDER], "SELECT raceid, time FROM $(PormG.Models.model_table_name(M.Race)) WHERE raceid = 920041")
         @test only(DataFrame(raw).time) == micro
       end
@@ -72,7 +72,7 @@ end
       @test M.Race.objects.filter("time" => micro, "raceid__@gte" => 920_041).count() == 2
     end
 
-    if engine_key(PormG.config[PORMG_DB_FOLDER].connections) === :postgres
+    if only_on(:postgres, "a stored 24:00:00 and the two PostgreSQL drivers that read it (#2004)")
       # What: a stored `24:00:00`, written by raw SQL since PormG refuses to write one, through each read.
       # Expected: `InvalidValueError` of kind `:range` naming 24:00:00 from every one; cast to text it reads.
       # Why: LibPQ raised a bare `ArgumentError`, outside PormG's errors, and Postgres.jl a `StatementError` that did

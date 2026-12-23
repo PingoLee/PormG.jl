@@ -679,6 +679,10 @@ end
 
 _pg_bpchar(s::AbstractString, _registry = nothing)::String = rstrip(s, ' ')
 
+# #2004: Postgres.jl reads every `time` right and refuses `24:00:00` with an error of its own; read here with the
+# parser the LibPQ connections use, both drivers raise PormG's.
+_pg_time(s::AbstractString, _registry = nothing)::Dates.Time = PormG._pg_time(s)
+
 # A parser's registry entry, built as `Postgres.register_type!` builds it (#1599 layer 2). That function
 # takes `parser::Union{Function, Nothing}` and only passes it on, so Julia compiles it for `Function`
 # rather than for the parser at hand, and the `CastFn(parser)` its `TypeInfo` builds is a dynamic call: a
@@ -698,6 +702,7 @@ function _register_types!(conn::Postgres.Connection)
   _register_parser!(conn, 1700, Decimals.Decimal, _pg_numeric)                                # numeric
   _register_parser!(conn, 1184, TimeZones.ZonedDateTime, _pg_timestamptz)                     # timestamptz
   _register_parser!(conn, 1114, DateTime, _pg_timestamp)                                      # timestamp
+  _register_parser!(conn, 1083, Dates.Time, _pg_time)                                         # time, and in time[]
   _register_parser!(conn, 1042, String, _pg_bpchar)                                           # bpchar
   for oid in (2950, 114, 3802)                                                               # uuid, json, jsonb
     Postgres.register_type!(conn, oid, String)

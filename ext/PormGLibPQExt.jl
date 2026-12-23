@@ -299,7 +299,22 @@ end
 _interval_conversion(pqv::LibPQ.PQValue)::Dates.CompoundPeriod = _parse_iso_interval(LibPQ.string_view(pqv))
 _interval_conversion(pqv::LibPQ.PQBinaryValue)::Dates.CompoundPeriod = parse(Dates.CompoundPeriod, pqv)
 
-const _CONNECTION_CONVERSIONS = Dict((:interval, Dates.CompoundPeriod) => _interval_conversion)
+# ── The time read (#2004) ────────────────────────────────────────────────────
+#
+# LibPQ.jl 1.18.0 reads a `time` with `Dates.parse(Time, str)`, which takes at most three fraction digits, and on
+# failure cuts the text to three and reads it again: `10:20:30.123456` read back as `10:20:30.123`, with no error.
+# PormG reads it on its own connections with `PormG._pg_time`, over the one parser of a time's text
+# (`Models._time_of_text`), so `fetch`, `list`, a DataFrame and the typed read keep the six digits PostgreSQL sends.
+#
+# Delete `_time_conversion` and its entry below once LibPQ.jl reads a `time` whole and the LibPQ floor is raised to
+# that release, provided `24:00:00` still raises PormG's error (`test/unit/test_pg_time_read_2004.jl`).
+
+# As for an interval, a binary value is LibPQ's own parse: PormG reads text.
+_time_conversion(pqv::LibPQ.PQValue)::Dates.Time = PormG._pg_time(LibPQ.string_view(pqv))
+_time_conversion(pqv::LibPQ.PQBinaryValue)::Dates.Time = parse(Dates.Time, pqv)
+
+const _CONNECTION_CONVERSIONS = Dict((:interval, Dates.CompoundPeriod) => _interval_conversion,
+                                     (:time, Dates.Time) => _time_conversion)
 
 # ── Backend interface methods ────────────────────────────────────────────────
 

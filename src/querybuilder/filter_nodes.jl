@@ -810,6 +810,7 @@ _guarded_format(@nospecialize(formatter), @nospecialize(values), operator::Abstr
     type_label isa String && type_label == "DECIMAL" && (values = _decimal_filter_values(values))
     formatted = _format_filter_value(formatter, values, operator)
     conn !== nothing && formatter === Models.format_duration_sql && _check_filter_duration(conn, formatted)
+    conn !== nothing && formatter === Models.format_time_sql && _check_time(conn, formatted)   # #2005, the same rule
     formatted
   catch e
     _locate_filter_refusal(e, label, type_label; subject = subject)

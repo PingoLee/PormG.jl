@@ -2827,8 +2827,9 @@ end
 # compiles for the column's own type, and `map` gives back a vector of the formatted cells' types.
 # `missing`/`nothing` stays missing (every formatter returns missing for it) and is written as the
 # NULL sentinel.
-_copy_duration(f_meta, @nospecialize(value)) =
-  f_meta isa Models.sDurationField ? _pg_written_duration(value) : value   # #1886: a duration's text too
+_copy_value(f_meta, @nospecialize(value)) =
+  f_meta isa Models.sDurationField ? _pg_written_duration(value) :   # #1886: a duration's text too
+  f_meta isa Models.sTimeField ? _pg_written_time(value) : value     # #2005
 function _format_copy_column(model::PormGModel, field::AbstractString, f_meta, source::AbstractVector,
                              first_row::Int, nrows::Int)
   check = _value_check(f_meta)   # #1859: the column's value check, decided once for the chunk
@@ -2841,7 +2842,7 @@ function _format_copy_column(model::PormGModel, field::AbstractString, f_meta, s
       # other value passes through unchanged (#296). A collection is refused first, as in every
       # other writer (#712): the stream would otherwise carry its text as the column's.
       # #1877: COPY is PostgreSQL's, so a duration takes PostgreSQL's period table, as every other write there does.
-      _bulk_copy_cell(_format_single(f_meta, field, _copy_duration(f_meta, value), "bulk_copy"))
+      _bulk_copy_cell(_format_single(f_meta, field, _copy_value(f_meta, value), "bulk_copy"))
     catch e
       e isa InterruptException && rethrow()   # #1866: a Ctrl-C leaves PormG bare (#1723), not as an `InvalidValueError`
       # A value refusal names the cell: bulk_copy logs no per-row depuration, so this message is

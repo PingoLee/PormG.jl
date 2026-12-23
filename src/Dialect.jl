@@ -82,6 +82,7 @@ import PormG.Models: Migration, get_model_pk_field, format_model_name, field_db_
 # mask it inverts. `read_zoned_timestamp` stays in `Models` beside the write grammar it is a subset of
 # (`parse_timestamp_text`, #1927) — this module only consumes it.
 import PormG.Models: read_zoned_timestamp
+import PormG.Models: _submicrosecond_time, _refuse_submicrosecond_time   # #2005: a DDL default a TIME would round
 import PormG.Models: _time_of_text   # #1910: the one reading of a time string, the write's and this reader's
 import PormG.Models: _date_of_text   # #1954: the one reading of a date string, likewise
 import PormG: Models   # #1130: the duration readers MySQL's BIGINT-of-microseconds formatter shares
@@ -2160,6 +2161,15 @@ _format_default_sql_value(default_value, ::PormGBackend) = _format_default_sql_v
 # default's backslashes are doubled as well as its quotes (#1130 phase 4a).
 _format_default_sql_value(default_value::AbstractString, ::PormGMySQL)::String =
   "'" * replace(default_value, "\\" => "\\\\", "'" => "''") * "'"
+
+# #2005: a `TimeField(default=)` finer than a microsecond, refused where the engine is known: the server would keep
+# another time as the column's DEFAULT, `24:00:00` near midnight. SQLite keeps every digit.
+_format_default_sql_value(default_value::Time, ::PormGPostgres)::String = _time_default_sql(default_value, "PostgreSQL")
+_format_default_sql_value(default_value::Time, ::PormGMySQL)::String = _time_default_sql(default_value, "MySQL")
+function _time_default_sql(t::Time, engine::String)::String
+  _submicrosecond_time(t) && _refuse_submicrosecond_time(engine)
+  return "'$t'"
+end
 
 function _format_default_sql_value(default_value)
   if default_value isa AbstractString

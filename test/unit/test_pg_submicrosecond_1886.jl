@@ -164,7 +164,7 @@ const PSM_ARITH = (
     bad = psm_write(:pg, upd("not a duration"))
     @test bad.error !== nothing && bad.error[1] === InvalidValueError && occursin("The duration is invalid", bad.error[2])
     # The bulk writers: `bulk_insert` and `bulk_update` format each cell through the same write path, and `bulk_copy`
-    # (PostgreSQL's COPY) through `_copy_duration`; each names the cell's row.
+    # (PostgreSQL's COPY) through `_copy_value`; each names the cell's row.
     QB = PormG.QueryBuilder
     bins(x) = () -> QB.bulk_insert(PSM_R.objects, [(grid = 1, fastestlaptime = x)]; show_query = :dict)
     bupd(x) = () -> QB.bulk_update(PSM_R.objects, [(resultid = 1, fastestlaptime = x)]; columns = ["fastestlaptime"],

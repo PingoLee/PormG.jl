@@ -1278,6 +1278,26 @@ M.Race.objects.filter("time__@range" => ("5:30", "6:30")).count()   # the races 
 M.Race.objects.filter("time__@gt" => 6).list()                      # InvalidValueError: a number has no unit
 ```
 
+What the column keeps depends on the engine:
+
+| Engine | The column keeps | A time finer than that |
+|---|---|---|
+| PostgreSQL (`TIME`) | microseconds | `InvalidValueError`, before any SQL |
+| MySQL (`TIME(6)`) | microseconds | `InvalidValueError`, before any SQL |
+| SQLite (`TEXT`) | nanoseconds, all a Julia `Time` holds | never: every digit is stored |
+
+The server would round such a time with no error, and `Time(23, 59, 59, 999, 999, 500)` would become `24:00:00`, which no
+Julia `Time` holds, so the row could not be read back (#2005). The rule covers every write (`create`, `update`, `save`,
+`update_or_create`, `bulk_insert`, `bulk_update`, `bulk_copy`), a filter value in any position, a literal
+`Value(Time(…))`, and a `default=`, which is refused when a row takes it or a migration writes it. A string follows it
+too, and its digits past the sixth may be zeros: `"10:20:30.123456000"` is exact. Cut a time to microseconds with
+`trunc(t, Microsecond)`:
+
+```julia
+start = Time(14, 0, 0, 123, 456, 789)
+M.Race.objects.filter("raceid" => 1).update("time" => trunc(start, Microsecond))   # 14:00:00.123456
+```
+
 On SQLite the stored text reads back as the `Time` that was written, every fraction digit included:
 `Time(9, 30, 0, 123, 456)` is stored as `09:30:00.123456` and read as `Time(9, 30, 0, 123, 456)`, also by a
 typed read (`list(T)` with a `Time` field). A stored text that is no time of day comes back as it is.

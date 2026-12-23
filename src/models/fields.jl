@@ -3118,6 +3118,9 @@ path, an aggregate alias), is a `Time` or a time-of-day string, bound as the tex
 (`"9:30"` and `Time(9, 30)` are both `"09:30:00"`); anything else raises `InvalidValueError` before any
 SQL (#1904, `Models.format_time_sql`). So is a value compared with `F("time")`, on either side (#1908).
 
+PostgreSQL and MySQL keep microseconds, so there a time that is not a whole number of them raises
+`InvalidValueError` too; SQLite keeps the nanoseconds (#2005). `trunc(t, Microsecond)` cuts one.
+
 # Examples
 ```julia
 Team_store::Models.ModelType = Models.Model("team_store",

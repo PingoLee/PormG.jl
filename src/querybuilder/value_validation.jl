@@ -640,6 +640,7 @@ _write_formatter(f_meta, ::Nothing) = f_meta.formatter
 # would round silently. The formatter stays the field's own, so the formatter walk keeps calling it statically.
 _written_value(f_meta, conn, @nospecialize(value)) =
   f_meta isa Models.sDurationField ? _written_duration(conn, value) :
+  f_meta isa Models.sTimeField ? _written_time(conn, value) :   # #2005: refused where the column would round it
   f_meta isa Models.sDecimalField ? _written_decimal(value) : value
 _written_value(f_meta, ::Nothing, @nospecialize(value)) = f_meta isa Models.sDecimalField ? _written_decimal(value) : value
 # A float written to a `DecimalField` is the decimal its shortest text spells, which is what the width check measured

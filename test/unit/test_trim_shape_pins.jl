@@ -2411,7 +2411,7 @@ else
     # #1886: the method the filter sites call, with the statement's engine; its duration check splits over the engines.
     @test isempty(_named_dynamic_calls(Tuple{typeof(QB._guarded_format), Function, Any, String, Any, Any,
                                              Union{Nothing,PormG._SQLEngine}},
-                                       ("_locate_filter_refusal", "_format_filter_value", "_check_filter_duration");
+                                       ("_locate_filter_refusal", "_format_filter_value", "_check_filter_duration", "_check_time");
                                        depth = 2))
     @test isempty(_dynamic_calls(QB._pattern_text_kind, (Any,)))
     if has(:_pattern_kind_read_any)
@@ -8139,6 +8139,17 @@ else
     QB = PormG.QueryBuilder
     ci, _ = only(code_typed(QB._add_parameter_at, (QB.InstructionObject, Any); optimize = true))
     @test any(st -> st isa Expr && st.head === :invoke && occursin("PormGArrayLiteral", string(st.args[1])), ci.code)
+  end
+
+  # What: PostgreSQL's bind of an array, for the element types a bulk write and a membership filter bind.
+  # Expected: no `any` at run time, so the search for a `Time` in the list is compiled for the list's own type.
+  # Why: #2005. Placed after the arms that may replace `value`, that search was a call on an untyped value: the trimmed
+  #   PostgreSQL binary raised `MethodError` in `bulk_insert` (exit 9), and nothing under the JIT showed it.
+  @testset "an array's search for a Time is static (#2005)" begin
+    QB = PormG.QueryBuilder
+    for V in (Vector{Any}, Vector{Union{Missing,Int64}}, Vector{Int64}, Vector{String})
+      @test filter(c -> occursin(r"\bany\b", c), _dynamic_calls_kw(QB.add_parameter!, (QB.PormGPostgresParam, V))) == String[]
+    end
   end
 
   # What: the detector itself, on a function that does make a dynamic call.

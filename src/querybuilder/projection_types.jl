@@ -21,6 +21,15 @@ function _sqlite_preserve_native_parameter(raw_value, formatted_value, formatter
 end
 
 # #1894: `_check_alias_duration` (src/value_repr.jl), located on the alias as `_guarded_format` locates a formatted value's refusal.
+# #2005: and a string or `Time` compared with a `Value(Time(…))` alias, on the engines whose TIME rounds.
+@noinline function _check_alias_time_located(alias::MemoKey, @nospecialize(raw_value), instruc::SQLInstruction)
+  try
+    _check_time(instruc.connection, raw_value)
+  catch e
+    _locate_filter_refusal(e, alias[2], "time"; subject = "projection alias")
+  end
+  return nothing
+end
 @noinline function _check_alias_duration_located(alias::MemoKey, @nospecialize(raw_value), instruc::SQLInstruction)
   try
     _check_alias_duration(instruc.connection, raw_value)
@@ -64,7 +73,9 @@ function _resolve_having_filter_value(alias::MemoKey, @nospecialize(raw_value), 
   # the WHERE path for any column-less expression. #1894: except the sub-microsecond check a duration literal's alias
   # owes on PostgreSQL (`_check_alias_duration`, src/value_repr.jl), which leaves what it binds unchanged.
   if formatter === nothing
-    get(instruc.projection_kinds, Symbol(alias[2]), nothing) isa CInterval && _check_alias_duration_located(alias, raw_value, instruc)
+    kind = get(instruc.projection_kinds, Symbol(alias[2]), nothing)
+    kind isa CInterval && _check_alias_duration_located(alias, raw_value, instruc)
+    kind isa CTime && _check_alias_time_located(alias, raw_value, instruc)
     return raw_value
   end
   if formatter === Models.format_number_sql

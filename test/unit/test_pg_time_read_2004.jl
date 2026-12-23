@@ -66,6 +66,11 @@ end
   for s in ("", "9:5", "09:30", "9:05:07", "09-30-00", "0a:30:00", "09:3b:00", "09:30:0c", "09:30:00;5", "٠٩:30:00", "123:45:67", "09:30:001")
     PormG.Models._time_of_text(s) === by_pattern(s) || push!(wrong, s)
   end
+  # One-digit fields with a fraction: the texts whose fraction the pattern's arm still scales.
+  for sep in (".", ","), k in 1:9
+    s = "9:5:7" * sep * "123456789"[1:k]
+    PormG.Models._time_of_common_text(s) === nothing && PormG.Models._time_of_text(s) === by_pattern(s) || push!(wrong, s)
+  end
   @test isempty(wrong)
   @test isempty(slow)
 end

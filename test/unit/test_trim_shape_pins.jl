@@ -6049,11 +6049,17 @@ else
                   MethodError(+, (1, "a")), driver, ArgumentError("x"), InterruptException(), EOFError(),
                   Base.IOError("closed", -104), CapturedException(driver, Any[]),
                   PormG.PoolConnectError("SQLite", driver, "f1", 1, 0.0),   # defined after Backend.jl: the open arm
+                  "PormG's own text", PormG.StatementError("PostgreSQL", "PormG's own text"),   # #2004: a cause that is text
                   (cause = driver,)]                                   # not an exception at all: the open arm
     for e in samples, f in (:cause, :err, :msg, :adapter)
       @test (typeof(e), f, PormG._unowned_field(e, f) === old(e, f)) == (typeof(e), f, true)
     end
     @test PormG._unowned_inner(PormG.StatementError("SQLite", driver)) === driver
+    # #2004: a text is answered before the open arm, whose `hasproperty` has no code in a trimmed image. A source pin:
+    # the JIT answers the same either way.
+    source = read(joinpath(pkgdir(PormG), "src", "Backend.jl"), String)
+    body = source[findfirst("function _unowned_field(", source).start:findfirst("@noinline _unowned_field_open(", source).start]
+    @test findfirst("e isa String && return nothing", body).start < findfirst("return _unowned_field_open(e, field)", body).start
   end
 
   # What: each driver extension's interrupt walk (`_interrupt_in_causes`), on an exception typed `Any`,

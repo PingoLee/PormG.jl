@@ -390,7 +390,8 @@ try
       "points" => 25,
     )
 
-    # A constraint violation on the next write aborts the whole block
+    # No race 999_999: the block raises and nothing is kept. MySQL refuses this statement;
+    # PostgreSQL and SQLite check a foreign key when the block commits.
     (M.Result.objects).create("raceid" => 999_999, "driverid" => 1, "constructorid" => 1)
   end
 catch e
@@ -423,9 +424,9 @@ RETURNING "resultid", "raceid", "driverid", "constructorid", "number", "grid", "
   "fastestlapspeed", "statusid"
 -- Parameters: [1, 1, 1, 25]
 
--- Second insert violates the raceid foreign key -> IntegrityError
--- Exception raised -> PormG intercepts and executes rollback
-ROLLBACK;
+-- Second insert: the raceid foreign key is DEFERRABLE INITIALLY DEFERRED, so the statement passes
+COMMIT;
+-- The server checks the key here, raises IntegrityError and rolls the transaction back
 ```
 
 ```julia
@@ -440,8 +441,15 @@ q.filter("raceid" => 1)
 !!! warning "Catching an exception inside the block cancels the rollback"
     PormG rolls back when an exception **escapes** the `run_in_transaction` block — the rollback
     lives in that function's `catch`. If an inner `try`/`catch` swallows the error, the block
-    returns normally and the transaction **commits**, including the writes that came before the
-    failure. To log an inner failure *and* still abort, `rethrow()` after logging, or use a
+    returns normally, and what is kept depends on the error:
+
+    - **An error of your own, or one PormG raises before it sends the statement**: the transaction
+      **commits**, including the writes that came before the failure.
+    - **An error from the database**: SQLite and MySQL commit the earlier writes. PostgreSQL has
+      already aborted the transaction, so **nothing is kept, and the block still returns
+      normally**.
+
+    To log an inner failure *and* still abort, `rethrow()` after logging, or use a
     savepoint (see [Nested Transactions and Savepoints](#Nested-Transactions-and-Savepoints)) to
     roll back just the inner step.
 
@@ -450,11 +458,11 @@ PormG.run_in_transaction("db_2") do
   (M.Result.objects).create("raceid" => 1, "driverid" => 1, ...)
 
   try
-    (M.Result.objects).create("raceid" => 999_999, "driverid" => 1, ...)
+    (M.Status.objects).create("statusid" => 1, "status" => "Finished")   # status 1 exists
   catch e
     e isa PormGError || rethrow()
     @warn "Inner write failed, aborting the transaction" msg=error_message(e)
-    rethrow()          # ← without this, the outer block COMMITS the first insert
+    rethrow()          # ← without this the block returns normally: SQLite and MySQL keep the first insert
   end
 end
 ```

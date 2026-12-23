@@ -412,7 +412,7 @@ println("Added: $(changes.added), Removed: $(changes.removed)")
 
 ### `.clear()` — Removing all relationships
 
-Unlinks everything.
+Unlinks everything and returns `nothing`; the sponsors themselves stay.
 
 ```julia
 driver.sponsors.clear()

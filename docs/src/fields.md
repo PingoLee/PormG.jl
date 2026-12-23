@@ -1608,7 +1608,7 @@ non-binary field is refused as an operator-less vector value.
 
 **Use Cases**: Configuration settings, variable data payloads, complex metadata.
 
-**Handling**: In Julia, this field accepts and returns `Dict` or `Vector` types, automatically handling the serialization/deserialization.
+**Handling**: a write takes a `Dict` or a `Vector` and serializes it. A read returns the document as its JSON text, a `String`; parse it with `JSON.parse(row[:telemetry])`.
 
 **NUL characters**: a value containing a NUL (`'\0'`) anywhere — a string value, a key, a nested element, or a JSON string carrying the escape `\u0000` — raises `InvalidValueError` before the statement is sent, on every backend (a `default=` carrying one raises `FieldValidationError` when the model is defined). PostgreSQL `jsonb` cannot store that escape, so SQLite and MySQL refuse it too and the engines stay aligned. The literal text `\u0000` (a backslash followed by `u0000`) is ordinary data and is stored as written.
 
@@ -1849,7 +1849,7 @@ PormG provides automatic validation for all field types:
 ### Type Validation
 ```julia
 # Integer fields validate numeric input
-quantity = Models.IntegerField()  # Only accepts integers
+quantity = Models.IntegerField()  # Integers, or their text ("44")
 price = Models.DecimalField(max_digits=8, decimal_places=2)  # Precise decimal
 
 # String fields validate length

@@ -807,7 +807,7 @@ _guarded_format(@nospecialize(formatter), @nospecialize(values), operator::Abstr
 _guarded_format(@nospecialize(formatter), @nospecialize(values), operator::AbstractString, @nospecialize(label),
                 @nospecialize(type_label), @nospecialize(conn::Union{Nothing,_SQLEngine}); subject::AbstractString = "field") =
   try
-    type_label == "DECIMAL" && (values = _decimal_filter_values(values))
+    type_label isa String && type_label == "DECIMAL" && (values = _decimal_filter_values(values))
     formatted = _format_filter_value(formatter, values, operator)
     conn !== nothing && formatter === Models.format_duration_sql && _check_filter_duration(conn, formatted)
     formatted
@@ -823,6 +823,9 @@ function _decimal_filter_values(@nospecialize(values))
   values isa Union{Float16,Float32} && return Models.float_decimal_value(values)
   values isa Union{String,Number,Vector{Float64},Vector{Int64},Vector{String}} && return values
   values isa Vector{Any} && return _decimal_filter_list(values)
+  values isa Vector{Float32} && return Float64[Models.float_decimal_value(v) for v in values]
+  # A list whose element type holds no narrower float; any other iterates at run time, behind the barrier.
+  values isa AbstractArray{<:Union{AbstractString,Integer,Float64,Decimals.Decimal,Dates.TimeType,Missing,Nothing}} && return values
   values isa AbstractArray && return _decimal_filter_list_other(values)
   return values
 end

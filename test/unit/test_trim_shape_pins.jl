@@ -6438,6 +6438,21 @@ else
     end
   end
 
+  # What: the guard around a filter value's formatting (`_guarded_format`), read at an unknown label and value, and the
+  #   narrowing of a float against a decimal column that it calls (`_decimal_filter_values`).
+  # Expected: no dynamic call in either.
+  # Why: the column's type label is `Any` here, so a bare `type_label == "DECIMAL"` was a run-time call to `==`: every
+  #   filter of a trimmed binary stopped at a `MethodError`. The other pin on this body looks only for named calls.
+  @testset "a filter value's guard compares and narrows at concrete types (#1599 layer 5)" begin
+    QB = PormG.QueryBuilder
+    @test _dynamic_calls_kw(QB._guarded_format, (Any, Any, String, Any, Any)) == String[]
+    for E in (Nothing, PormG.PormGPostgres, PormG.PormGSQLite, PormG.PormGMySQL)
+      @test (E, _dynamic_calls_kw(QB._guarded_format, (Any, Any, String, Any, Any, E))) == (E, String[])
+    end
+    @test _dynamic_calls(QB._decimal_filter_values, (Any,)) == String[]
+    @test _dynamic_calls(QB._decimal_filter_list, (Vector{Any},)) == String[]
+  end
+
   # What: a filter's value node for the unnamed-temporal check (`_literal_value_node`) when the value is a membership or
   #   range list.
   # Expected: no dynamic call in `_literal_value_node`, none in `_filter_value_node` at the list types it names, and an

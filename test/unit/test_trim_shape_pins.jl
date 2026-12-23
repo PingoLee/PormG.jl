@@ -2719,9 +2719,11 @@ else
         @test not_open(QB._checked_formatted, (T, String, String), "_checked_formatted_other")
       end
     end
-    # The same answer as the old body, which read the field inside it.
+    # The same answer as the old body, which read the field inside it. A float for a `DecimalField` is formatted from the
+    # text of the decimal it spells (`_written_decimal`).
     old_fs(f_meta, field, value, op, conn) = begin
       QB._refuse_collection(f_meta, field, value, op)
+      f_meta isa M.sDecimalField && (value = QB._written_decimal(value))
       formatted = try
         QB._write_formatter(f_meta, conn)(value)
       catch e
@@ -6330,7 +6332,7 @@ else
     # The field's formatter is called through the value walk (wall 2), never through its `Function` slot on the
     # untyped cell; the walk makes no dynamic call (its open arm is an `invoke`).
     QB = PormG.QueryBuilder
-    @test occursin("_depuration_format_at(model.fields[field].formatter, value)", body) && !occursin(".formatter(value)", body)
+    @test occursin("_depuration_format_at(model.fields[field].formatter, _written_value(model.fields[field], nothing, value))", body) && !occursin(".formatter(value)", body)
     @test _dynamic_calls(QB._depuration_format_at, (Any, Any)) == String[]
     # The refusals it raises take the cell unspecialized (wall 3). The pass's keyword body makes no dynamic call, and
     # neither do the two checks it hands a failing cell to, followed down: the expression refusal (its type name and
@@ -6435,6 +6437,21 @@ else
     for T in (String, Int64, Float64)
       @test (T, _dynamic_calls(QB._narrowed_list, (Type{T}, Vector{Any}))) == (T, String[])
     end
+  end
+
+  # What: the guard around a filter value's formatting (`_guarded_format`), read at an unknown label and value, and the
+  #   narrowing of a float against a decimal column that it calls (`_decimal_filter_values`).
+  # Expected: no dynamic call in either.
+  # Why: the column's type label is `Any` here, so a bare `type_label == "DECIMAL"` was a run-time call to `==`: every
+  #   filter of a trimmed binary stopped at a `MethodError`. The other pin on this body looks only for named calls.
+  @testset "a filter value's guard compares and narrows at concrete types (#1599 layer 5)" begin
+    QB = PormG.QueryBuilder
+    @test _dynamic_calls_kw(QB._guarded_format, (Any, Any, String, Any, Any)) == String[]
+    for E in (Nothing, PormG.PormGPostgres, PormG.PormGSQLite, PormG.PormGMySQL)
+      @test (E, _dynamic_calls_kw(QB._guarded_format, (Any, Any, String, Any, Any, E))) == (E, String[])
+    end
+    @test _dynamic_calls(QB._decimal_filter_values, (Any,)) == String[]
+    @test _dynamic_calls(QB._decimal_filter_list, (Vector{Any},)) == String[]
   end
 
   # What: a filter's value node for the unnamed-temporal check (`_literal_value_node`) when the value is a membership or

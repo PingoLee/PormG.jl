@@ -3164,7 +3164,7 @@ function _depuration_values_bulk_insert(fields::Vector{String}, mapping::Dict{St
     # replaced by `MethodError(getindex, (Vector{Int64}, Int64))`.
     value = _bulk_cell(_bulk_column(df, col_name), Int(index))
     try
-      _depuration_format_at(model.fields[field].formatter, value)
+      _depuration_format_at(model.fields[field].formatter, _written_value(model.fields[field], nothing, value))   # as the write formats it
     catch e
       (e isa InterruptException || e isa StackOverflowError) && rethrow()
       # A collection gets the refusal every writer raises (#716), not the generic message below: the

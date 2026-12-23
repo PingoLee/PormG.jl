@@ -67,6 +67,11 @@ function _resolve_having_filter_value(alias::MemoKey, @nospecialize(raw_value), 
     get(instruc.projection_kinds, Symbol(alias[2]), nothing) isa CInterval && _check_alias_duration_located(alias, raw_value, instruc)
     return raw_value
   end
+  if formatter === Models.format_number_sql
+    # The value itself, not only its text: SQLite binds it (`_sqlite_preserve_native_parameter`).
+    narrowed = _decimal_filter_values(raw_value)
+    narrowed === raw_value || (_having_alias_kind(alias, instruc) isa CDecimal && (raw_value = narrowed))
+  end
   formatted_value = _guarded_format(formatter, raw_value, operator, alias[2],
                                     _formatter_type_label(formatter), instruc.connection;
                                     subject = "projection alias")

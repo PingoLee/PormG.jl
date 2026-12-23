@@ -69,11 +69,12 @@ end
         @test only(DataFrame(raw).time) == micro
       end
       # The value read is the value stored: it finds its own row.
-      @test M.Race.objects.filter("time" => micro, "raceid__@gte" => 920_041).count() == 2
+      read = M.Race.objects.filter("raceid" => 920_041).get()[:time]
+      @test M.Race.objects.filter("time" => read, "raceid__@gte" => 920_041).count() == 2
     end
 
     if only_on(:postgres, "a stored 24:00:00 and the two PostgreSQL drivers that read it (#2004)")
-      # What: a stored `24:00:00`, written by raw SQL since PormG refuses to write one, through each read.
+      # What: a stored `24:00:00`, written by raw SQL, through each read.
       # Expected: `InvalidValueError` of kind `:range` naming 24:00:00 from every one; cast to text it reads.
       # Why: LibPQ raised a bare `ArgumentError`, outside PormG's errors, and Postgres.jl a `StatementError` that did
       #   not say what was wrong.

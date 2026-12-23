@@ -190,6 +190,30 @@ function returning_refused_step(circuitid::Int)::Bool
     end
 end
 
+# A PostgreSQL `time` read through PormG's parser for it (#2004), which Postgres.jl runs while it decodes a row: one with
+# a short fraction, whose digits are scaled to nanoseconds, a whole one, and `24:00:00`, which no `Time` holds. The parser
+# is a run-time entry of the driver's registry, so only the binary shows that its code is in the image. Exit code 61.
+function time_step(key::String)::Bool
+    settings = PormG.Configuration.get_settings(key)
+    try
+        r = fetch(settings, "SELECT '10:20:30.1'::time AS a, '10:20:30.123456'::time AS b, '09:05:00'::time AS c")::Postgres.Result
+        row = getfield(r.rows[1], :data)::Vector{Any}   # a row's own properties are its columns
+        a, b, c = row[1]::Time, row[2]::Time, row[3]::Time
+        refused = try
+            fetch(settings, "SELECT '24:00:00'::time AS a")
+            "read"
+        catch e
+            e isa PormG.InvalidValueError || rethrow()
+            string("InvalidValueError ", (e::PormG.InvalidValueError).kind)
+        end
+        ok = a == Time(10, 20, 30, 100) && b == Time(10, 20, 30, 123, 456) && c == Time(9, 5)
+        say("time", string(ok ? "three read whole" : "read wrong", "; 24:00:00 ", refused))
+        return ok && refused == "InvalidValueError range"
+    catch e
+        failed("time", e); return false
+    end
+end
+
 function (@main)(args::Vector{String})::Cint
     t0 = time_ns()
     say("main", "entered")
@@ -236,6 +260,7 @@ function (@main)(args::Vector{String})::Cint
     lock_step(KEY) || return Cint(44)
     raw_fetch_step(KEY) || return Cint(45)
     tables_step() || return Cint(46)
+    time_step(KEY) || return Cint(61)   # PostgreSQL's `time`, read by PormG's parser in the driver's decode (#2004)
     # The single-row write (#1614, `../tools/writes.jl`): create with the auto-filled fields, read back, update,
     # delete, each checked by a typed read. Monaco's id is read first: the server's sequence is not reset.
     circuitid = monaco_circuitid_step()

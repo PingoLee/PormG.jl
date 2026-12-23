@@ -18,7 +18,7 @@ value read is the value stored. Postgres.jl already read it whole.
 | the same | Postgres.jl | `StatementError` | `InvalidValueError` (`kind = :range`) |
 
 This holds for `list`, `get`, a typed read, a `DataFrame`, a raw `fetch`, and the row `create`, `get_or_create`,
-`update_or_create` and `bulk_insert(…; returning = …)` return.
+`update_or_create` and `bulk_insert(…; returning = …)` return. A `time[]` from a raw `fetch` is still text under LibPQ.
 
 ### How to find the calls to migrate
 

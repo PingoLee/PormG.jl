@@ -5311,7 +5311,9 @@ function _time_of_text(s::String)::Union{Dates.Time,Symbol}
   m = match(_TIME_TEXT, s)
   m === nothing && return :format
   fraction = m.captures[4]
-  ns = fraction === nothing ? 0 : parse(Int, rpad(fraction, 9, '0'))
+  # Scaled to nanoseconds by arithmetic, not through `rpad`: its `repeat` call had no compiled target in a trimmed image
+  # (`_ms` in ext/PormGPostgresExt.jl, #1614), and every PostgreSQL `time` is read here since #2004.
+  ns = fraction === nothing ? 0 : parse(Int, fraction) * 10^(9 - ncodeunits(fraction))
   seconds = m.captures[3]
   return try
     Dates.Time(parse(Int, m.captures[1]), parse(Int, m.captures[2]), seconds === nothing ? 0 : parse(Int, seconds),

@@ -306,8 +306,9 @@ _interval_conversion(pqv::LibPQ.PQBinaryValue)::Dates.CompoundPeriod = parse(Dat
 # PormG reads it on its own connections with `PormG._pg_time`, over the one parser of a time's text
 # (`Models._time_of_text`), so `fetch`, `list`, a DataFrame and the typed read keep the six digits PostgreSQL sends.
 #
-# Delete `_time_conversion` and its entry below once LibPQ.jl reads a `time` whole and the LibPQ floor is raised to
-# that release, provided `24:00:00` still raises PormG's error (`test/unit/test_pg_time_read_2004.jl`).
+# When it can go: once the LibPQ floor is a release that reads a `time` whole, this entry is there for one thing only,
+# the error for a stored `24:00:00`, which LibPQ raises as a bare `ArgumentError`. Delete `_time_conversion` and its
+# entry then if that error is no longer wanted, or is raised elsewhere (`test/unit/test_pg_time_read_2004.jl`).
 
 # As for an interval, a binary value is LibPQ's own parse: PormG reads text.
 _time_conversion(pqv::LibPQ.PQValue)::Dates.Time = PormG._pg_time(LibPQ.string_view(pqv))

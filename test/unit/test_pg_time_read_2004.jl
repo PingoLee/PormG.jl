@@ -10,8 +10,8 @@
 #
 #   The end-to-end read is in test/integration/test_time_read_2004.jl.
 #
-#   The "upstream is wrong" testset is gated on the version that has the defect. When LibPQ.jl reads a time whole, it is
-#   deleted together with the override in ext/PormGLibPQExt.jl, and the LibPQ floor goes up.
+#   The "upstream is wrong" testset is gated on the version that has the defect. When LibPQ.jl reads a time whole and the
+#   LibPQ floor goes up, it is deleted; the override then stays only for the error of 24:00:00 (its note says so).
 #
 # Hermetic: the drivers are loaded, nothing connects.
 # ============================================================
@@ -31,6 +31,14 @@ include(joinpath(@__DIR__, "..", "load_drivers.jl"))
     @test PormG._pg_time(text) === t
     @test PormG._pg_time(SubString("x" * text, 2)) === t
   end
+  # Every fraction length, one digit to nine: the digits are scaled by hand, without `rpad`, whose `repeat` call had no
+  # compiled target in a trimmed image and broke one `create` in ten (#1614). A source pin: the JIT resolves the call.
+  for k in 1:9
+    @test PormG.Models._time_of_text("10:20:30." * "123456789"[1:k]) == Time(10, 20, 30) + Nanosecond(123456789 ÷ 10^(9 - k) * 10^(9 - k))
+  end
+  src = read(joinpath(pkgdir(PormG), "src", "Models.jl"), String)
+  body = src[findfirst("function _time_of_text(", src).start:findfirst("function _format_time_text(", src).start]
+  @test !occursin("rpad(fraction", body)
 end
 
 # What: `24:00:00`, and a text that is no time. Expected: `InvalidValueError`, `:range` naming the value PostgreSQL

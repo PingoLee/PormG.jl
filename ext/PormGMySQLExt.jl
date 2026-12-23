@@ -941,6 +941,15 @@ const _CANCELLED_ERRNOS = (1317, 3024)
 
 PormG.backend_is_cancellation(e::MySQL.Protocol.ServerError) = Int(e.errno) in _CANCELLED_ERRNOS
 
+# The numbers after which the server has already rolled the whole transaction back and left it (#2003), measured on
+# 8.4: after 1213, a deadlock, or 1206, a full lock table, the earlier writes are gone and the next write commits by
+# itself. (InnoDB rolls the transaction back for these two alone, `row_mysql_handle_errors`.) A lock wait timeout
+# (1205) undoes its own statement only, unless the server runs with `innodb_rollback_on_timeout`, which is off by
+# default and which the ERR packet does not report. The packet carries no transaction status, so the number is read.
+const _ROLLED_BACK_ERRNOS = (1213, 1206)
+PormG.backend_ended_transaction(::_Pool, @nospecialize(e)) =
+  e isa MySQL.Protocol.ServerError && _server_errno(e) in _ROLLED_BACK_ERRNOS
+
 function PormG.backend_classify_error(pool::_Pool, @nospecialize(e))
   e isa Union{MySQL.MySQLError, ErrorException, EOFError, Base.IOError, SystemError} ||
     return PormG._default_classify_error(pool, e)   # #1696

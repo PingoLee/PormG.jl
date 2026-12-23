@@ -529,6 +529,96 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
         end
     end
 
+    # What: a block that catches a deadlock (1213) and returns, once with the failing write directly in the block
+    # and once in a nested `atomic`; then one that catches a lock wait timeout (1205).
+    # SQL: two transactions lock drivers 1 and 2 in opposite orders with UPDATE. The block under test has written
+    # nothing but one row, and the other has written many, so InnoDB picks the block under test as the victim.
+    # Expected: `TransactionError` for the deadlock, the row written before it gone and the one written after it kept;
+    # the 1205 block returns and keeps both of its rows.
+    # Why: MySQL ends the whole transaction at a deadlock and answers the later COMMIT with a plain OK, so the block
+    # returned normally without its earlier writes (#2003).
+    @testset "a swallowed deadlock raises TransactionError (#2003)" begin
+        CP = PormG.ConnectionPool
+        run("DELETE FROM $(_MY_PARENT)")
+        errno_of(e) = Int(CP._driver_cause(e).errno)
+        swallow(f, no) = try f() catch e; (e isa PormG.OperationalError && errno_of(e) == no) || rethrow() end
+        kept() = sort(Int.(rows("SELECT driverid FROM $(_MY_PARENT) WHERE driverid BETWEEN 900 AND 999").driverid))
+        step = "swallowed deadlock (#2003)"
+        block(f) = PormG.run_in_transaction(f, pool)
+        once(f) = PormG.run_once(_ -> f(), pool, PormG.config[PORMG_DB_FOLDER], step)
+        for (name, wrap, outer) in (("in the block", f -> f(), block), ("in a nested atomic", f -> PormG.atomic(f, pool), block),
+                                    ("in a run_once step", f -> f(), once))
+            @testset "$name" begin
+                run("DELETE FROM $(_MY_PARENT)")
+                run("INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (1, 'Senna'), (2, 'Prost')")
+                # A record an earlier failed run left would skip the step.
+                PormG.run_once(_ -> nothing, pool, PormG.config[PORMG_DB_FOLDER], "creates the history table (#2003)")
+                run("DELETE FROM pormg_migrations_data WHERE name LIKE '%(#2003)'")
+                other = CP.acquire_connection(pool)
+                blocked = nothing
+                try
+                    PormG.fetch(pool, "START TRANSACTION"; conn = other)
+                    for id in 100:160   # the heavier transaction, so the other one is the victim
+                        PormG.fetch(pool, "INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (?, ?)"; params = Any[id, "driver $(id)"], conn = other)
+                    end
+                    PormG.fetch(pool, "UPDATE $(_MY_PARENT) SET surname = 'Mansell' WHERE driverid = 2"; conn = other)
+                    err = try
+                        outer() do
+                            PormG.fetch(pool, "INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (900, 'before')")
+                            PormG.fetch(pool, "UPDATE $(_MY_PARENT) SET surname = 'Hill' WHERE driverid = 1")
+                            blocked = Threads.@spawn try
+                                PormG.fetch(pool, "UPDATE $(_MY_PARENT) SET surname = 'Piquet' WHERE driverid = 1"; conn = other); nothing
+                            catch e
+                                e
+                            end
+                            sleep(0.5)      # let the other transaction wait for driver 1 first
+                            swallow(() -> wrap(() -> PormG.fetch(pool, "UPDATE $(_MY_PARENT) SET surname = 'Lauda' WHERE driverid = 2")), 1213)
+                            PormG.fetch(pool, "INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (901, 'after')")
+                            "done"
+                        end
+                    catch e
+                        e
+                    end
+                    @test err isa PormG.TransactionError
+                    err isa PormG.TransactionError && @test occursin("deadlock", msg(err))
+                    @test fetch(blocked) === nothing
+                    @test kept() == [901]
+                    # The step's record would have committed by itself, and the next call would have skipped the step.
+                    outer === once && @test isempty(rows("SELECT name FROM pormg_migrations_data WHERE name = '$(step)'").name)
+                finally
+                    blocked === nothing || wait(blocked)
+                    try; PormG.fetch(pool, "ROLLBACK"; conn = other); catch; end
+                    CP.release_connection(pool, other)
+                end
+            end
+        end
+        @testset "a lock wait timeout ends only its statement" begin
+            run("DELETE FROM $(_MY_PARENT)")
+            run("INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (1, 'Senna')")
+            other = CP.acquire_connection(pool)
+            try
+                PormG.fetch(pool, "START TRANSACTION"; conn = other)
+                PormG.fetch(pool, "SELECT * FROM $(_MY_PARENT) WHERE driverid = 1 FOR UPDATE"; conn = other)
+                done = PormG.run_in_transaction(pool) do
+                    PormG.fetch(pool, "SET SESSION innodb_lock_wait_timeout = 1")
+                    try
+                        PormG.fetch(pool, "INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (900, 'before')")
+                        swallow(() -> PormG.fetch(pool, "UPDATE $(_MY_PARENT) SET surname = 'Hill' WHERE driverid = 1"), 1205)
+                        PormG.fetch(pool, "INSERT INTO $(_MY_PARENT) (driverid, surname) VALUES (901, 'after')")
+                    finally
+                        PormG.fetch(pool, "SET SESSION innodb_lock_wait_timeout = DEFAULT")
+                    end
+                    "done"
+                end
+                @test done == "done"
+                @test kept() == [900, 901]
+            finally
+                try; PormG.fetch(pool, "ROLLBACK"; conn = other); catch; end
+                CP.release_connection(pool, other)
+            end
+        end
+    end
+
     # What: `backend_cancel_query!` stops a statement running on a connection, and the connection is
     # clean afterwards.
     # SQL: `SELECT SLEEP(20) AS s` on one connection; `KILL QUERY <its id>` from a second one.

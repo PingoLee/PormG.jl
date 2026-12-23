@@ -448,11 +448,14 @@ mutable struct TransactionContext
   # on the same pool, like the reservations: it is a fact about the one pinned connection, which the
   # outermost block's cleanup acts on (`ConnectionPool._run_in_transaction_impl`).
   abandoned_await::Threads.Atomic{Bool}
+  # A statement inside the block failed and the server ended the transaction with it (MySQL's deadlock, #2003).
+  # Shared along the chain for the same reason, and read by the same outermost block, at its COMMIT.
+  server_ended::Threads.Atomic{Bool}
   @atomic closed::Bool  # the block that created it has ended (#839)
 
-  TransactionContext(abandoned_await::Threads.Atomic{Bool}) =
-    new(nothing, nothing, 0, Dict{Tuple{String, String}, Int64}(), nothing, abandoned_await, false)
-  TransactionContext() = TransactionContext(Threads.Atomic{Bool}(false))
+  TransactionContext(abandoned_await::Threads.Atomic{Bool}, server_ended::Threads.Atomic{Bool}) =
+    new(nothing, nothing, 0, Dict{Tuple{String, String}, Int64}(), nothing, abandoned_await, server_ended, false)
+  TransactionContext() = TransactionContext(Threads.Atomic{Bool}(false), Threads.Atomic{Bool}(false))
 end
 
 # Task-local storage for transaction context; TODO i need study this more
@@ -603,7 +606,8 @@ including on a throw. A spawned task that is still running after the block ends 
 as open: its statements run in autocommit on a connection of their own (#839).
 """
 function with_tx_context(f::F, pool::_SQLEngine, @nospecialize(conn);
-                         abandoned_await::Union{Nothing, Threads.Atomic{Bool}} = nothing) where {F<:Function}
+                         abandoned_await::Union{Nothing, Threads.Atomic{Bool}} = nothing,
+                         server_ended::Union{Nothing, Threads.Atomic{Bool}} = nothing) where {F<:Function}
   # `@nospecialize(conn)` (#1622): the connection comes from a pool slot or the transaction context,
   # both untyped (`Any`), and this only stores it; one instance per (body, pool) serves every handle
   # type, so a caller holding the `Any` resolves to it statically. (Here, not above the signature: a
@@ -612,10 +616,12 @@ function with_tx_context(f::F, pool::_SQLEngine, @nospecialize(conn);
   # its block and opens one of its own starts a fresh chain at depth 1.
   old_ctx = _open_tx_context()
   same_pool = _tx_context_for(pool)
-  # The caller's flag when it passes one (the outermost `run_in_transaction` reads it after the block,
-  # #1588); otherwise the enclosing same-pool block's, so a savepoint marks the transaction it is in.
+  # The caller's flags when it passes them (the outermost `run_in_transaction` reads them after the block,
+  # #1588, #2003); otherwise the enclosing same-pool block's, so a savepoint marks the transaction it is in.
   new_ctx = TransactionContext(abandoned_await !== nothing ? abandoned_await :
-                               same_pool !== nothing ? same_pool.abandoned_await : Threads.Atomic{Bool}(false))
+                               same_pool !== nothing ? same_pool.abandoned_await : Threads.Atomic{Bool}(false),
+                               server_ended !== nothing ? server_ended :
+                               same_pool !== nothing ? same_pool.server_ended : Threads.Atomic{Bool}(false))
   new_ctx.conn = conn
   new_ctx.pool = pool
   new_ctx.depth = old_ctx.depth + 1
@@ -645,6 +651,14 @@ end
 function _mark_abandoned_await!(@nospecialize(pool::_SQLEngine))
   ctx = _tx_context_for(pool)
   ctx === nothing || (ctx.abandoned_await[] = true)
+  return nothing
+end
+
+# Record that the server ended the transaction open on `pool` when a statement failed (#2003). Only for a failure on
+# the block's own connection: a statement sent on another one (`ignore_tx`, the caller's `conn`) says nothing about it.
+function _mark_server_ended!(@nospecialize(pool::_SQLEngine), @nospecialize(conn))
+  ctx = _tx_context_for(pool)
+  (ctx === nothing || ctx.conn !== conn) || (ctx.server_ended[] = true)
   return nothing
 end
 

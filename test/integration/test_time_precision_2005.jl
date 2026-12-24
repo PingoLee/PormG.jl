@@ -72,11 +72,13 @@ using Dates
         M.Race.objects.filter("raceid" => 920_052).delete()
         M.Race.objects.create(row(920_052, exact)...)
         one() = M.Race.objects.filter("raceid" => 920_052)
-        for e in (x -> C.Cast(PormG.QueryBuilder.Value(x), "time"),
-                  x -> C.Case(C.When("raceid" => 920_052, then = x), default = "01:00", output_field = "time"),
-                  x -> C.Coalesce(PormG.QueryBuilder.Value(x), PormG.QueryBuilder.Value("01:00"); output_field = "time"))
+        for (name, e) in (:cast => x -> C.Cast(PormG.QueryBuilder.Value(x), "time"),
+                  :case => x -> C.Case(C.When("raceid" => 920_052, then = x), default = "01:00", output_field = "time"),
+                  :coalesce => x -> C.Coalesce(PormG.QueryBuilder.Value(x), PormG.QueryBuilder.Value("01:00"); output_field = "time"))
           @test_throws PormG.InvalidValueError one().update("time" => e("23:59:59.9999995"))
           @test stored(920_052) == exact
+          # MySQL itself refuses a `Coalesce` of two time texts here, whatever their precision (error 1292).
+          name === :coalesce && by_engine(postgres = false, sqlite = false, mysql = true) && continue
           one().update("time" => e("23:59:59.999999"))
           @test stored(920_052) == Time(23, 59, 59, 999, 999)
           one().update("time" => exact)

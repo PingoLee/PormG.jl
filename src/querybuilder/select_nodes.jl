@@ -1406,10 +1406,32 @@ function _check_time_literals(v::FObject, instruc::SQLInstruction)::Nothing
     x = values[i]
     if x isa SQLText
       text = x.field
-      text isa String && _check_time(instruc.connection, text)
-      text isa SubString{String} && _check_time(instruc.connection, String(text))
+      text isa String && _check_time_literal(text, instruc)
+      text isa SubString{String} && _check_time_literal(String(text), instruc)
+    elseif x isa WindowFunction   # a `Lag` or `Lead` returns its `default` where no row answers
+      default = get(x.kwargs, "default", nothing)
+      text = default isa SQLText ? default.field : default
+      text isa String && _check_time_literal(text, instruc)
     elseif x isa FObject && x.function_name in _ONE_OF_FUNCTIONS && _declared_string(_declared_cast(x)) === nothing
       _check_time_literals(x, instruc)
+    end
+  end
+  return nothing
+end
+
+# The digits decide, not the text around them. No formatter reads this text, so a spelling PormG's own time parser refuses (ten
+# digits, a space, a zone, a date in front) still reaches the server, whose cast rounds it. A finer time stands in for the
+# text: whether that is refused is `_check_time`'s answer for the engine.
+function _check_time_literal(text::String, instruc::SQLInstruction)::Nothing
+  digits = -1   # ASCII digits read since the last `.` or `,`; -1 outside a fraction
+  for c in text
+    if c == '.' || c == ','
+      digits = 0
+    elseif digits >= 0 && '0' <= c <= '9'
+      digits += 1
+      digits > 6 && c != '0' && return _check_time(instruc.connection, Dates.Time(0, 0, 0, 0, 0, 1))
+    else
+      digits = -1
     end
   end
   return nothing

@@ -4958,7 +4958,7 @@ the reads you know are.
 
 - Only `OperationalError` is retried: a dropped connection, after which the pool has already
   recovered, and the other transient refusals it covers — a deadlock, a lock or advisory-lock
-  timeout, SQLite's `database is locked`. A cancelled statement is not retried, on any engine:
+  timeout, MySQL's full lock table, SQLite's `database is locked`. A cancelled statement is not retried, on any engine:
   running it again would defeat the cancel. On PostgreSQL that is SQLSTATE `57014` (a
   `statement_timeout`, a `pg_cancel_backend`); on MySQL, error 1317 (a `KILL QUERY`, which is also
   how PormG cancels an abandoned statement there) and error 3024 (`max_execution_time`).

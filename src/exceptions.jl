@@ -468,7 +468,7 @@ end
 
 The database could not complete the statement for a reason outside the statement itself, and
 retrying may succeed — the connection dropped mid-query, a deadlock was detected, a serialization
-failure occurred, or a lock could not be acquired in time.
+failure occurred, a lock could not be acquired in time, or MySQL's lock table was full (1206).
 
 `catch OperationalError` is the retry signal, for work that is safe to repeat. A connection that
 dropped with no error code may have dropped after the server ran the statement, so an `INSERT`,

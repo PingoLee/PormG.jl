@@ -441,6 +441,7 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
             before = one.connections[1]
             _relay_reset_2009!(relay)
             sleep(0.2)
+            @test isopen(before)   # the reset is not noticed yet, so the statement meets it and the retry answers
             @test DataFrame(PormG.fetch(one, "SELECT 1 AS one")).one == [1]
             @test one.connections[1] !== before
         finally

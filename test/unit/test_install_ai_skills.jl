@@ -543,7 +543,7 @@ const _PG1676_PROMPT = "PostgreSQL driver (LibPQ or Postgres) [Default: LibPQ]: 
             _, out = _ai1294_setup(answer * "\nsqlite\n" * sqlite, "db"; root = project)
             @test (answer, adapter_of(project), prompts(out)) == (answer, "SQLite", 2)
             @test occursin("Type 1 or PostgreSQL, 2 or SQLite", out)
-            @test occursin("/mysql/", out) == (lowercase(answer) == "mysql")
+            @test occursin("connection_yml/#Using-MySQL", out) == (lowercase(answer) == "mysql")
         end
     end
     mktempdir() do project

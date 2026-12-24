@@ -235,7 +235,7 @@ end
 Interactively setup the `connection.yml` file for PormG.
 This will prompt for database adapter, name, and connection details. The adapter is answered with its
 number or its name, in any case, and an answer that is neither is asked again (#2012); for MySQL, copy the
-`connection.yml` of the MySQL guide instead. For PostgreSQL it also asks
+`connection.yml` in the documentation's *Using MySQL* instead. For PostgreSQL it also asks
 which driver opens the connections, LibPQ (the default) or Postgres. A typed answer is written as
 `postgres_driver:` into each environment block; an empty answer writes no key, and the driver is then
 chosen at load time (`PORMG_POSTGRES_DRIVER`, then LibPQ) (#1676).
@@ -430,8 +430,8 @@ function _ask_adapter(read_input::F)::String where {F}
         (isempty(answer) || answer == "1" || answer == "postgresql") && return "PostgreSQL"
         (answer == "2" || answer == "sqlite") && return "SQLite"
         if answer == "mysql"
-            println("This wizard does not write a MySQL configuration. The MySQL guide has the connection.yml to copy: " *
-                    "https://pingolee.github.io/PormG.jl/dev/mysql/")
+            println("This wizard does not write a MySQL configuration. The documentation has the connection.yml to copy: " *
+                    "https://pingolee.github.io/PormG.jl/dev/configuration/connection_yml/#Using-MySQL")
         end
         println("Type 1 or PostgreSQL, 2 or SQLite, or press Enter for PostgreSQL.")
     end

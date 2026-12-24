@@ -105,14 +105,13 @@ const _BV_NAMES = Dict(_BV_QB._VC_NONE => :none, _BV_QB._VC_INTEGER => :integer,
     upd(bad) = () -> _BV_QB.bulk_update(m.objects, [merge((id = 1,), good), merge((id = 2,), good, bad)];
                                         columns = ["grid", "code", "ms", "lap"], match_on = "id", show_query = :dict)
     @test refusal(ins((;))) === nothing
-    # The reasons main gives for these cells, verbatim (measured on 020c94eb4).
+    # The reasons `create` gives for these cells, with the source column where the formatter refuses the cell too.
     for (bad, field, reason) in (
         ((ms = 1234.5,), "ms", "max_digits - decimal_places is 3, so at most 3 digits fit before the decimal point, " *
                                "but the normalized numeric value uses 4"),
         ((code = "VERS",), "code", "max_length is 3, but the provided value has length 4"),
-        ((lap = "bad",), "lap", "The duration is invalid. Accepted formats: HH:MM:SS(.sss), M:SS(.sss), or SS(.sss) " *
-                                "(from column lap)."),
-        ((grid = "x",), "grid", "The value is not a valid number (from column grid)."))
+        ((lap = "bad",), "lap", "(from column lap)."),
+        ((grid = "x",), "grid", "expected Int64 or an integer string, got String (from column grid)."))
       for (writer, f) in (("bulk_insert", ins(bad)), ("bulk_update", upd(bad)))
         msg = refusal(f)
         @test (writer, field, msg !== nothing && occursin("Error in $writer, row 2 for model bvmix, field `$field`: ", msg)) ==

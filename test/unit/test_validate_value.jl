@@ -23,6 +23,7 @@
 using Test
 using PormG
 using Dates, UUIDs
+using DataFrames
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
 const KEYS_1239 = (postgres = "pormg1239_offline_pg", sqlite = "pormg1239_offline_sl")
@@ -213,6 +214,44 @@ end
   @test validate_value(R, "surname", 1991) == "1991"
   @test validate_value(R, "dob", Date(1960, 3, 21)) == "1960-03-21"
   @test validate_value(R, SubString("grid_", 1, 4), 3) == 3   # any AbstractString names the field
+end
+
+# What: every value above that `create` refuses, through `update`, `bulk_insert`, `bulk_update` and `bulk_copy`'s cell step.
+# Expected: `create`'s `kind` from each, on both engines; a bulk write adds the row. No SQL: all are refused first.
+# Why: the bulk writers reported the bare formatter's refusal, so text in an `IntegerField` was `:type` from `create` and
+#   `:format` from `bulk_insert`, and code that branches on `kind` needed both.
+@testset "every writer refuses a value with the same kind" begin
+  QB = PormG.QueryBuilder
+  attempt(f) = try f(); :none catch e; e end
+  kind_row(e) = e isa PormG.InvalidValueError ? (e.kind, e.row) : (typeof(e), nothing)
+  extra = [("grid", "0x10"), ("grid", true), ("grid", "2.5"), ("milliseconds", "pole"), ("laps", "pole"), ("points", "0x1p4"),
+           ("points", true), ("fastestlapspeed", "fast"), ("finished", "maybe"), ("dob", 5), ("updated", 5), ("stint", "long"),
+           ("uid", 5), ("driverid", 1.5), ("code", 1.5), ("photo", "text"), ("lapsled", "text"), ("resultid", "pole")]
+  refused = [(f, v) for (f, v, _) in TABLE_1239 if !(f in ("constructor", "teammates", "search")) && !(v isa Union{PormG.QueryBuilder.FExpression, PormG.QueryBuilder.FObject})]
+  seen = Set{Symbol}()
+  for engine in keys(KEYS_1239), (field, value) in vcat(refused, extra)
+    model = RESULTS_1239[engine]
+    status, e = _write_outcome_1239(model, field, value)
+    (status === :refused && e isa PormG.InvalidValueError) || continue
+    push!(seen, e.kind)
+    frame = DataFrame([:code => Any["SEN"], :resultid => Any[1]])
+    frame[!, field] = Any[value]
+    writes = Pair{Symbol, Any}[
+      :bulk_insert => () -> bulk_insert(model.objects, frame; show_query = :dict),
+      :bulk_copy => () -> QB._format_copy_column(model, field, model.fields[field], Any[value], 1, 1)]
+    if field != "resultid"
+      push!(writes, :update => () -> model.objects.filter("resultid" => 1).update(field => value; show_query = :params))
+      push!(writes, :bulk_update => () -> bulk_update(model.objects, frame; columns = [field], match_on = ["resultid"], show_query = :dict))
+    end
+    engine === :sqlite && filter!(w -> first(w) !== :bulk_copy, writes)   # `bulk_copy` is PostgreSQL's alone
+    for (writer, write) in writes
+      got = kind_row(attempt(write))
+      @test (engine, field, string(value), writer, first(got)) == (engine, field, string(value), writer, e.kind)
+      # SQLite's own bind refuses an integer past 64 bits, after the row's checks, and knows no row.
+      writer === :update || e.kind === :range || @test (engine, field, writer, last(got)) == (engine, field, writer, 1)
+    end
+  end
+  @test issubset((:type, :format, :nul, :other), seen)
 end
 
 # The offline keys are this file's alone: leave the registry as the suite found it.

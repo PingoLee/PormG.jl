@@ -521,6 +521,37 @@ end
 
 const _PG1676_PROMPT = "PostgreSQL driver (LibPQ or Postgres) [Default: LibPQ]: "
 
+# What: each answer to the adapter question (#2012): the number, the name in any case, an empty answer, and an answer that is
+#   neither, followed by a good one; then end of input right after a refused answer.
+# Expected: the adapter named, in the written `connection.yml`; a refused answer asked again; `mysql` pointed to its guide.
+#   No SQL: `setup` only writes files.
+# Why: every answer but `2` was taken as PostgreSQL, `sqlite` included, and the next question fits both engines.
+@testset "setup takes the adapter's number or name and asks again for anything else (#2012)" begin
+    adapter_of(project) = match(r"adapter: (\w+)", read(joinpath(project, "db", "connection.yml"), String))[1]
+    prompts(out) = count("Choose database adapter", out)
+    sqlite, postgres = "\n\n\nn\n", "f1\n\n\n\n\n\n\n\nn\n"
+    for (answer, rest, adapter) in (("2", sqlite, "SQLite"), ("sqlite", sqlite, "SQLite"), ("SQLite", sqlite, "SQLite"),
+                                    ("1", postgres, "PostgreSQL"), ("postgresql", postgres, "PostgreSQL"),
+                                    ("PostgreSQL", postgres, "PostgreSQL"), ("", postgres, "PostgreSQL"))
+        mktempdir() do project
+            _, out = _ai1294_setup(answer * "\n" * rest, "db"; root = project)
+            @test (answer, adapter_of(project), prompts(out)) == (answer, adapter, 1)
+        end
+    end
+    for answer in ("3", "oracle", "12", "sq lite", "mysql", "MySQL")
+        mktempdir() do project
+            _, out = _ai1294_setup(answer * "\nsqlite\n" * sqlite, "db"; root = project)
+            @test (answer, adapter_of(project), prompts(out)) == (answer, "SQLite", 2)
+            @test occursin("Type 1 or PostgreSQL, 2 or SQLite", out)
+            @test occursin("/mysql/", out) == (lowercase(answer) == "mysql")
+        end
+    end
+    mktempdir() do project
+        _, out = _ai1294_setup("oracle\n", "db"; root = project)   # end of input: the default, and no loop
+        @test adapter_of(project) == "PostgreSQL" && prompts(out) == 2
+    end
+end
+
 @testset "setup writes postgres_driver: Postgres when Postgres is chosen (#1676)" begin
     for answer in ("Postgres", "postgres", " POSTGRES ")
         mktempdir() do project

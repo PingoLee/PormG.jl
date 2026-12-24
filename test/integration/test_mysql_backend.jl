@@ -79,9 +79,36 @@ function _relay_close_1618!(relay::_Relay1618)
   return nothing
 end
 
+# Resets every tunnel instead of closing it: `SO_LINGER` 0 makes the `close` send an RST, after which the peer's next
+# write fails, where a plain close leaves the socket accepting it (#2009).
+function _relay_reset_2009!(relay::_Relay1618)
+  level, option = Sys.isapple() ? (0xffff, 0x0080) : (1, 13)   # SOL_SOCKET, SO_LINGER
+  lock(relay.lock) do
+    for (client, upstream, _) in relay.tunnels
+      linger = Cint[1, 0]
+      rc = ccall(:setsockopt, Cint, (Cint, Cint, Cint, Ptr{Cint}, Cuint), Base.cconvert(Cint, Base._fd(client)), level, option, linger, 8)
+      rc == 0 || error("setsockopt(SO_LINGER) failed: $(Libc.errno())")
+      close(client)
+      close(upstream)
+    end
+    empty!(relay.tunnels)
+  end
+  return nothing
+end
+
 # The conninfo `Configuration._mysql_conninfo` writes, each value quoted by its own helper.
 _conninfo_1618(info::AbstractDict) =
   join((string(k, "=", PormG.Configuration._conninfo_value(k, v)) for (k, v) in info), " ")
+
+# #1502: a pool of one connection with the idle ping off, so the statement itself meets a lost connection.
+function _single_1502(pool, conninfo = pool.connection_string)
+  one = PormG.ConnectionPool.MySQLConnectionPool(conninfo; pool_size = 1, pool_timeout = 5)
+  PormG.ConnectionPool.enable_idle_validation!(one; after = 0)
+  return one
+end
+_connid_1502(one) = Int(DataFrame(PormG.fetch(one, "SELECT CONNECTION_ID() AS id")).id[1])
+_errno_1502(e) = (c = PormG.ConnectionPool._driver_cause(e); hasproperty(c, :errno) ? Int(c.errno) : nothing)
+
 module P1Models
 import PormG
 import PormG.Models
@@ -361,53 +388,85 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
         end
     end
 
-    # What: a statement MySQL.jl never sent is re-run on a renewed connection, and one it sent is not
-    #   (#1502). A pool's one connection is killed from another session while idle, then a SELECT runs;
-    #   on another, an INSERT is in flight when its connection is killed.
-    # SQL: `KILL <id>` from the suite's pool; `SELECT 1 AS one`; `INSERT INTO pormg_my_phase1_retry (v)
-    #   SELECT SLEEP(2)`, then `COUNT(*)`.
-    # Why: since MySQL.jl 2.2.0 (the `[compat]` floor) the next command on a killed connection fails its
-    #   write and raises 2006, nothing sent, so `fetch` may run it again. A command killed after it was
-    #   written raises 2013, and it may have committed: running it again could apply an autocommit
-    #   INSERT twice, so it raises `OperationalError`. Over TLS (MySQL 8's default, and this suite's) the
-    #   killed idle connection is noticed at the write. Plaintext is not measured: its write may succeed,
-    #   and the failure is then a 2013, which is not retried, so that half asserts only under TLS.
-    @testset "a statement MySQL.jl never sent is retried, one it sent is not (#1502)" begin
+    # What: a connection another session kills while it sits idle, then a SELECT on it.
+    # SQL: `KILL <id>` from the suite's pool, then `SELECT 1 AS one` twice on a pool of one connection.
+    # Expected: the first SELECT returns, on a renewed connection, when the driver reports 2006 (its write failed);
+    #   it raises `OperationalError` with 2013 when TCP still took the write (#2009). The next one always returns, on
+    #   another connection.
+    # Why: after the KILL the client's socket is in CLOSE-WAIT, where a write succeeds until a reset comes back, so
+    #   either number is a true report, and a 2013 may be a statement that ran: it is never run again.
+    @testset "a killed idle connection: retried on 2006, raised on 2013, renewed either way (#1502, #2009)" begin
         CP = PormG.ConnectionPool
-        MySQLjl = Base.require(Base.PkgId(Base.UUID("39abe10b-433b-5dbd-92d4-e302a9df00cd"), "MySQL"))
-        errno_of(e) = (c = CP._driver_cause(e); hasproperty(c, :errno) ? Int(c.errno) : nothing)
-        single() = (p = CP.MySQLConnectionPool(pool.connection_string; pool_size = 1, pool_timeout = 5);
-                    CP.enable_idle_validation!(p; after = 0); p)   # no idle ping: the statement meets the loss
-        connid(p) = Int(DataFrame(PormG.fetch(p, "SELECT CONNECTION_ID() AS id")).id[1])
-        one = single()
+        one = _single_1502(pool)
         try
-            id = connid(one)
+            id = _connid_1502(one)
             before = one.connections[1]
-            tls = before.handle.session.transport isa MySQLjl.Reseau.TLS.Conn
             run("KILL $(id)")          # an integer the server returned, not input
             sleep(1)
-            @test isopen(before)      # the driver has not noticed: only the next write does
-            if tls
-                @test DataFrame(PormG.fetch(one, "SELECT 1 AS one")).one == [1]
-                @test one.connections[1] !== before
-                @test connid(one) != id
-            else
-                @test_skip "a killed idle connection is asserted as retried only over TLS"
-            end
+            @test isopen(before)      # the driver has not noticed yet
+            r = try DataFrame(PormG.fetch(one, "SELECT 1 AS one")).one catch e; e end
+            @test r == [1] || (r isa PormG.OperationalError && _errno_1502(r) == 2013)
+            @test DataFrame(PormG.fetch(one, "SELECT 1 AS one")).one == [1]
+            @test one.connections[1] !== before
+            @test _connid_1502(one) != id
         finally
             CP.close_pool!(one)
         end
-        run("CREATE TABLE $(_MY_RETRY) (id BIGINT PRIMARY KEY AUTO_INCREMENT, v INT NOT NULL)")
-        one = single()
+    end
+
+    # What: a connection whose path is reset while it is idle, so the next write fails and nothing is sent.
+    # SQL: `SELECT 1 AS one` on the reset connection itself, then through a pool whose connection was reset.
+    # Expected: 2006 on the connection the caller holds, which is never retried there; `[1]` from the pool, which ran
+    #   the statement again on a new connection.
+    # Why: this is the case `fetch` may repeat (#1502). The relay resets the path (`SO_LINGER` 0), which a `KILL`
+    #   does not do reliably (#2009).
+    @testset "a statement MySQL.jl never sent is run again on a renewed connection (#1502)" begin
+        CP = PormG.ConnectionPool
+        info = Base.get_extension(PormG, :PormGMySQLExt)._parse_conninfo(pool.connection_string)
+        relay = _relay_start_1618(get(info, "host", "localhost"), parse(Int, get(info, "port", "3306")))
+        info["host"], info["port"] = "127.0.0.1", string(relay.port)
+        one = _single_1502(pool, _conninfo_1618(info))
         try
-            id = connid(one)
+            c = CP.acquire_connection(one)
+            try
+                @test DataFrame(PormG.fetch(one, "SELECT 1 AS one"; conn = c)).one == [1]
+                _relay_reset_2009!(relay)
+                sleep(0.2)
+                e = try PormG.fetch(one, "SELECT 1 AS one"; conn = c); nothing catch err; err end
+                @test e isa PormG.OperationalError && _errno_1502(e) == 2006
+            finally
+                CP.release_connection(one, c)
+            end
+            @test DataFrame(PormG.fetch(one, "SELECT 1 AS one")).one == [1]
+            before = one.connections[1]
+            _relay_reset_2009!(relay)
+            sleep(0.2)
+            @test DataFrame(PormG.fetch(one, "SELECT 1 AS one")).one == [1]
+            @test one.connections[1] !== before
+        finally
+            CP.close_pool!(one)
+            _relay_close_1618!(relay)
+        end
+    end
+
+    # What: an INSERT is running when another session kills its connection.
+    # SQL: `INSERT INTO pormg_my_phase1_retry (v) SELECT SLEEP(2)`, `KILL <id>`, then `COUNT(*)`.
+    # Expected: `OperationalError` with 2013, and one row at most.
+    # Why: a command lost after it was written may have committed, so running it again could apply an autocommit
+    #   INSERT twice.
+    @testset "a statement MySQL.jl sent is not run again (#1502)" begin
+        CP = PormG.ConnectionPool
+        run("CREATE TABLE $(_MY_RETRY) (id BIGINT PRIMARY KEY AUTO_INCREMENT, v INT NOT NULL)")
+        one = _single_1502(pool)
+        try
+            id = _connid_1502(one)
             insert = Threads.@spawn try
                 PormG.fetch(one, "INSERT INTO $(_MY_RETRY) (v) SELECT SLEEP(2)"); nothing
             catch e
                 e
             end
-            # KILL only once the server is running the INSERT: killed earlier, the connection would be
-            # idle, the INSERT would raise 2006 and be retried, and this half would test nothing.
+            # KILL only once the server is running the INSERT: killed earlier, the connection would be idle, and
+            # this would test the case above instead.
             running() = only(rows("SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST " *
                                   "WHERE ID = ? AND INFO LIKE 'INSERT%'"; params = Any[id]).n) == 1
             deadline = time() + 10
@@ -417,7 +476,7 @@ if only_on(:mysql, "drives the MySQL driver extension (ext/PormGMySQLExt.jl)")
             @test running()
             run("KILL $(id)")
             e = fetch(insert)
-            @test e isa PormG.OperationalError && errno_of(e) == 2013
+            @test e isa PormG.OperationalError && _errno_1502(e) == 2013
             sleep(2.5)                # long enough for a retried INSERT to have finished
             # Measured on 8.4: KILL cuts the SLEEP short and the INSERT can still commit, so the client
             # holds a 2013 for a statement that ran. One row at most: a retry would have made it two.

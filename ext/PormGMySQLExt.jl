@@ -19,7 +19,9 @@
 #     connection to MySQL server during query" means it was written and may have committed. 4031 is the
 #     server's farewell to a connection idle past its `wait_timeout`, read where the next command's first
 #     reply was expected: that command never ran either. So 2006 (#1502) and 4031 (#1629) are
-#     retry-safe, and 2013 is not. Under MySQL.jl 2.0 and 2.1, 2006 also covered a command written
+#     retry-safe, and 2013 is not. A connection the server closed while it was idle can give either
+#     number (#2009): TCP takes the next write until a reset has come back, so the command counts as
+#     sent and the loss is a 2013. The idle ping is what keeps a statement from meeting it. Under MySQL.jl 2.0 and 2.1, 2006 also covered a command written
 #     before its reply was lost, which is why the floor is load-bearing;
 #   * closing a socket does not stop a statement on the server, so cancellation is `KILL QUERY` from a
 #     second connection;
@@ -897,7 +899,9 @@ PormG.backend_is_connection_error(pool::_Pool, @nospecialize(e)) = _is_lost_conn
 #     expected. So the command never ran. The idle ping, `validate_after_idle`, usually renews such a
 #     connection before a statement meets it; this covers the ping turned off, or a `wait_timeout`
 #     shorter than it.
-# 2013 is the loss after the write, so the statement may have committed: not retried. 1927 is a server
+# 2013 is the loss after the write, so the statement may have committed: not retried, not even for a
+# connection killed while idle, which gives a 2013 when TCP still took the write (#2009): the client
+# cannot tell that from a statement that ran. 1927 is a server
 # ERR, and a socket error, an EOF or a timeout carries no phase: none is retried. Typed on the driver's
 # error type, so a mock pool keeps core's default. CR_SERVER_GONE_ERROR's "never sent" meaning starts
 # at MySQL.jl 2.2.0, the `[compat]` floor (`test/unit/test_compat_guards.jl`).
@@ -928,10 +932,11 @@ end
 # explicit NULL / the column left out with no default, SQLSTATE HY000; #1411), 3819 CHECK.
 const _INTEGRITY_ERRNOS = (1062, 1022, 1586, 1557, 1169, 1761, 1762, 1451, 1452, 1216, 1217, 1048, 1364, 3819)
 # The server or the session, not the statement: 1205 lock wait timeout, 3572 a row another transaction
-# holds under `NOWAIT` (PostgreSQL's 55P03), 1213 deadlock, 3024 statement timeout, 1317 interrupted
+# holds under `NOWAIT` (PostgreSQL's 55P03), 1213 deadlock, 1206 the lock table is full (InnoDB rolls the
+# transaction back for these two, `_ROLLED_BACK_ERRNOS`; HY000, so only its number says it), 3024 statement timeout, 1317 interrupted
 # (`KILL QUERY`), 1040 too many connections, 1203 / 1226 a user's connection or resource limit, 1053
 # server shutdown.
-const _OPERATIONAL_ERRNOS = (1205, 3572, 1213, 3024, 1317, 1040, 1203, 1226, 1053)
+const _OPERATIONAL_ERRNOS = (1205, 3572, 1213, 1206, 3024, 1317, 1040, 1203, 1226, 1053)
 
 # The operational numbers that mean the statement was CANCELLED (#1277): 1317 `KILL QUERY`, which is
 # also PormG's own cancel here (`backend_cancel_query!` below), and 3024 `max_execution_time`. The
@@ -967,7 +972,7 @@ end
 # The error numbers whose text names objects only — a column, a table, a constraint, a lock — and
 # never a value or the statement. Every other text stays in `cause`: 1062 quotes the duplicate value
 # (`Duplicate entry 'Senna' for key …`), 1292 and 1366 the rejected value, 1064 the SQL.
-const _SAFE_MESSAGE_ERRNOS = (1044, 1046, 1048, 1049, 1050, 1051, 1054, 1091, 1146, 1205, 1213, 1317,
+const _SAFE_MESSAGE_ERRNOS = (1044, 1046, 1048, 1049, 1050, 1051, 1054, 1091, 1146, 1205, 1206, 1213, 1317,
                               1364, 1406, 1451, 1452, 2006, 2013, 3024, 3572, 3819, 4031)
 
 # The pool-keyed reader splits the two concrete server errors, so its call is static (#1714); a server

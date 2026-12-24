@@ -395,6 +395,10 @@ end
   # a row another transaction holds, under NOWAIT (HY000; PostgreSQL's 55P03 is operational too)
   @test classify(MySQL.StmtError(3572, "lock(s) could not be acquired immediately", "HY000")) === :operational
   @test classify(_my_err(1213, "40001")) === :operational   # deadlock
+  # A full lock table, HY000: InnoDB rolls the whole transaction back, as for a deadlock, and running it again can work.
+  @test classify(_my_err(1206)) === :operational
+  @test PormG.backend_error_fields(_my_err(1206; msg = "The total number of locks exceeds the lock table size")).message ==
+        "The total number of locks exceeds the lock table size"   # it names no value
   @test classify(_my_err(3024)) === :operational            # MAX_EXECUTION_TIME
   @test classify(_my_err(1317, "70100")) === :operational   # KILL QUERY
   @test classify(_my_err(2006)) === :operational
@@ -524,9 +528,9 @@ end
 # What: the #1277 repro on a MySQL pool object (built, never connected). 1317 (`KILL QUERY`,
 #   SQLSTATE 70100) and 3024 (`max_execution_time`, HY000) become `OperationalError`s through
 #   `_as_database_error`, as a failed statement's error does, and `with_read_retry(; attempts = 1)`
-#   runs the block that raises them once. 1205 (lock wait timeout) and 1213 (deadlock) are
-#   `OperationalError`s too, and are run twice.
-# Expected: `backend_is_cancellation` is true for 1317 and 3024 only; the run counts are 1, 1, 2, 2.
+#   runs the block that raises them once. 1205 (lock wait timeout), 1213 (deadlock) and 1206 (full lock
+#   table) are `OperationalError`s too, and are run twice.
+# Expected: `backend_is_cancellation` is true for 1317 and 3024 only; the run counts are 1, 1, 2, 2, 2.
 # Why: neither number carries PostgreSQL's 57014, so the old core comparison ran a cancelled or
 #   timed-out read a second time (2 runs measured on main) — a slow query took `max_execution_time`
 #   once per attempt, and a `KILL QUERY` was undone by the retry.
@@ -535,7 +539,7 @@ end
   @test PormG.backend_is_cancellation(_my_err(1317, "70100"))
   @test PormG.backend_is_cancellation(_my_err(3024))
   @test PormG.backend_is_cancellation(MySQL.StmtError(3024, "x", "HY000"))
-  for errno in (1205, 1213, 2006, 2013, 1062)
+  for errno in (1205, 1213, 1206, 2006, 2013, 1062)
     @test !PormG.backend_is_cancellation(_my_err(errno))
   end
   @test !PormG.backend_is_cancellation(_MyP.TimeoutError("read timed out"))   # a client timeout closes the connection
@@ -560,6 +564,7 @@ end
   @test runs_of(_my_err(3024)) == 1
   @test_logs (:warn, r"with_read_retry") @test runs_of(_my_err(1205)) == 2
   @test_logs (:warn, r"with_read_retry") @test runs_of(_my_err(1213, "40001")) == 2
+  @test_logs (:warn, r"with_read_retry") @test runs_of(_my_err(1206)) == 2
 end
 
 # What: an `InterruptException` a wrapper carries in `.cause` is rethrown bare; any other failure

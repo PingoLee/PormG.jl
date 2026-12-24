@@ -110,7 +110,7 @@ const _BV_NAMES = Dict(_BV_QB._VC_NONE => :none, _BV_QB._VC_INTEGER => :integer,
         ((ms = 1234.5,), "ms", "max_digits - decimal_places is 3, so at most 3 digits fit before the decimal point, " *
                                "but the normalized numeric value uses 4"),
         ((code = "VERS",), "code", "max_length is 3, but the provided value has length 4"),
-        ((lap = "bad",), "lap", "(from column lap)."),
+        ((lap = "bad",), "lap", "The duration is invalid. Accepted formats: HH:MM:SS(.sss), M:SS(.sss), or SS(.sss) (from column lap)."),
         ((grid = "x",), "grid", "expected Int64 or an integer string, got String (from column grid)."))
       for (writer, f) in (("bulk_insert", ins(bad)), ("bulk_update", upd(bad)))
         msg = refusal(f)

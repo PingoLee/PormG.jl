@@ -1968,6 +1968,10 @@ total_statements(r::DryRunResult) = length(r.statements)
 
 function Base.show(io::IO, r::DryRunResult)
   println(io, "Dry Run Result:")
+  if isempty(r.statements) && isempty(r.lossy_alters)   # #2014: no plan file, or a plan with no statements
+    println(io, "  Nothing pending")
+    return nothing
+  end
   println(io, "  Checksum: ", first(r.checksum, 16), "...")
   println(io, "  Total statements: ", total_statements(r))
   if !isempty(r.destructive_statements)
@@ -2030,9 +2034,17 @@ When the plan's header records a lossy column change (#803), `dry_run` reads the
 checks each such column still exists and, for a change that can fail on existing rows, counts those
 rows with a read-only `SELECT COUNT(*)`, reported in `r.lossy_alters`. A plan with no such change
 reads nothing.
+
+With no pending plan the result is empty (#2014): no statements, `is_destructive(r) == false` and
+`total_statements(r) == 0`, as `migrate` returns `:nothing_pending`. A plan file that does not parse
+raises `InvalidMigrationError`.
 """
 function dry_run(connection::_SQLEngine, settings::PormGSettings)::DryRunResult
   Configuration._require_folder_backed(settings, "dry_run")
+  # Only a missing file is "nothing pending": a plan that cannot be read still raises below, so a script can tell a
+  # corrupt plan from an up-to-date database. The digest is the one an empty plan file gets.
+  isfile(_pending_plan_path(settings)) ||
+    return DryRunResult(compute_checksum(""), String[], String[], LossyAlter[], String[])
   migration_plan = _load_migration_plan(settings)
   # The same ordering `_order_statements` returns, with each label kept, so the data steps can be
   # named (#740).

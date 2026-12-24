@@ -14,7 +14,7 @@ The first question of the wizard took every answer except `2` as PostgreSQL, wit
 | empty, `1`, `2` | PostgreSQL, PostgreSQL, SQLite | unchanged |
 | `postgresql`, any case | PostgreSQL | unchanged |
 | `sqlite`, any case | PostgreSQL | SQLite |
-| `mysql`, any case | PostgreSQL | a pointer to the MySQL guide, then the question again |
+| `mysql`, any case | PostgreSQL | a pointer to the documentation's `connection.yml` for MySQL, then the question again |
 | anything else | PostgreSQL | the accepted answers, then the question again |
 
 At the end of the input the question takes its default, PostgreSQL, so a script never loops.

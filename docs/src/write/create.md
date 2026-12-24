@@ -217,12 +217,13 @@ live database: the model's key can be one registered with `Configuration.registe
 ```julia
 validate_value(M.Driver, "dob", Date(1960, 3, 21))   # "1960-03-21"
 validate_value(M.Driver, "number", "twelve")         # InvalidValueError, kind :type
+validate_value(M.Driver, "number", 2^40)             # InvalidValueError, kind :range: an IntegerField holds 32 bits
 validate_value(M.Driver, "surname", nothing)         # InvalidValueError: null values are not allowed
 validate_value(M.Driver, "surname", "Se\0nna")       # InvalidValueError, kind :nul
 ```
 
 It checks one field, so it cannot see what only the database or the whole row decides: uniqueness,
-foreign keys, `CHECK` constraints (a `PositiveIntegerField`'s sign among them), and a required field
+foreign keys, the `CHECK` constraints a model declares, and a required field
 left out of the row. It checks values, not expressions: like `create` and every other writer but `update`, it
 refuses an `F` expression or a SQL function with an `InvalidValueError` of kind `:type` that names the field,
 because only `update` writes one, as SQL (#1283). Its main use is a test double that stands in for `objects`: built on

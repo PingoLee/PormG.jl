@@ -2001,11 +2001,14 @@ end
   D = PormG.Decimals.Decimal
   for v in (typemin(Int64), typemax(Int64))
     @test bound(R.objects.filter("grid" => big(v)).list(show_query = :dict)) == [(Int64, v)]
-    @test (Int64, v) in bound(R.objects.create("raceid" => 1, "driverid" => 1, "points" => 1.0, "laps" => 1, "grid" => Int128(v); show_query = :dict))
+    # A write takes it in the column that holds it: `grid` is an IntegerField, 32 bits, and `raceid` a key, 64.
+    @test (Int64, v) in bound(R.objects.create("raceid" => Int128(v), "driverid" => 1, "points" => 1.0, "laps" => 1, "grid" => 1; show_query = :dict))
   end
   past = D(0, big(2)^63, 0)
   @test past in R.objects.filter("grid__@in" => [big(2)^63, 8]).list(show_query = :dict)[:parameters]
-  @test past in _MR_QB.bulk_update(R, DataFrames.DataFrame(resultid = [1], grid = [big(2)^63]); show_query = :dict)[:parameters]
+  # A writer refuses it before the bind: no integer column holds it.
+  e = try _MR_QB.bulk_update(R, DataFrames.DataFrame(resultid = [1], grid = [big(2)^63]); show_query = :dict); nothing catch err; err end
+  @test e isa PormG.InvalidValueError && e.kind === :range
   for v in (big(2)^63, -big(2)^63 - 1, typemax(UInt128), 1 - big(10)^65)
     d = R.objects.filter("grid" => v).list(show_query = :dict)
     @test only(d[:parameters]) == D(v < 0 ? 1 : 0, abs(BigInt(v)), 0) && occursin("CAST(? AS DECIMAL($(ndigits(v)),0))", d[:sql_text])

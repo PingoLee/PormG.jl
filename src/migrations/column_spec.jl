@@ -1928,7 +1928,10 @@ function _inspectdb_field(spec::ColumnSpec, table_name::AbstractString,
     return any(c -> c isa NonNegativeCheck, spec.checks) ? Models.PositiveIntegerField(; base...) :
                                                             Models.IntegerField(; base...)
   elseif ctype isa CInt64
-    return _declares_bigint(conn) ? Models.BigIntegerField(; base...) : Models.IntegerField(; base...)
+    # SQLite's one INTEGER holds 64 bits and reads as an `IntegerField`, whose range is 32: a default past it says the
+    # column is the wide one. Both render as INTEGER there, so neither choice plans a migration.
+    wide = default isa Int64 && !(typemin(Int32) <= default <= typemax(Int32))
+    return (wide || _declares_bigint(conn)) ? Models.BigIntegerField(; base...) : Models.IntegerField(; base...)
   elseif ctype isa CFloat64
     return Models.FloatField(; base...)
   elseif ctype isa CDecimal

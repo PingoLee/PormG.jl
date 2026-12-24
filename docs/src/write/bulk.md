@@ -438,19 +438,20 @@ bulk_insert(M.Driver.objects, df_validated)
 
 ### Memory Efficiency
 
-For very large CSV files, avoid loading the entire file into memory:
+For a CSV file too large to hold in memory, read it in parts. `bulk_insert` takes each part as it is:
 
 ```julia
-using CSV, DataFrames
+using CSV
 
-# Process CSV in chunks
-reader = CSV.Reader("massive_drivers.csv"; ntasks=4)
-for chunk in Iterators.partition(reader, 5000)
-    df_chunk = DataFrame(chunk)
-    # Pre-process if needed
-    bulk_insert(M.Driver.objects, df_chunk)
+# About 16 MB of the file at a time
+for chunk in CSV.Chunks("massive_drivers.csv"; chunkbytes = 16_000_000, missingstring = "\\N")
+    bulk_insert(M.Driver.objects, chunk)
 end
 ```
+
+A file that fits in memory needs no loop: `bulk_insert` already splits a table into several statements (`chunk_size`). Each
+`bulk_insert` here commits on its own, so an error keeps the parts before it. To load all or nothing, put the loop inside
+`atomic("db") do … end`.
 
 ---
 

@@ -319,6 +319,36 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# What: a step that writes one driver, then catches the error of an `INSERT OR ROLLBACK`, which makes SQLite roll the whole
+#   transaction back; then the same step without the bad statement.
+# Expected: `TransactionError`, no record and no row; the second call answers `:applied`. Expected SQL: no INSERT into
+#   `pormg_migrations_data` from the first call.
+# Why: the record was written in autocommit, the COMMIT raised "no transaction is active", and the next call answered
+#   `:already_applied`, so the step's writes were lost and it never ran again.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "run_once does not record a step whose transaction SQLite rolled back" begin
+    _de740_project("db740r") do pool, settings, models_path, pending
+        fetch(pool, "CREATE TABLE driver740 (code TEXT PRIMARY KEY);")
+        fetch(pool, "INSERT INTO driver740 VALUES ('SEN');")
+        swallow(conn) = begin
+            fetch(conn, "INSERT INTO driver740 VALUES ('PRO');")
+            try
+                fetch(conn, "INSERT OR ROLLBACK INTO driver740 VALUES ('SEN');")
+            catch e
+                e isa PormG.IntegrityError || rethrow()
+            end
+        end
+        e = _de740_raised(() -> _de740_quiet(() -> Migrations.run_once(swallow, pool, settings, "codes")))
+        @test e isa PormG.TransactionError && occursin("caught that error", PormG.error_message(e))
+        @test _de740_rows(pool, "SELECT code FROM driver740;").code == ["SEN"]
+        @test isempty(_de740_rows(pool, "SELECT name FROM pormg_migrations_data;").name)
+        fixed(conn) = fetch(conn, "INSERT INTO driver740 VALUES ('PRO');")
+        @test Migrations.run_once(fixed, pool, settings, "codes") === :applied
+        @test _de740_rows(pool, "SELECT code FROM driver740 ORDER BY code;").code == ["PRO", "SEN"]
+    end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # run_once(transaction = false): recorded after the block, nothing recorded on a throw
 # For what cannot run in a transaction (CREATE INDEX CONCURRENTLY on PostgreSQL). The block's own
 # work is not undone by a later throw — which is why such a step has to be safe to re-run — but it

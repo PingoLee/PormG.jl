@@ -451,6 +451,19 @@ function backend_ended_transaction end
 backend_ended_transaction(::PormGBackend, @nospecialize(e)) = false
 
 """
+    backend_transaction_gone(pool, conn) -> Bool
+
+Has the database ended the transaction PormG opened on `conn`? SQLite rolls the whole transaction back by itself on a few errors
+(a full disk, an I/O error, a statement written `OR ROLLBACK`), and the connection is then in autocommit. `run_once` asks
+before it records a SQLite step whose code may have caught such an error.
+
+The default answers `false`. PostgreSQL keeps an aborted transaction open, and MySQL's case is read from the error
+(`backend_ended_transaction`).
+"""
+function backend_transaction_gone end
+backend_transaction_gone(::PormGBackend, @nospecialize(conn)) = false
+
+"""
     backend_error_fields(e) -> NamedTuple{(:sqlstate, :constraint, :table, :column, :message)}
 
 The reason a driver exception carries, **as data** (#987): the fields a [`DatabaseError`](@ref) is

@@ -104,7 +104,7 @@ function _bare_name(name::String)::String
     quoted = length(name) >= 2 && first(name) == last(name) && first(name) in ('"', '\'')
     quoted || return name
     inner = String(strip(chop(name; head = 1, tail = 1)))
-    # The two escapes a hand-quoted name has: a doubled `'` in single quotes, a doubled backslash in double ones.
+    # The two escapes handled: a doubled `'` in single quotes, a doubled backslash in double ones.
     return first(name) == '\'' ? replace(inner, "''" => "'") : replace(inner, "\\\\" => "\\")
 end
 

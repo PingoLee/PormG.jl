@@ -13,9 +13,10 @@ refusal, and `create`, `update`, `validate_value` and `bulk_copy` the check's. E
 
 | `e.kind` for | `create`, `update`, `bulk_copy` | `bulk_insert`, `bulk_update` before | now |
 |---|---|---|---|
-| text that is not a number, in an `IntegerField` or a `BigIntegerField` | `:type` | `:format` | `:type` |
+| text that is not a number, in an `IntegerField`, a `BigIntegerField` or a key | `:type` | `:format` | `:type` |
 | `"0x10"` in an `IntegerField`, `"0x1p4"` in a `FloatField` | `:type` | `:format` | `:type` |
 | text that is not a number, in a `FloatField` | `:type` | `:format` | `:type` |
+| text that is not a number, as an element of an array of integers or floats | `:type` | `:format` | `:type` |
 | `e.field` for a bad element of an array field, `laps = [1, "x"]` | `"laps[2]"` | `"laps"` | `"laps[2]"` |
 | a `DecimalField`, date, time, duration, UUID, boolean or text field | any | the same | unchanged |
 

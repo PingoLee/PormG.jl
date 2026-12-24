@@ -301,6 +301,7 @@ _outside_range(value::AbstractFloat, lo::Int64, hi::Int64)::Bool = !isnan(value)
 function _outside_range(value::Decimals.Decimal, lo::Int64, hi::Int64)::Bool
     c, q = BigInt(value.c), Models._decimal_exponent(value)
     iszero(c) && return !(lo <= 0 <= hi)
+    q > 19 && return true
     whole = ndigits(c) + q                      # digits before the point
     whole > 19 && return true                   # 10^19 and up: no `Int64`
     whole <= 0 && return Models._decimal_negative(value) && lo >= 0   # between -1 and 1

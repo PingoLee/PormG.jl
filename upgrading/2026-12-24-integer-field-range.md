@@ -24,7 +24,7 @@ values the servers refuse. The declared field now decides, on every engine and b
 | any writer, a `PositiveSmallIntegerField` given `100_000` | SQLite stored it; PostgreSQL and MySQL: `StatementError` | `InvalidValueError`, kind `:range` |
 | any writer, a `PositiveIntegerField` given `-1` | `IntegrityError`, from its CHECK | `InvalidValueError`, kind `:range` |
 | an `IntegerField`, a `BigIntegerField` or a key given an integer past 64 bits, as text or as a `Decimal` | `InvalidValueError`, kind `:type` | kind `:range` |
-| `validate_value` with any of these | returned the value | raises the same error |
+| `validate_value` with any of these | returned the value, or raised `:type` where `create` did | raises the same error |
 | `IntegerField(default = 2^40)` | declared; a row that took it failed, or SQLite stored it | `FieldValidationError` at declaration |
 | `inspectdb` on SQLite, an integer column whose default does not fit 32 bits | `IntegerField` | `BigIntegerField`, the same column there |
 

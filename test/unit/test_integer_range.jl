@@ -78,7 +78,7 @@ end
 
 # What: `get_or_create` with the lookup value past the field's range, in every type a caller gives. Expected: the refusal
 #   the other writers give, before the SELECT that looks the row up; a bound passes (on MySQL the lookup must also be a
-#   unique key, so only the refusal is asked there).
+#   unique key, so only the refusal is asked there). `op` tells it from the INSERT's own refusal, which says "insert".
 # Why: the SELECT ran first, so PostgreSQL answered a `StatementError` and SQLite a row.
 @testset "get_or_create checks its lookup value" begin
   D = PormG.Decimals.Decimal
@@ -87,7 +87,7 @@ end
     look(f, x) = ir_error(() -> IR_R.objects.get_or_create(f => x; show_query = :dict))
     for x in (2^31, "2147483648", SubString("2147483648x", 1, 10), 1.0e10, D(10)^20, big(2)^70, -2^40)
       e = look("points", x)
-      @test (engine, x, e isa InvalidValueError && e.kind === :range && e.field == "points") == (engine, x, true)
+      @test (engine, x, e isa InvalidValueError && e.kind === :range && e.field == "points" && e.op == "get_or_create") == (engine, x, true)
     end
     engine === :my || @test look("points", 2147483647) === nothing && look("points", Int32(7)) === nothing
   end
@@ -113,7 +113,7 @@ end
     for x in (12.0, "12", D(12), parse(D, "2.5"), parse(D, "0.5"), D(0), true, nothing, missing)
       @test (engine, x, ir_error(() -> IR_WRITERS.create("grid", x))) === (engine, x, nothing)
     end
-    for x in (1.0e5, -1, "-1", "1e6", D(100_000), D(10)^20, D(-10)^21, parse(D, "40000.5"), parse(D, "-0.5"), Inf, -Inf)
+    for x in (1.0e5, -1, "-1", "1e6", D(100_000), D(10)^20, D(-10)^21, D(0, 5, typemax(Int)), parse(D, "40000.5"), parse(D, "-0.5"), Inf, -Inf)
       e = ir_error(() -> IR_WRITERS.create("grid", x))
       @test (engine, x, e isa InvalidValueError && e.kind === :range) == (engine, x, true)
     end

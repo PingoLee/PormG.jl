@@ -102,13 +102,16 @@ end
 function _bare_name(name::String)::String
     name = String(strip(name))
     quoted = length(name) >= 2 && first(name) == last(name) && first(name) in ('"', '\'')
-    return quoted ? String(strip(chop(name; head = 1, tail = 1))) : name
+    quoted || return name
+    inner = String(strip(chop(name; head = 1, tail = 1)))
+    # The two escapes a hand-quoted name has: a doubled `'` in single quotes, a doubled backslash in double ones.
+    return first(name) == '\'' ? replace(inner, "''" => "'") : replace(inner, "\\\\" => "\\")
 end
 
 # The name as a YAML scalar that reads back as itself. A plain one is written as it is; quoted are `:memory:`, which YAML reads
 # as a mapping, a name with a space or a `#`, digits alone, and a word YAML has another meaning for.
 function _yaml_name(name::String)::String
-    plain = isempty(name) || (occursin(r"^[A-Za-z_./\\][A-Za-z0-9_./\\-]*$", name) &&
+    plain = isempty(name) || (occursin(r"^[A-Za-z_./\\][A-Za-z0-9_./\\-]*$", name) && !occursin(r"^\.[0-9]", name) &&
                               !(lowercase(name) in ("true", "false", "null", "yes", "no", "on", "off", "y", "n", ".", ".inf", ".nan")))
     return plain ? name : string('\'', replace(name, "'" => "''"), '\'')
 end

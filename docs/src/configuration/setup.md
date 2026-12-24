@@ -26,8 +26,8 @@ PormG.setup("db_other")
   | PostgreSQL | `f1` | `f1_test` | the name you type at the last question, or `f1` |
   | SQLite | `f1.sqlite` | `f1_test.sqlite` | `f1_prod.sqlite` |
 
-  A SQLite file name keeps an extension you type (`f1.db`, `f1_test.db`). `:memory:` and a `file:` URI are written as they are in the
-  three sections. `setup` ends by printing the three names. It does not create a PostgreSQL database: create `f1_test` before you
+  A SQLite file name keeps an extension you type (`f1.db`, `f1_test.db`). `:memory:` and a `file:` URI name the same database in the
+  three sections, in quotes because of the colon. `setup` ends by printing the three names. It does not create a PostgreSQL database: create `f1_test` before you
   run tests, and edit the `prod` section, whose host, user and password are the ones you typed for `dev`.
 - Leaves an existing file alone. In a folder that already has a `connection.yml`, `setup` raises `InvalidConfigurationError` before
   its first question. Edit the file, or remove it to answer again.

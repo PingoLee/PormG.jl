@@ -66,7 +66,7 @@ function create_db_folder_and_yml(;
     block(env::String, name::String) = """
 $env:
   adapter: $adapter_name
-  database: $name
+  database: $(_yaml_name(name))
 $(server_lines)  config:
     change_db: true
     change_data: true
@@ -86,10 +86,11 @@ end
 #   - SQLite: `f1.sqlite`, `f1_test.sqlite`, `f1_prod.sqlite`. `:memory:` and a `file:` URI are SQLite's own spellings, not
 #     file names, and are the same in the three blocks.
 function _environment_databases(adapter::String, database::String, prod_database::Union{Nothing, String})
-    given = prod_database === nothing || isempty(strip(prod_database)) ? nothing : prod_database
+    given = prod_database === nothing || isempty(_bare_name(prod_database)) ? nothing : _bare_name(prod_database)
+    database = _bare_name(database)
     if lowercase(adapter) == "sqlite"
         dev = isempty(database) ? "database.sqlite" : database
-        _is_sqlite_keyword(dev) && return (dev = dev, prod = something(given, dev), test = dev)
+        PormG.Configuration._is_sqlite_nonpath(dev) && return (dev = dev, prod = something(given, dev), test = dev)
         stem, ext = splitext(dev)
         return (dev = dev, prod = something(given, stem * "_prod" * ext), test = stem * "_test" * ext)
     end
@@ -97,7 +98,20 @@ function _environment_databases(adapter::String, database::String, prod_database
     return (dev = database, prod = something(given, database), test = test)
 end
 
-_is_sqlite_keyword(database::String)::Bool = database == ":memory:" || startswith(database, "file:")
+# A name typed as YAML would need it, `"f1"` or `'f1'`, is the name inside the quotes: a suffix goes there, not after them.
+function _bare_name(name::String)::String
+    name = String(strip(name))
+    quoted = length(name) >= 2 && first(name) == last(name) && first(name) in ('"', '\'')
+    return quoted ? String(strip(chop(name; head = 1, tail = 1))) : name
+end
+
+# The name as a YAML scalar that reads back as itself. A plain one is written as it is; quoted are `:memory:`, which YAML reads
+# as a mapping, a name with a space or a `#`, digits alone, and a word YAML has another meaning for.
+function _yaml_name(name::String)::String
+    plain = isempty(name) || (occursin(r"^[A-Za-z_./\\][A-Za-z0-9_./\\-]*$", name) &&
+                              !(lowercase(name) in ("true", "false", "null", "yes", "no", "on", "off", "y", "n", ".", ".inf", ".nan")))
+    return plain ? name : string('\'', replace(name, "'" => "''"), '\'')
+end
 
 # The bindings the rendered models assign, in file order — parsed back from the text the file is
 # written from, with the one parser registration uses (#1602). A commented-out model (#134) is a

@@ -83,7 +83,8 @@ using PormG
 PormG.setup()   # interactive: writes db/connection.yml and a db/models.jl skeleton
 ```
 
-Prefer to wire it up by hand? The next steps show the files `setup()` would create.
+Prefer to wire it up by hand? The next steps show the files `setup()` would create, with the
+`dev` block of `connection.yml` alone; `setup()` also writes a `test` and a `prod` block.
 
 ### 2. Configure the connection
 

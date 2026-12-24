@@ -7,10 +7,10 @@
 
 ### What changed
 
-`setup`, `load(…; scaffold = true)` and `create_db_folder_and_yml` wrote the typed name into every PostgreSQL block, so a test run used
-the `dev` database, and wrote only a `dev` block for SQLite.
+`setup` and `create_db_folder_and_yml` wrote the name they were given into every PostgreSQL block, so a test run used the `dev` database, and
+wrote only a `dev` block for SQLite. `load(…; scaffold = true)` passes no name, so only its SQLite file changes: it gains the two blocks.
 
-| for the name `f1` | `dev` | `test` before → now | `prod` before → now |
+| for the name `f1` (`f1.sqlite` on SQLite) | `dev` | `test` before → now | `prod` before → now |
 |---|---|---|---|
 | PostgreSQL, MySQL | `f1` | `f1` → `f1_test` | `f1` → `f1`, or the name given (`prod_database`) |
 | SQLite | `f1.sqlite` | no block → `f1_test.sqlite` | no block → `f1_prod.sqlite` |
@@ -18,6 +18,8 @@ the `dev` database, and wrote only a `dev` block for SQLite.
 `setup` also:
 
 - asks for the production database name on PostgreSQL, after every question it already asked;
+- writes a name in quotes when YAML would read it as something else (`:memory:`, a name with a space or a `#`). Such a file did not load,
+  or loaded another name;
 - adds `.sqlite` to a SQLite file name typed without an extension;
 - raises `InvalidConfigurationError` before its first question when the folder already has a `connection.yml`. It used to replace the
   file. `create_db_folder_and_yml` called directly still replaces it.

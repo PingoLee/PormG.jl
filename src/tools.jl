@@ -294,19 +294,21 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     postgres_driver::Union{Nothing, String} = nothing
     # #1959: the workload line printed at the end, decided in this one branch.
     workload_adapter::String = ":postgres"
+    server = true   # a database on a server: its `prod` name is asked, and its databases are not created here
 
     if adapter == "SQLite"
         workload_adapter = ":sqlite"
+        server = false
         print("Database filename [Default: database.sqlite]: ")
-        database = read_input()
+        database = Generator._bare_name(read_input())
         if isempty(database); database = "database.sqlite"; end
         # An extension the user typed is kept; `:memory:` and a `file:` URI are not file names (#2013).
-        if !Generator._is_sqlite_keyword(database) && isempty(last(splitext(database)))
+        if !Configuration._is_sqlite_nonpath(database) && isempty(last(splitext(database)))
             database *= ".sqlite"
         end
     else
         print("Database name: ")
-        database = read_input()
+        database = Generator._bare_name(read_input())
         print("Host [Default: localhost]: ")
         host = read_input()
         if isempty(host); host = "localhost"; end
@@ -331,8 +333,8 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     mkpath(folder)
 
     # #1486: a name that cannot become the file's module is refused by the writer, and asked again
-    # here, so a typing slip does not end the wizard and lose the answers above. The writer is the check, so the prompt cannot accept a name it refuses. At end of input
-    # `readline` returns "", the default, so a scripted run cannot loop.
+    # here, so a typing slip does not end the wizard and lose the answers above. The writer is the check, so the
+    # prompt cannot accept a name it refuses. At end of input `readline` returns "", the default, so a scripted run cannot loop.
     while true
         print("Models file name [Default: models.jl]: ")
         models_filename = read_input()
@@ -356,7 +358,7 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     # #2013: last, so a script that feeds prepared answers to the questions above still lines up. At end of input `readline`
     # returns "", which keeps `dev`'s name. `test` is not asked: its name is printed below.
     prod_database::Union{Nothing, String} = nothing
-    if adapter != "SQLite" && !isempty(database)
+    if server && !isempty(database)
         print("Production database name [Default: $(database), same as dev]: ")
         answer = read_input()
         isempty(answer) || (prod_database = answer)
@@ -395,27 +397,28 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     println()
     if isempty(choice) || choice == "y"
         installed = install_ai_skills(skills_dir)
-        _print_environment_databases(adapter, Generator._environment_databases(adapter, database, prod_database))
+        _print_environment_databases(server, Generator._environment_databases(adapter, database, prod_database))
         return installed
     end
-    _print_environment_databases(adapter, Generator._environment_databases(adapter, database, prod_database))
+    _print_environment_databases(server, Generator._environment_databases(adapter, database, prod_database))
     return nothing
 end
 
 # #2013: the last lines `setup` prints, the database each environment block names. On a server engine they are not created
 # here, and `test`'s is a name the user never typed.
-function _print_environment_databases(adapter::String, databases::NamedTuple{(:dev, :prod, :test), NTuple{3, String}})
+function _print_environment_databases(server::Bool, databases::NamedTuple{(:dev, :prod, :test), NTuple{3, String}})
     println()
     if isempty(databases.dev)
         println("No database name was given: write `database:` in each environment block before loading it.")
         return nothing
     end
+    shared = databases.dev == ":memory:" ? "" : "   (same database as dev)"   # each connection's `:memory:` is its own
     println("Databases, by environment:")
     println("  dev:  ", databases.dev)
     println("  test: ", databases.test,
-            adapter == "SQLite" ? "" : "   (create this database before running tests; PormG does not)")
-    same = databases.prod == databases.dev && databases.dev != ":memory:"
-    println("  prod: ", databases.prod, same ? "   (same database as dev)" : "")
+            databases.test == databases.dev ? shared :
+            server ? "   (create this database before running tests; PormG does not)" : "")
+    println("  prod: ", databases.prod, databases.prod == databases.dev ? shared : "")
     return nothing
 end
 

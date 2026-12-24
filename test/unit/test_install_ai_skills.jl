@@ -707,6 +707,11 @@ end
 @testset "setup writes one SQLite file per environment (#2013)" begin
     for (answer, names) in ((""         => ("database.sqlite", "database_test.sqlite", "database_prod.sqlite")),
                             ("f1"       => ("f1.sqlite", "f1_test.sqlite", "f1_prod.sqlite")),
+                            ("\"f1\""   => ("f1.sqlite", "f1_test.sqlite", "f1_prod.sqlite")),
+                            ("my f1.db" => ("my f1.db", "my f1_test.db", "my f1_prod.db")),
+                            (":memory:" => ntuple(_ -> ":memory:", 3)),
+                            ("':memory:'" => ntuple(_ -> ":memory:", 3)),
+                            ("file:f1.sqlite" => ntuple(_ -> "file:f1.sqlite", 3)),
                             ("f1.db"    => ("f1.db", "f1_test.db", "f1_prod.db")),
                             ("data/f1"  => ("data/f1.sqlite", "data/f1_test.sqlite", "data/f1_prod.sqlite")),
                             ("file:f1?mode=memory&cache=shared" => ntuple(_ -> "file:f1?mode=memory&cache=shared", 3)))
@@ -715,11 +720,8 @@ end
             @test (answer, _env2013(joinpath(project, "db"))) == (answer, names)
             @test !occursin("Production database name", out) && !occursin("create this database", out)
             @test occursin("  test: $(names[2])", out) && occursin("  prod: $(names[3])", out)
+            @test count("same database as dev", out) == (startswith(names[1], "file:") ? 2 : 0)
         end
-    end
-    mktempdir() do project
-        _ai1294_setup("2\n:memory:\n\n\nn\n", "db"; root = project)
-        @test count("\n  database: :memory:\n", read(joinpath(project, "db", "connection.yml"), String)) == 3
     end
 end
 
@@ -742,6 +744,11 @@ end
     for (kwargs, names) in (((; database = "f1") => ("f1", "f1_test", "f1")),
                             ((; database = "f1", prod_database = "f1_live") => ("f1", "f1_test", "f1_live")),
                             ((; database = "f1", prod_database = "") => ("f1", "f1_test", "f1")),
+                            ((; database = "\"f1\"", prod_database = "'live'") => ("f1", "f1_test", "live")),
+                            ((; database = "f1 # main") => ("f1 # main", "f1 # main_test", "f1 # main")),
+                            ((; database = "senna's") => ("senna's", "senna's_test", "senna's")),
+                            ((; database = "1991") => ("1991", "1991_test", "1991")),
+                            ((; database = "null") => ("null", "null_test", "null")),
                             ((;) => (nothing, nothing, nothing)),
                             ((; adapter = "MySQL", database = "f1", port = 3306) => ("f1", "f1_test", "f1")),
                             ((; adapter = "SQLite", database = "f1.db", prod_database = "live.db") => ("f1.db", "f1_test.db", "live.db")))

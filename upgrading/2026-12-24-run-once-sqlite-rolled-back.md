@@ -9,8 +9,8 @@
 ### What changed
 
 SQLite rolls the whole transaction back by itself on a few errors: a full disk, an I/O error, a statement written `OR ROLLBACK`. When
-the step caught such an error and returned, `run_once` wrote its record outside any transaction. A step that sends its own `COMMIT` or
-`ROLLBACK` ends the transaction too, and is refused the same way.
+the step caught such an error and returned, `run_once` wrote its record outside any transaction. A step that leaves the transaction
+closed with its own `COMMIT` or `ROLLBACK` is refused the same way.
 
 | the step catches such an error, or ends the transaction | before | now |
 |---|---|---|
@@ -41,5 +41,6 @@ PormG.Migrations.run_once("db", "2026-10-02_codes") do conn
 end
 ```
 
-A step that hit this before is recorded in `pormg_migrations_data`, with the writes before the error missing and any write after it stored.
+A step that hit this before is recorded in `pormg_migrations_data`, with the writes before the error missing and any write after it stored. (One
+that sent its own `COMMIT` has all its writes.)
 Check the table, then write what is missing in a step with a new name.

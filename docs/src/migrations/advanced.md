@@ -135,8 +135,8 @@ nothing, as `migrate` does.
   next call runs the step again. A step that catches an error after which PostgreSQL
   or MySQL had rolled the transaction back (any failed statement on PostgreSQL, a deadlock on MySQL)
   records nothing either, and `run_once` raises. SQLite does it after a few errors (a full disk, an `INSERT OR ROLLBACK`); there
-  `run_once` raises `TransactionError`, also for a step that sends its own `COMMIT`, and what the step wrote after that point is
-  already stored. On MySQL a DDL statement inside the step commits the transaction implicitly, so keep a transactional step to writes.
+  `run_once` raises `TransactionError`, also for a step that leaves the transaction closed with its own `COMMIT`. What the step
+  wrote after that point is already stored, and so is what it committed itself. On MySQL a DDL statement inside the step commits the transaction implicitly, so keep a transactional step to writes.
 - **Once, even with several instances.** On PostgreSQL it takes the advisory lock `migrate` takes
   and waits up to `lock_wait` seconds (default `30`), so a data step and a schema migration never run
   at once and two instances booting together run a step once. MySQL takes its named lock (`GET_LOCK`) the same way. SQLite has no such lock: there a step

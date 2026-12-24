@@ -217,6 +217,7 @@ const _OKR_REVIEWED = Dict(
   # `backend_error_fields(pool, e)` (#1696): reads the reason off an exception the pool already raised,
   # and an offline pool runs no statement (refused before a driver sees it), so it raises none.
   ("ext/PormGSQLiteExt.jl", "backend_error_fields") => 1,
+  ("ext/PormGSQLiteExt.jl", "backend_transaction_gone") => 1,     # asked inside `run_once`'s open transaction, on its live connection
   ("ext/PormGLibPQExt.jl", "backend_error_fields") => 1,
   # Reads the command tag of the result a `COMMIT` returned (#2003). An offline pool opens no transaction: acquiring
   # its connection is refused in `ensure_before_connect!`, so no COMMIT of its ever has a result.
@@ -244,7 +245,7 @@ const _OKR_MENTIONS = Dict(
   "src/querybuilder/execution_write.jl" => 2,   # `insert`'s and `update_or_create`'s RETURNING arms (#1614, #1694, reviewed)
   "ext/PormGMySQLExt.jl" => 1,           # `_Pool` (reviewed)
   "ext/PormGPostgresExt.jl" => 1,        # `_Pool` (reviewed)
-  "ext/PormGSQLiteExt.jl" => 2,          # `backend_handle_type` (#1683), `backend_error_fields` (#1696), reviewed
+  "ext/PormGSQLiteExt.jl" => 3,          # `backend_handle_type` (#1683), `backend_error_fields` (#1696), `backend_transaction_gone` (`run_once`), reviewed
   "ext/PormGLibPQExt.jl" => 3,           # `backend_handle_type` (#1683), `backend_error_fields` (#1696), `backend_commit_rolled_back` (#2003), reviewed
 )
 

@@ -12,7 +12,9 @@ NULL and returned `(added = 1, …)`. On PostgreSQL and MySQL the through table 
 `nothing`, `missing`, and a row, dictionary or named tuple whose key is one of them.
 
 A target whose primary key is a `OneToOneField` to a text key was formatted by the relational field's own type, which is always
-`BIGINT`. The key it ends in decides now, on both sides of the relation.
+`BIGINT`. The key it ends in decides now, for the owner and the targets of `add`, `remove`, `set` and `clear`. This is for tables PormG did
+not create, whose key and link columns are text: PormG itself creates a relational key's column as `BIGINT`. A filter on such a key
+is unchanged: it still reads the value as a number, and so does `all()` from an owner with such a key.
 
 | call | before | now |
 |---|---|---|

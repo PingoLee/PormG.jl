@@ -370,8 +370,9 @@ function set(manager::ManyToManyManager, targets...)
       # An integer key given as text (`"5"`) is compared as the integer `add` binds (`_m2m_bound_id`), which is what the
       # driver returns: as text it was never among the current ids, so `set` deleted a link that was already there,
       # inserted it again under a new id, and counted both. The ids read back have the last word: they are what the column
-      # holds, whatever the model declares, and between text ids `"007"` and `"7"` are two rows.
-      integer_key = isempty(current_ids) ? integer_field : !any(id -> id isa AbstractString, current_ids)
+      # holds, whatever the model declares, and between text ids `"007"` and `"7"` are two rows. A NULL link says nothing.
+      read_back = filter(!ismissing, current_ids)
+      integer_key = isempty(read_back) ? integer_field : all(id -> id isa Integer, read_back)
       desired_ids = Set{Any}(_m2m_bound_id(id, integer_key) for id in target_ids)
       to_remove = collect(setdiff(current_ids, desired_ids))
       to_add = collect(setdiff(desired_ids, current_ids))

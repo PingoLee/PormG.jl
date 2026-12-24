@@ -382,7 +382,8 @@ through table's column, as for `bulk_insert`.
 
 A target must be a saved row. `add` and `set` refuse `nothing`, `missing` and a row or dictionary whose key is one of them with
 `InvalidValueError`, before any SQL, so no link is written or removed. A key that is itself a relation
-(`OneToOneField(Code, primary_key = true)`) is written as the key it ends in: over a text key, `"007"` stays `"007"`.
+(`OneToOneField(Code, primary_key = true)`) is written as the key it ends in: over a text key whose columns are text, `"007"` stays `"007"`. PormG creates a relational key's
+column as `BIGINT`, so that takes a table PormG did not create.
 
 An `add` is all or nothing: a target that fails (an id with no row, which fails the foreign key)
 leaves none of them linked. Inside your `atomic` block the `add` opens no savepoint: an error that

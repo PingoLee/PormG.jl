@@ -1861,6 +1861,15 @@ end
       empty!(POOL_1399.links)
     end
   end
+  # A NULL link, written before `add` refused one, says nothing about the key's type: the text stays text.
+  reset!()
+  push!(POOL_1399.links, NamedTuple{(Symbol(cars.related_column),)}((missing,)))
+  try
+    QB.set(manager, "007")
+    @test any(b -> length(b) == 3 && b[2] == Any["007"], POOL_1399.bound)
+  finally
+    empty!(POOL_1399.links)
+  end
   reset!()
 end
 

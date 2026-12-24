@@ -628,7 +628,7 @@ Season = Models.Model("m2m_rk_season", id = Models.IDField(), cars = Models.Many
 Models.@models Code Car Season
 end
 
-# What: cars whose primary key is a `OneToOneField` to a text key, linked, listed, set and unlinked by that text, from both
+# What: cars whose primary key is a `OneToOneField` to a text key, linked, set and unlinked by that text, from both
 #   sides. The tables are created by hand: PormG declares such a column BIGINT, so only an adopted table holds the text.
 # Expected SQL: the text bound as it is given in every statement; `"007"` and `"7"` are two cars.
 # Why: the key's own field said BIGINT, so `"lotus"` was refused as no number and `"007"` was linked as 7.

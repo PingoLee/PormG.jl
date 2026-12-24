@@ -322,7 +322,7 @@ end
 # What: a step that writes one driver, then catches the error of an `INSERT OR ROLLBACK`, which makes SQLite roll the whole
 #   transaction back; then the same step without the bad statement.
 # Expected: `TransactionError`, no record and no row; the second call answers `:applied`. Expected SQL: no INSERT into
-#   `pormg_migrations_data` from the first call.
+#   `pormg_migrations_data` from the first call. A write after the error is stored on its own, as the message says.
 # Why: the record was written in autocommit, the COMMIT raised "no transaction is active", and the next call answered
 #   `:already_applied`, so the step's writes were lost and it never ran again.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -337,14 +337,19 @@ end
             catch e
                 e isa PormG.IntegrityError || rethrow()
             end
+            fetch(conn, "INSERT INTO driver740 VALUES ('HAM');")   # after the rollback: stored on its own
         end
         e = _de740_raised(() -> _de740_quiet(() -> Migrations.run_once(swallow, pool, settings, "codes")))
-        @test e isa PormG.TransactionError && occursin("caught that error", PormG.error_message(e))
-        @test _de740_rows(pool, "SELECT code FROM driver740;").code == ["SEN"]
+        @test e isa PormG.TransactionError && occursin("no longer open", PormG.error_message(e))
+        @test _de740_rows(pool, "SELECT code FROM driver740 ORDER BY code;").code == ["HAM", "SEN"]
         @test isempty(_de740_rows(pool, "SELECT name FROM pormg_migrations_data;").name)
         fixed(conn) = fetch(conn, "INSERT INTO driver740 VALUES ('PRO');")
         @test Migrations.run_once(fixed, pool, settings, "codes") === :applied
-        @test _de740_rows(pool, "SELECT code FROM driver740 ORDER BY code;").code == ["PRO", "SEN"]
+        @test _de740_rows(pool, "SELECT code FROM driver740 ORDER BY code;").code == ["HAM", "PRO", "SEN"]
+        # A step that ends the transaction itself is refused the same way, and not recorded.
+        e = _de740_raised(() -> _de740_quiet(() -> Migrations.run_once(conn -> fetch(conn, "COMMIT;"), pool, settings, "by hand")))
+        @test e isa PormG.TransactionError
+        @test _de740_rows(pool, "SELECT name FROM pormg_migrations_data;").name == ["codes"]
     end
 end
 

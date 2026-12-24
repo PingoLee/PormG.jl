@@ -87,6 +87,7 @@ _driver_hint(driver::Symbol)::String =
 #   backend_is_cancellation(e)                         -> Bool: was the statement cancelled (#1277; below, not in the loop)
 #   backend_commit_rolled_back(pool, result)            -> Bool: did the server answer this COMMIT with a rollback (PG; #2003, below, not in the loop)
 #   backend_ended_transaction(pool, e)                  -> Bool: did this failure make the server roll the open transaction back at once (MySQL; #2003, below, not in the loop)
+#   backend_transaction_gone(pool, conn)                -> Bool: is the transaction PormG opened on `conn` no longer open (SQLite; below, not in the loop)
 #   backend_is_permanent_connect_error(pool, e)        -> Bool: is `e` a permanent connect failure (auth/cantopen) vs transient
 #   backend_cancel_query!(pool, conn)                  -> best-effort: stop the statement running on `conn` (#315)
 #   backend_drain_connection!(pool, conn)              -> Bool: is `conn` back to a clean, reusable state (#315)
@@ -453,8 +454,8 @@ backend_ended_transaction(::PormGBackend, @nospecialize(e)) = false
 """
     backend_transaction_gone(pool, conn) -> Bool
 
-Has the database ended the transaction PormG opened on `conn`? SQLite rolls the whole transaction back by itself on a few errors
-(a full disk, an I/O error, a statement written `OR ROLLBACK`), and the connection is then in autocommit. `run_once` asks
+Is the transaction PormG opened on `conn` no longer open? SQLite rolls the whole transaction back by itself on a few errors
+(a full disk, an I/O error, a statement written `OR ROLLBACK`), and the connection is then in autocommit, as after a `COMMIT` the caller sent by hand. `run_once` asks
 before it records a SQLite step whose code may have caught such an error.
 
 The default answers `false`. PostgreSQL keeps an aborted transaction open, and MySQL's case is read from the error

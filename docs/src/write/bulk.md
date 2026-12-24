@@ -438,7 +438,8 @@ bulk_insert(M.Driver.objects, df_validated)
 
 ### Memory Efficiency
 
-For a CSV file too large to hold in memory, read it in parts. `bulk_insert` takes each part as it is:
+For a CSV file too large to hold in memory, read it in parts (`chunkbytes` needs CSV.jl 1.0 or newer). `bulk_insert` takes each
+part as it is:
 
 ```julia
 using CSV

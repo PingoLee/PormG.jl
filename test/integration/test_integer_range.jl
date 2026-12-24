@@ -35,6 +35,8 @@ using Dates
     writers = Dict{Symbol, Function}(
       :create => () -> M.Race.objects.create(row(920_062, wide)...),
       :update_or_create => () -> M.Race.objects.update_or_create("raceid" => 920_062; defaults = rest),
+      :get_or_create => () -> M.Race.objects.get_or_create("raceid" => 920_062; defaults = rest),
+      :get_or_create_lookup => () -> M.Race.objects.get_or_create("raceid" => 920_061, "round" => wide; defaults = filter(p -> first(p) != "round", rest)),
       :update => () -> M.Race.objects.filter("raceid" => 920_061).update("round" => wide),
       :save => () -> (r = M.Race.objects.filter("raceid" => 920_061).get(); r.round = wide; r.save()),
       :bulk_insert => () -> PormG.bulk_insert(M.Race.objects, DataFrame([row(920_062, 1), row(920_063, wide)])),

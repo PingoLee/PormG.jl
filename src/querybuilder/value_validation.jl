@@ -280,10 +280,14 @@ function _validate_integer_value(model::PormGModel, field::String, value::Any, o
     end
 end
 
-# An integer written as text that no `Int64` holds. It is an integer, so its refusal is the range's, as the same
-# number given as a `BigInt` gets, and not a wrong type's.
-_integer_text_past_int64(value)::Bool = false
-function _integer_text_past_int64(value::AbstractString)::Bool
+# An integer, as text or as a `Decimal`, that no `Int64` holds. It is an integer, so its refusal is the range's, as the
+# same number given as a `BigInt` gets, and not a wrong type's.
+_integer_past_int64(value)::Bool = false
+function _integer_past_int64(value::Decimals.Decimal)::Bool
+    q = Models._decimal_exponent(value)
+    return _outside_range(value, typemin(Int64), typemax(Int64)) && (q >= 0 || iszero(rem(BigInt(value.c), BigInt(10)^(-q))))
+end
+function _integer_past_int64(value::AbstractString)::Bool
     text = strip(value)
     return occursin(r"^[+-]?[0-9]+$", text) && tryparse(Int64, text; base = 10) === nothing
 end
@@ -292,23 +296,24 @@ end
 _outside_range(value, lo::Int64, hi::Int64)::Bool = false
 _outside_range(value::Bool, lo::Int64, hi::Int64)::Bool = false
 _outside_range(value::Integer, lo::Int64, hi::Int64)::Bool = !(lo <= value <= hi)
-_outside_range(value::AbstractFloat, lo::Int64, hi::Int64)::Bool = isfinite(value) && !(lo <= value <= hi)
+_outside_range(value::AbstractFloat, lo::Int64, hi::Int64)::Bool = !isnan(value) && !(lo <= value <= hi)
+# Compared as whole numbers, so a fraction and a number past 64 bits get an answer, and a large exponent is never expanded.
 function _outside_range(value::Decimals.Decimal, lo::Int64, hi::Int64)::Bool
-    n = try
-        Int64(value)
-    catch e
-        # A fractional `Decimal`, or one past 64 bits: no integer this check can compare.
-        e isa Union{InexactError, ArgumentError, OverflowError} || rethrow()
-        return false
-    end
-    return !(lo <= n <= hi)
+    c, q = BigInt(value.c), Models._decimal_exponent(value)
+    iszero(c) && return !(lo <= 0 <= hi)
+    whole = ndigits(c) + q                      # digits before the point
+    whole > 19 && return true                   # 10^19 and up: no `Int64`
+    whole <= 0 && return Models._decimal_negative(value) && lo >= 0   # between -1 and 1
+    n = (Models._decimal_negative(value) ? -c : c) * BigInt(10)^max(q, 0)
+    scale = BigInt(10)^max(-q, 0)
+    return !(lo * scale <= n <= hi * scale)
 end
 function _outside_range(value::AbstractString, lo::Int64, hi::Int64)::Bool
     text = strip(value)
     Models.is_base10_number(text) || return false
     n = tryparse(Int64, text; base = 10)
     n === nothing || return !(lo <= n <= hi)
-    _integer_text_past_int64(text) && return true   # not through a float: 2^63 + 1 rounds to a bound
+    _integer_past_int64(text) && return true   # not through a float: 2^63 + 1 rounds to a bound
     x = tryparse(Float64, text)   # "1e6"
     return x !== nothing && !(lo <= x <= hi)
 end
@@ -319,9 +324,34 @@ end
 function _validate_integer_range(model::PormGModel, field::String, f_meta, value::Any, operation::String)
     lo, hi = _integer_range(f_meta)
     _outside_range(value, lo, hi) || return true
+    _integer_range_error(model, field, f_meta, lo, hi, operation)
+end
+_integer_range_error(model::PormGModel, field::String, f_meta, lo::Int64, hi::Int64, operation::String) =
     _validation_error(operation, model, field, "the integer is out of range: this field holds $lo to $hi.";
                       suggestion = _integer_range_fix(f_meta), kind = :range)
+
+# `get_or_create`'s lookup value, which reaches the database in a SELECT before the row's own checks run. Its range alone:
+# the filter and the INSERT keep their own refusals for the rest.
+@noinline function _refuse_lookup_out_of_range(model::PormGModel, field::String, @nospecialize(value))::Nothing
+    f_meta = model.fields[field]
+    _value_check(f_meta) in (_VC_INTEGER, _VC_POSITIVE_INTEGER) || return nothing
+    lo, hi = _integer_range(f_meta)
+    _outside_range_at(value, lo, hi) && _integer_range_error(model, field, f_meta, lo, hi, "get_or_create")
+    return nothing
 end
+# The value at its type, as `_validate_field_value_at` walks it (#1599 layer 7).
+@noinline function _outside_range_at(@nospecialize(value), lo::Int64, hi::Int64)::Bool
+    value isa Int64 && return _outside_range(value, lo, hi)
+    value isa String && return _outside_range(value, lo, hi)
+    value isa Float64 && return _outside_range(value, lo, hi)
+    value isa Bool && return false
+    value isa SubString{String} && return _outside_range(value, lo, hi)
+    value isa Decimals.Decimal && return _outside_range(value, lo, hi)
+    value isa Int32 && return _outside_range(value, lo, hi)
+    value isa Union{Integer, AbstractFloat, AbstractString} && return _outside_range_other(value, lo, hi)
+    return false
+end
+@noinline _outside_range_other(@nospecialize(value), lo::Int64, hi::Int64)::Bool = _outside_range(value, lo, hi)
 
 function _validate_decimal_value(model::PormGModel, field::String, value::Any, operation::String)
     if value isa Bool
@@ -956,7 +986,7 @@ function _validate_field_value(model::PormGModel, field::String, f_meta, check::
     # 5. Type validation for numeric fields.
     #    #1859: the arm is the column's check, decided once (`_value_check`), in the order these predicates had.
     if check === _VC_INTEGER
-        _integer_text_past_int64(value) || _validate_integer_value(model, field, value, operation)
+        _integer_past_int64(value) || _validate_integer_value(model, field, value, operation)
         _validate_integer_range(model, field, f_meta, value, operation)
     elseif check === _VC_POSITIVE_INTEGER
         _validate_integer_range(model, field, f_meta, value, operation)

@@ -76,6 +76,23 @@ ir_error(f) = try f(); nothing catch e; e isa PormG.PormGError || rethrow(); e e
   end
 end
 
+# What: `get_or_create` with the lookup value past the field's range, in every type a caller gives. Expected: the refusal
+#   the other writers give, before the SELECT that looks the row up; a bound passes (on MySQL the lookup must also be a
+#   unique key, so only the refusal is asked there).
+# Why: the SELECT ran first, so PostgreSQL answered a `StatementError` and SQLite a row.
+@testset "get_or_create checks its lookup value" begin
+  D = PormG.Decimals.Decimal
+  for engine in keys(IR_ENGINES)
+    ir_use(engine)
+    look(f, x) = ir_error(() -> IR_R.objects.get_or_create(f => x; show_query = :dict))
+    for x in (2^31, "2147483648", SubString("2147483648x", 1, 10), 1.0e10, D(10)^20, big(2)^70, -2^40)
+      e = look("points", x)
+      @test (engine, x, e isa InvalidValueError && e.kind === :range && e.field == "points") == (engine, x, true)
+    end
+    engine === :my || @test look("points", 2147483647) === nothing && look("points", Int32(7)) === nothing
+  end
+end
+
 # What: the message's suggestion. Expected: the field that holds the value, by name, and never the value itself (#971).
 @testset "the refusal names the field to declare" begin
   ir_use(:sl)
@@ -93,13 +110,24 @@ end
   D = PormG.Decimals.Decimal
   for engine in keys(IR_ENGINES)
     ir_use(engine)
-    for x in (12.0, "12", D(12), true, nothing, missing)
+    for x in (12.0, "12", D(12), parse(D, "2.5"), parse(D, "0.5"), D(0), true, nothing, missing)
       @test (engine, x, ir_error(() -> IR_WRITERS.create("grid", x))) === (engine, x, nothing)
     end
-    for x in (1.0e5, -1, "-1", "1e6", D(100_000))
+    for x in (1.0e5, -1, "-1", "1e6", D(100_000), D(10)^20, D(-10)^21, parse(D, "40000.5"), parse(D, "-0.5"), Inf, -Inf)
       e = ir_error(() -> IR_WRITERS.create("grid", x))
       @test (engine, x, e isa InvalidValueError && e.kind === :range) == (engine, x, true)
     end
+  end
+end
+
+# What: an integer-valued `Decimal` past 64 bits, and a fractional one, in the two fields that check the type as well.
+# Expected: `:range` for the first, as the same number gets as a `BigInt` or as text; `:type` for the second.
+@testset "a Decimal past 64 bits is out of range, a fraction is a wrong type" begin
+  D = PormG.Decimals.Decimal
+  for engine in keys(IR_ENGINES), f in ("points", "milliseconds")
+    ir_use(engine)
+    kind(x) = (e = ir_error(() -> IR_WRITERS.create(f, x)); e isa InvalidValueError ? e.kind : e)
+    @test (engine, f, kind(D(10)^20), kind(D(-10)^21), kind(parse(D, "2.5")), kind(D(7))) == (engine, f, :range, :range, :type, nothing)
   end
 end
 

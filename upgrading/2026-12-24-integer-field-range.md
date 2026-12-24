@@ -23,13 +23,14 @@ values the servers refuse. The declared field now decides, on every engine and b
 | any writer, an `IntegerField` given `2^40` | SQLite stored it; PostgreSQL and MySQL: `StatementError` | `InvalidValueError`, kind `:range` |
 | any writer, a `PositiveSmallIntegerField` given `100_000` | SQLite stored it; PostgreSQL and MySQL: `StatementError` | `InvalidValueError`, kind `:range` |
 | any writer, a `PositiveIntegerField` given `-1` | `IntegrityError`, from its CHECK | `InvalidValueError`, kind `:range` |
-| any writer, an integer past 64 bits written as text | `InvalidValueError`, kind `:type` | kind `:range` |
+| an `IntegerField`, a `BigIntegerField` or a key given an integer past 64 bits, as text or as a `Decimal` | `InvalidValueError`, kind `:type` | kind `:range` |
 | `validate_value` with any of these | returned the value | raises the same error |
 | `IntegerField(default = 2^40)` | declared; a row that took it failed, or SQLite stored it | `FieldValidationError` at declaration |
-| `inspectdb` on SQLite, an integer column whose default needs 64 bits | `IntegerField` | `BigIntegerField`, the same column there |
+| `inspectdb` on SQLite, an integer column whose default does not fit 32 bits | `IntegerField` | `BigIntegerField`, the same column there |
 
 "Any writer" is `create`, `update`, `save`, `get_or_create`, `update_or_create`, `bulk_insert`, `bulk_update` and `bulk_copy`. Filters
-are not checked, and rows that already hold a wider value still read.
+are not checked, and rows that already hold a wider value still read. `get_or_create` refuses such a value in its lookup too, even
+when a SQLite row holds it.
 
 ### How to find the calls to migrate
 
@@ -42,7 +43,9 @@ grep -rnE "IntegrityError|StatementError" --include=*.jl .
 ```
 
 ```julia
-M.Result.objects.filter("milliseconds__@gt" => 2147483647).exists()   # on SQLite; true: the field needs 64 bits
+# on SQLite; true from either: the field needs 64 bits
+M.Result.objects.filter("milliseconds__@gt" => 2147483647).exists()
+M.Result.objects.filter("milliseconds__@lt" => -2147483648).exists()
 ```
 
 ### Migrate your app

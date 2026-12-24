@@ -1352,6 +1352,8 @@ function _render_function_body(v::SQLTypeFunction, instruc::SQLInstruction;
     d === nothing || throw(_meaning_refusal(_declared_cast_label(v), d.what, d.row, instruc.connection;
                                             flag = d.flag, declared = d.declared))
   end
+  # #2005: a time given as text under a declared time, refused where the server's cast would round it.
+  v isa FObject && _check_declared_time(v, instruc)
   # #1130: a value of several, or a declared type, over values whose MySQL form a plain render would
   # misread (an interval, which is its count of microseconds there; a boolean target, which MySQL casts
   # to no type). Decided by `_mysql_declared_output`, before any SQL: `nothing` everywhere else, and for
@@ -1384,6 +1386,35 @@ end
 # form, which only an interval has.
 _one_of_intervals(forms)::CInterval =
   CInterval(any(f -> (k = f[3]; k isa CInterval && k.calendar), forms))
+# #2005 — `Cast(Value("23:59:59.9999995"), "time")`, or a `Case` or `Coalesce` whose `output_field` is a time: the query
+# itself says the text is a time, and the server's cast rounded it, here to `24:00:00`, which no `Time` holds. Each text
+# literal the function can return meets the engine's own rule (`_check_time`), the one a `Time` meets where it is bound.
+# Only a literal PormG sees: a column's text, or one a function computes, is known to the server alone.
+function _check_declared_time(v::FObject, instruc::SQLInstruction)::Nothing
+  declared = _declared_string(_declared_cast(v))
+  declared === nothing && return nothing
+  _declared_kind(declared, instruc.connection) isa CTime && _check_time_literals(v, instruc)
+  return nothing
+end
+# The operands whose value the function returns. An undeclared function of the same family passes its own operands
+# through, so they are read too; one that declares a type is checked where it renders, or is no time.
+function _check_time_literals(v::FObject, instruc::SQLInstruction)::Nothing
+  values = v.function_name == "CASE" ? _case_values(v) : _append_operands!(Any[], v.column)   # #1599 layer 5
+  # `NullIf(a, b)` returns `a` or NULL: `b` is only compared.
+  n = v.function_name == "NULLIF" ? min(1, length(values)) : length(values)
+  for i in 1:n
+    x = values[i]
+    if x isa SQLText
+      text = x.field
+      text isa String && _check_time(instruc.connection, text)
+      text isa SubString{String} && _check_time(instruc.connection, String(text))
+    elseif x isa FObject && x.function_name in _ONE_OF_FUNCTIONS && _declared_string(_declared_cast(x)) === nothing
+      _check_time_literals(x, instruc)
+    end
+  end
+  return nothing
+end
+
 # #1405 — a `Coalesce`, `Greatest`, `Least` or `Case` that declares its `output_field`, which casts the
 # whole function to it as `Cast` casts its operand. A NULL-skipping rotation (#844) declares nothing.
 _declared_output_function(v::SQLTypeFunction)::Bool =

@@ -1,7 +1,7 @@
 ## A time finer than a microsecond raises `InvalidValueError` on PostgreSQL and MySQL
 
 - **Version**: Unreleased
-- **PormG ref**: #2005, `src/value_repr.jl` (`_check_time`)
+- **PormG ref**: #2005, `src/value_repr.jl` (`_check_time`), `src/querybuilder/select_nodes.jl` (`_check_declared_time`)
 - **Recorded**: 2026-12-23
 - **Severity**: behavior change. A write or a filter that the server rounded now raises before any SQL. SQLite is unchanged.
 
@@ -18,10 +18,12 @@ midnight the column held `24:00:00`, which a Julia `Time` cannot hold, so every 
 | `filter("time" => Time(10, 20, 30, 123, 456, 100))`, `@in`, `@range`, `F("time") == …` | matched the rows holding `10:20:30.123456` | `InvalidValueError` |
 | `filter("time__@lte" => typemax(Time))`, or `typemax(Time)` as the upper end of `@range` | worked as an end-of-day bound | `InvalidValueError` |
 | `Value(Time(10, 20, 30, 123, 456, 700))` | rounded on PostgreSQL, cut to microseconds on MySQL | `InvalidValueError` |
+| `update("time" => Cast(Value("23:59:59.9999995"), "time"))`, a `Case` or `Coalesce` with `output_field = "time"` | stored `24:00:00` | `InvalidValueError` |
 | `TimeField(default = Time(9, 30, 0, 0, 0, 1))` | rounded | `InvalidValueError` when a row takes it or a migration writes it |
 
-A string follows the same rule. `"10:20:30.123456000"` is exact and is still accepted. A string an
-expression produces (the operand of a `Cast` or a `Coalesce`, a `Case` branch) is text and is not checked.
+A string follows the same rule. `"10:20:30.123456000"` is exact and is still accepted. A string
+literal inside an expression follows it when the expression declares a time (a `Cast` to `time`, an `output_field`).
+Text only the server knows, such as a text column cast to `time`, is not checked.
 
 ### How to find the calls to migrate
 

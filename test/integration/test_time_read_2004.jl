@@ -102,6 +102,21 @@ end
           @test M.Race.objects.filter("raceid" => 920_041).get()[:time] == micro
         end
       end
+
+      # What: a block that catches the error of a stored `24:00:00`, then writes, then returns.
+      # Expected SQL: BEGIN, SELECT, UPDATE, COMMIT, and the UPDATE is kept.
+      # Why: PormG raises this `StatementError` while it reads the rows, after the server answered, so the transaction
+      #   is whole. #2003 refuses a block that swallowed a *server* error, and must not take this one for it.
+      @testset "a block that catches it and then writes commits (#2004, #2003)" begin
+        answer = PormG.atomic(PORMG_DB_FOLDER) do
+          caught = try M.Race.objects.filter("raceid" => 920_042).get(); nothing catch e; e end
+          @test caught isa PormG.StatementError
+          M.Race.objects.filter("raceid" => 920_041).update("round" => 7)
+          "done"
+        end
+        @test answer == "done"
+        @test M.Race.objects.filter("raceid" => 920_041).values("round").get()[:round] == 7
+      end
     end
   finally
     clear()

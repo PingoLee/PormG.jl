@@ -63,6 +63,28 @@ using Dates
       @test stored(920_052) == exact
     end
 
+    # What: `update` with the time as text inside an expression that declares a time.
+    # Expected SQL where it is exact: UPDATE … SET "time" = $1::time. Finer: `InvalidValueError`, and the row unchanged.
+    # Why: the server's cast stored `24:00:00`, a row no read could answer.
+    if rounds
+      @testset "text under a declared time" begin
+        C = PormG.Functions
+        M.Race.objects.filter("raceid" => 920_052).delete()
+        M.Race.objects.create(row(920_052, exact)...)
+        one() = M.Race.objects.filter("raceid" => 920_052)
+        for e in (x -> C.Cast(PormG.QueryBuilder.Value(x), "time"),
+                  x -> C.Case(C.When("raceid" => 920_052, then = x), default = "01:00", output_field = "time"),
+                  x -> C.Coalesce(PormG.QueryBuilder.Value(x), PormG.QueryBuilder.Value("01:00"); output_field = "time"))
+          @test_throws PormG.InvalidValueError one().update("time" => e("23:59:59.9999995"))
+          @test stored(920_052) == exact
+          one().update("time" => e("23:59:59.999999"))
+          @test stored(920_052) == Time(23, 59, 59, 999, 999)
+          one().update("time" => exact)
+        end
+        M.Race.objects.filter("raceid" => 920_052).delete()
+      end
+    end
+
     # What: a filter with a finer time beside a row holding its microseconds.
     # Expected: refused where the server would compare the rounded value; on SQLite no row, since no row holds it.
     # Why: `"time" => Time(10, 20, 30, 123, 456, 100)` matched the row holding .123456.

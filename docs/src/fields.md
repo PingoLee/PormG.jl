@@ -1292,10 +1292,10 @@ Julia `Time` holds, so the row could not be read back (#2005). The rule covers a
 `Value(Time(…))`, and a `default=`, which is refused when a row takes it or a migration writes it. A string follows it
 too, and its digits past the sixth may be zeros: `"10:20:30.123456000"` is exact. A string literal in an
 expression follows it when the expression declares a time: `Cast(Value("23:59:59.9999995"), "time")`, or a `Case` or
-`Coalesce` with `output_field = "time"`. A precision you name is applied as asked: `Cast(x, "time(3)")` rounds to milliseconds, so
-a time just before midnight becomes `24:00:00`. Text the server computes is not checked, and the server rounds it: a text
+`Coalesce` with `output_field = "time"`. The literal itself must be whole microseconds; a shorter precision you name is then
+applied as asked: `Cast(x, "time(3)")` rounds to milliseconds, so a time just before midnight becomes `24:00:00`. Text the server computes is not checked, and the server rounds it: a text
 column cast to `time`, a literal first cast to text or passed through another function, and, on MySQL, a string in a `Case` or `Coalesce` with no
-`output_field` assigned to a `TimeField`. Give such an expression a `Time`, or declare its `output_field`. Cut a time to microseconds with `trunc(t, Microsecond)`:
+`output_field` assigned to a `TimeField`. Give such an expression a `Time`; a `Case` may instead declare its `output_field`. Cut a time to microseconds with `trunc(t, Microsecond)`:
 
 ```julia
 start = Time(14, 0, 0, 123, 456, 789)

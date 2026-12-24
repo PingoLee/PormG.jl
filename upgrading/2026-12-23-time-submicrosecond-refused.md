@@ -18,12 +18,14 @@ midnight the column held `24:00:00`, which a Julia `Time` cannot hold, so every 
 | `filter("time" => Time(10, 20, 30, 123, 456, 100))`, `@in`, `@range`, `F("time") == …` | matched the rows holding `10:20:30.123456` | `InvalidValueError` |
 | `filter("time__@lte" => typemax(Time))`, or `typemax(Time)` as the upper end of `@range` | worked as an end-of-day bound | `InvalidValueError` |
 | `Value(Time(10, 20, 30, 123, 456, 700))` | rounded on PostgreSQL, cut to microseconds on MySQL | `InvalidValueError` |
-| `update("time" => Cast(Value("23:59:59.9999995"), "time"))`, a `Case` or `Coalesce` with `output_field = "time"` | stored `24:00:00` | `InvalidValueError` |
+| `update("time" => Cast(Value("23:59:59.9999995"), "time"))`, a `Case` with `output_field = "time"` | stored `24:00:00` |
+| a `Coalesce` of such texts with `output_field = "time"` | stored `24:00:00` on PostgreSQL; `StatementError` on MySQL, which refuses it at any precision | `InvalidValueError` |
 | `TimeField(default = Time(9, 30, 0, 0, 0, 1))` | rounded | `InvalidValueError` when a row takes it or a migration writes it |
 
 A string follows the same rule. `"10:20:30.123456000"` is exact and is still accepted. A string
-literal inside an expression follows it when the expression declares a time (a `Cast` to `time`, an `output_field`).
-Text only the server knows, such as a text column cast to `time`, is not checked.
+literal inside an expression follows it when the expression declares a time (a `Cast` to `time`, an `output_field`), and so does the
+`default` of a `Lag` or `Lead` inside it. Text the server computes is not checked: a text column cast to `time`, or a literal first
+cast to text or passed through another function.
 
 ### How to find the calls to migrate
 

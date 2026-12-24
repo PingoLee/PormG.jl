@@ -133,6 +133,8 @@ const SMT_TIME_TEXT = (
   cast_coalesce  = x -> Cast(Coalesce(Value("01:00"), Value(x)), "time"),
   cast_nullif    = x -> Cast(NullIf(Value(x), Value("01:00")), "time"),
   cast_least     = x -> Cast(Least(Value(x), Value("01:00")), "time"),
+  cast_substring = x -> Cast(Value(SubString("a" * x, 2)), "time"),
+  lag_substring  = x -> Cast(Lag("note"; default = SubString("a" * x, 2), over = WindowOver(order_by = ["raceid"])), "time"),
   cast_lag       = x -> Cast(Lag("note"; default = x, over = WindowOver(order_by = ["raceid"])), "time"),
 )
 # Text PormG cannot check, or that is no time: a column, a computed text, an operand that is only compared.
@@ -155,7 +157,7 @@ const SMT_TIME_TEXT_OPEN = (
     filter = e -> inspect_query(SMT_R.objects.filter(F("time") == e)),
   )
   for (pos, run) in pairs(positions), (name, e) in pairs(SMT_TIME_TEXT)
-    pos === :filter && name === :cast_lag && continue   # no window function in a WHERE, on any engine
+    pos === :filter && name in (:cast_lag, :lag_substring) && continue   # no window function in a WHERE, on any engine
     for engine in (:pg, :my)
       r = smt_run(engine, () -> run(e("23:59:59.9999995")))
       @test (engine, pos, name, smt_refused(r, engine)) == (engine, pos, name, true)
@@ -174,9 +176,10 @@ const SMT_TIME_TEXT_OPEN = (
   for text in ("23:59:59.1234560000", "11:59 PM", "10:20:30.123456Z"), engine in (:pg, :my)
     @test (engine, text, smt_run(engine, () -> positions.values(Cast(Value(text), "time"))).error) == (engine, text, nothing)
   end
-  # `time(3)` names its own precision, so the server rounds to it as asked.
+  # `time(3)` names its own precision, so the server rounds to it as asked; the literal is still whole microseconds.
   for engine in (:pg, :my)
     @test smt_run(engine, () -> positions.values(Cast(Value("10:20:30.1239"), "time(3)"))).error === nothing
+    @test smt_refused(smt_run(engine, () -> positions.values(Cast(Value("10:20:30.1234567"), "time(3)"))), engine)
   end
   for engine in (:pg, :my), (name, e) in pairs(SMT_TIME_TEXT_OPEN)
     @test (engine, name, smt_run(engine, () -> positions.values(e)).error) == (engine, name, nothing)

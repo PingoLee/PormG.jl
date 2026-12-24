@@ -1412,6 +1412,7 @@ function _check_time_literals(v::FObject, instruc::SQLInstruction)::Nothing
       default = get(x.kwargs, "default", nothing)
       text = default isa SQLText ? default.field : default
       text isa String && _check_time_literal(text, instruc)
+      text isa SubString{String} && _check_time_literal(String(text), instruc)
     elseif x isa FObject && x.function_name in _ONE_OF_FUNCTIONS && _declared_string(_declared_cast(x)) === nothing
       _check_time_literals(x, instruc)
     end

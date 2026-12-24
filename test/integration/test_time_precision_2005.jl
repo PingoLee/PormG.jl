@@ -78,7 +78,11 @@ using Dates
           @test_throws PormG.InvalidValueError one().update("time" => e("23:59:59.9999995"))
           @test stored(920_052) == exact
           # MySQL itself refuses a `Coalesce` of two time texts here, whatever their precision (error 1292).
-          name === :coalesce && by_engine(postgres = false, sqlite = false, mysql = true) && continue
+          if name === :coalesce && by_engine(postgres = false, sqlite = false, mysql = true)
+            @test_throws PormG.StatementError one().update("time" => e("23:59:59.999999"))
+            @test stored(920_052) == exact
+            continue
+          end
           one().update("time" => e("23:59:59.999999"))
           @test stored(920_052) == Time(23, 59, 59, 999, 999)
           one().update("time" => exact)

@@ -5,9 +5,18 @@ import PormG: MODEL_PATH, PormGSettings, DB_PATH, GENERATED_MODULE_RESERVED_BIND
 import OrderedCollections: OrderedDict
 
 """
-  create_db_folder_and_yml(; path::String = DB_PATH, adapter::String = "PostgreSQL", database::String = "", host::String = "", username::String = "", password::String = "", port::Union{Int, String} = 5432, time_zone::String = "UTC", postgres_driver::Union{Nothing, String} = nothing)::Nothing
+  create_db_folder_and_yml(; path::String = DB_PATH, adapter::String = "PostgreSQL", database::String = "", host::String = "", username::String = "", password::String = "", port::Union{Int, String} = 5432, time_zone::String = "UTC", postgres_driver::Union{Nothing, String} = nothing, prod_database::Union{Nothing, String} = nothing)::Nothing
 
-Creates a folder named "db" at the given path (if it doesn't exist) and an empty ".yml" file inside it with the specified connection details.
+Creates the folder `path` (if it doesn't exist) and writes `connection.yml` in it, with the connection details given, over
+any file already there. It has three environment blocks, each with its own database (#2013):
+
+| | `dev` | `test` | `prod` |
+|---|---|---|---|
+| PostgreSQL, MySQL | `f1` | `f1_test` | `prod_database`, or `f1` |
+| SQLite | `f1.sqlite` | `f1_test.sqlite` | `prod_database`, or `f1_prod.sqlite` |
+
+On a server engine the databases are not created, and an empty `database` stays empty in every block. On SQLite an empty one
+is `database.sqlite`, and `:memory:` or a `file:` URI is written as it is in the three.
 
 `postgres_driver` (#1676) writes `postgres_driver: <value>` into each environment block of a PostgreSQL
 file; left `nothing`, no key is written and the driver is chosen at load time (`PORMG_POSTGRES_DRIVER`,
@@ -23,7 +32,8 @@ function create_db_folder_and_yml(;
     password::String = "",
     port::Union{Int, String} = 5432,
     time_zone::String = "UTC",
-    postgres_driver::Union{Nothing, String} = nothing
+    postgres_driver::Union{Nothing, String} = nothing,
+    prod_database::Union{Nothing, String} = nothing
 )::Nothing
     # #1676: the driver key belongs to a PostgreSQL environment block; refused before anything is
     # written rather than dropped, so a caller never gets a file that silently ignores its choice.
@@ -49,67 +59,45 @@ function create_db_folder_and_yml(;
         mkpath(db_folder)
     end
     yml_file = joinpath(db_folder, "connection.yml")
-    
-    # We overwrite if we are specifically calling this with details, 
-    # but the fail-forward in Configuration.jl checks if it exists first.
-    open(yml_file, "w") do f
-        if lowercase(adapter) == "sqlite"
-            db_name = isempty(database) ? "database.sqlite" : database
-            write(f, """
-default_env: dev
-
-dev:
-  adapter: SQLite
-  database: $db_name
-  config:
+    databases = _environment_databases(adapter, database, prod_database)
+    server_lines = lowercase(adapter) == "sqlite" ? "" :
+                   "  host: $host\n  username: $username\n  password: $password\n  port: $port\n$(driver_line)"
+    adapter_name = lowercase(adapter) == "sqlite" ? "SQLite" : adapter
+    block(env::String, name::String) = """
+$env:
+  adapter: $adapter_name
+  database: $name
+$(server_lines)  config:
     change_db: true
     change_data: true
     time_zone: '$time_zone'
-""")
-        else
-            write(f, """
-default_env: dev
-
-dev:
-  adapter: $adapter
-  database: $database
-  host: $host
-  username: $username
-  password: $password
-  port: $port
-$(driver_line)  config:
-    change_db: true
-    change_data: true
-    time_zone: '$time_zone'
-
-prod:
-  adapter: $adapter
-  database: $database
-  host: $host
-  username: $username
-  password: $password
-  port: $port
-$(driver_line)  config:
-    change_db: true
-    change_data: true
-    time_zone: '$time_zone'
-
-test:
-  adapter: $adapter
-  database: $database
-  host: $host
-  username: $username
-  password: $password
-  port: $port
-$(driver_line)  config:
-    change_db: true
-    change_data: true
-    time_zone: '$time_zone'
-""")
-        end
-    end
+"""
+    # We overwrite if we are specifically calling this with details,
+    # but the fail-forward in Configuration.jl checks if it exists first, and `setup` refuses an existing file.
+    write(yml_file, string("default_env: dev\n\n", block("dev", databases.dev), "\n", block("prod", databases.prod), "\n",
+                           block("test", databases.test)))
     nothing
 end
+
+# The database each environment block names (#2013), from the one `dev` gets. They were one database on a server engine, so a
+# test run could empty `dev`'s; SQLite had no `prod` or `test` block at all.
+#   - A server engine: `test` is `<name>_test`; `prod` is `prod_database`, or `dev`'s name. With no name to derive from, the
+#     blocks stay empty, never `_test`.
+#   - SQLite: `f1.sqlite`, `f1_test.sqlite`, `f1_prod.sqlite`. `:memory:` and a `file:` URI are SQLite's own spellings, not
+#     file names, and are the same in the three blocks.
+function _environment_databases(adapter::String, database::String, prod_database::Union{Nothing, String})
+    given = prod_database === nothing || isempty(strip(prod_database)) ? nothing : prod_database
+    if lowercase(adapter) == "sqlite"
+        dev = isempty(database) ? "database.sqlite" : database
+        _is_sqlite_keyword(dev) && return (dev = dev, prod = something(given, dev), test = dev)
+        stem, ext = splitext(dev)
+        return (dev = dev, prod = something(given, stem * "_prod" * ext), test = stem * "_test" * ext)
+    end
+    test = isempty(database) ? "" : database * "_test"
+    return (dev = database, prod = something(given, database), test = test)
+end
+
+_is_sqlite_keyword(database::String)::Bool = database == ":memory:" || startswith(database, "file:")
 
 # The bindings the rendered models assign, in file order — parsed back from the text the file is
 # written from, with the one parser registration uses (#1602). A commented-out model (#134) is a

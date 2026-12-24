@@ -240,6 +240,13 @@ which driver opens the connections, LibPQ (the default) or Postgres. A typed ans
 `postgres_driver:` into each environment block; an empty answer writes no key, and the driver is then
 chosen at load time (`PORMG_POSTGRES_DRIVER`, then LibPQ) (#1676).
 
+The file has a `dev`, a `test` and a `prod` block, each with its own database (#2013). On PostgreSQL `dev` gets the name you
+type, `test` gets `<name>_test`, which you create before running tests, and `prod` is asked last, with `dev`'s name as the
+default. On SQLite they are `<name>.sqlite`, `<name>_test.sqlite` and `<name>_prod.sqlite`. `setup` ends by printing the three.
+
+A folder that already has a `connection.yml` is refused with `InvalidConfigurationError` before the first question, and
+nothing is written: edit the file, or remove it.
+
 `root` means what it means for `Configuration.load`: the project root `path` is relative to. With
 it, the folder is `joinpath(root, path)` and the AI skills (if you accept them) go into `root`, from
 any working directory. Without it, a relative `path` is resolved against `pwd()`, and the skills go
@@ -263,6 +270,14 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     folder = root === nothing ? path : joinpath(String(root), path)
     skills_dir = root === nothing ? pwd() : String(root)
 
+    # #2013: refused before the first question. A second run used to replace the file, credentials and all.
+    yml_file = joinpath(folder, "connection.yml")
+    if ispath(yml_file)
+        throw(InvalidConfigurationError(
+            "$(yml_file) already exists, and `setup` does not change it. Edit the file, or remove it to answer the " *
+            "questions again."))
+    end
+
     println(_emsg("\e[34m--- PormG Database Setup ---\e[0m"))
     println(_emsg("Setting up configuration in folder: \e[32m$folder\e[0m"))
 
@@ -285,6 +300,10 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
         print("Database filename [Default: database.sqlite]: ")
         database = read_input()
         if isempty(database); database = "database.sqlite"; end
+        # An extension the user typed is kept; `:memory:` and a `file:` URI are not file names (#2013).
+        if !Generator._is_sqlite_keyword(database) && isempty(last(splitext(database)))
+            database *= ".sqlite"
+        end
     else
         print("Database name: ")
         database = read_input()
@@ -307,21 +326,12 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     time_zone = read_input()
     if isempty(time_zone); time_zone = "UTC"; end
 
-    Generator.create_db_folder_and_yml(
-        path = folder,
-        adapter = adapter,
-        database = database,
-        host = host,
-        username = username,
-        password = password,
-        port = port,
-        time_zone = time_zone,
-        postgres_driver = postgres_driver
-    )
+    # Every question is asked before `connection.yml` is written (#2013). The models-file one writes its file as it is
+    # answered, since the writer is what checks the name, and that writer does not create the folder.
+    mkpath(folder)
 
     # #1486: a name that cannot become the file's module is refused by the writer, and asked again
-    # here: `connection.yml` is already written, so a throw would leave the wizard half done. The
-    # writer is the check, so the prompt cannot accept a name it refuses. At end of input
+    # here, so a typing slip does not end the wizard and lose the answers above. The writer is the check, so the prompt cannot accept a name it refuses. At end of input
     # `readline` returns "", the default, so a scripted run cannot loop.
     while true
         print("Models file name [Default: models.jl]: ")
@@ -336,10 +346,40 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
         end
     end
 
+    println()
+    println(_emsg("\e[34m--- AI Assistant Setup ---\e[0m"))
+    println("PormG can install 'AI skills' (.github/skills) to help coding assistants")
+    println("(GitHub Copilot, Claude, Cursor, and other agents) understand the PormG API in your project.")
+    print("Do you want to install PormG AI skills into $(abspath(skills_dir))? (Y/n) [Default Y]: ")
+    choice = lowercase(read_input())
+
+    # #2013: last, so a script that feeds prepared answers to the questions above still lines up. At end of input `readline`
+    # returns "", which keeps `dev`'s name. `test` is not asked: its name is printed below.
+    prod_database::Union{Nothing, String} = nothing
+    if adapter != "SQLite" && !isempty(database)
+        print("Production database name [Default: $(database), same as dev]: ")
+        answer = read_input()
+        isempty(answer) || (prod_database = answer)
+    end
+
+    Generator.create_db_folder_and_yml(
+        path = folder,
+        adapter = adapter,
+        database = database,
+        host = host,
+        username = username,
+        password = password,
+        port = port,
+        time_zone = time_zone,
+        postgres_driver = postgres_driver,
+        prod_database = prod_database
+    )
+
     # `repr`, not `"…"` around the raw text: a Windows path (`C:\Users`) is an invalid escape in a
     # Julia string literal, and the hint is meant to be pasted.
     root_kw = root === nothing ? "" : "; root = $(repr(String(root)))"
-    println(_emsg("\e[32mConfiguration saved successfully to $(joinpath(folder, "connection.yml"))\e[0m"))
+    println()
+    println(_emsg("\e[32mConfiguration saved successfully to $(yml_file)\e[0m"))
     println(_emsg("You can now load it using: \e[36mPormG.Configuration.load($(repr(path))$root_kw)\e[0m"))
 
     # #1959: the one line an application package's precompile workload holds. Printed only: `setup` writes no
@@ -353,15 +393,30 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
             "through `PormG.precompile_queries` beside it.")
 
     println()
-    println(_emsg("\e[34m--- AI Assistant Setup ---\e[0m"))
-    println("PormG can install 'AI skills' (.github/skills) to help coding assistants")
-    println("(GitHub Copilot, Claude, Cursor, and other agents) understand the PormG API in your project.")
-    print("Do you want to install PormG AI skills into $(abspath(skills_dir))? (Y/n) [Default Y]: ")
-
-    choice = lowercase(read_input())
     if isempty(choice) || choice == "y"
-        install_ai_skills(skills_dir)
+        installed = install_ai_skills(skills_dir)
+        _print_environment_databases(adapter, Generator._environment_databases(adapter, database, prod_database))
+        return installed
     end
+    _print_environment_databases(adapter, Generator._environment_databases(adapter, database, prod_database))
+    return nothing
+end
+
+# #2013: the last lines `setup` prints, the database each environment block names. On a server engine they are not created
+# here, and `test`'s is a name the user never typed.
+function _print_environment_databases(adapter::String, databases::NamedTuple{(:dev, :prod, :test), NTuple{3, String}})
+    println()
+    if isempty(databases.dev)
+        println("No database name was given: write `database:` in each environment block before loading it.")
+        return nothing
+    end
+    println("Databases, by environment:")
+    println("  dev:  ", databases.dev)
+    println("  test: ", databases.test,
+            adapter == "SQLite" ? "" : "   (create this database before running tests; PormG does not)")
+    same = databases.prod == databases.dev && databases.dev != ":memory:"
+    println("  prod: ", databases.prod, same ? "   (same database as dev)" : "")
+    return nothing
 end
 
 # #2012: the adapter `setup` writes: the number or the name, in any case, and PostgreSQL for an empty answer. Anything else

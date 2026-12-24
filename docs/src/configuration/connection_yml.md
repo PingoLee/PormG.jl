@@ -14,6 +14,11 @@ using PormG
 PormG.Generator.create_db_folder_and_yml(path="nitro_server/db", adapter="PostgreSQL", database="my_database")
 ```
 
+The file has a `dev`, a `test` and a `prod` block, each with its own database: `my_database`, `my_database_test` and, for `prod`,
+`my_database` unless you pass `prod_database="…"`. With `adapter="SQLite"` they are three files, `f1.sqlite`, `f1_test.sqlite` and
+`f1_prod.sqlite`. The call replaces a `connection.yml` that is already there; [`PormG.setup`](setup.md) asks the same questions and
+refuses to. On PostgreSQL and MySQL, create the `test` database yourself before you run tests.
+
 Or you can manually create the `connection.yml` file and populate it using the structures below:
 
 ## Adapters & Environments

@@ -464,14 +464,11 @@ end
         @test isempty(PormG.QueryBuilder._m2m_current_ids(manager))
     end
 
-    # A target without a key binds NULL, which the through table's NOT NULL foreign key rejects: the add
-    # raises and links none of its targets. SQLite's `INSERT OR IGNORE` skipped that row without a word and
-    # linked the rest (#1473). MySQL: not run in this change's verification.
-    if by_engine(postgres = true, sqlite = true, mysql = false)
-        manager.clear()
-        @test_throws PormG.IntegrityError manager.add(sponsor_a, nothing)
-        @test isempty(PormG.QueryBuilder._m2m_current_ids(manager))
-    end
+    # A target without a key is refused before any SQL, and none of the call's targets is linked. It used to bind NULL,
+    # which the through table's NOT NULL refused; before #1473, SQLite's `INSERT OR IGNORE` skipped that row without a word.
+    manager.clear()
+    @test_throws PormG.InvalidValueError manager.add(sponsor_a, nothing)
+    @test isempty(PormG.QueryBuilder._m2m_current_ids(manager))
 
     # The explicit through model has no unique key on (driver, team): a repeat would be a second row,
     # within one call or across two. Counted on the link table itself — `all()` is a semi-join, blind to
@@ -601,6 +598,78 @@ end
     @test Set(last.(links())) == Set([b, c])
     @test intersect(links(), before) == filter(l -> last(l) == b, before)
     clean()
+end
+
+# What: `add` and `set` with `nothing`, `missing` and a list holding one, on an owner with two links; then `remove(nothing)`.
+# Expected SQL: none from `add` and `set`, which raise `InvalidValueError`; the links stay. `remove`: a DELETE of no row.
+# Why: on SQLite `set(nothing)` unlinked both sponsors, linked the driver to NULL and returned `(added = 1, removed = 2)`.
+@testset "Many-to-Many: a target with no key is refused" begin
+    clean() = foreach(m -> m.objects.delete(allow_delete_all=true), (M.M2m_driver_endorsement_scratch, M.M2m_sponsor_scratch))
+    clean()
+    a, b = [M.M2m_sponsor_scratch.objects.create("name" => n) for n in ("NoKeyA", "NoKeyB")]
+    manager = M.M2m_driver_endorsement_scratch.sponsors(M.M2m_driver_endorsement_scratch.objects.create("driverref" => "nokey1"))
+    manager.add(a, b)
+    linked() = Set(row[:name] for row in manager.all().list())
+    for write in (manager.add, manager.set), targets in ((nothing,), (missing,), (a, nothing), ([b, missing],))
+        @test_throws PormG.InvalidValueError write(targets...)
+        @test linked() == Set(["NoKeyA", "NoKeyB"])
+    end
+    @test manager.remove(nothing) === nothing
+    @test linked() == Set(["NoKeyA", "NoKeyB"])
+    clean()
+end
+
+module M2mRelationalKey
+import PormG
+import PormG.Models
+Code = Models.Model("m2m_rk_code", code = Models.CharField(primary_key = true, max_length = 8))
+Car = Models.Model("m2m_rk_car", code = Models.OneToOneField(Code, pk_field = "code", primary_key = true))
+Season = Models.Model("m2m_rk_season", id = Models.IDField(), cars = Models.ManyToManyField(Car, related_name = "seasons"))
+Models.@models Code Car Season
+end
+
+# What: cars whose primary key is a `OneToOneField` to a text key, linked, listed, set and unlinked by that text, from both
+#   sides. The tables are created by hand: PormG declares such a column BIGINT, so only an adopted table holds the text.
+# Expected SQL: the text bound as it is given in every statement; `"007"` and `"7"` are two cars.
+# Why: the key's own field said BIGINT, so `"lotus"` was refused as no number and `"007"` was linked as 7.
+@testset "Many-to-Many: a key that is a relation to a text key" begin
+    pool = PormG.config[PORMG_DB_FOLDER].connections
+    K = M2mRelationalKey
+    PormG.config["m2m_rk"] = PormG.Configuration.Settings(connections = pool, change_data = true, db_def_folder = "m2m_rk")
+    Base.invokelatest(PormG.Models.set_models, K, "m2m_rk")
+    rel = PormG.Models.get_many_to_many_relation(K.Season, "cars")
+    tables = (rel.through_table, "m2m_rk_season", "m2m_rk_car", "m2m_rk_code")
+    drop() = foreach(t -> PormG.fetch(pool, "DROP TABLE IF EXISTS $(t)"), tables)
+    drop()
+    try
+        PormG.fetch(pool, "CREATE TABLE m2m_rk_code (code VARCHAR(8) PRIMARY KEY)")
+        PormG.fetch(pool, "CREATE TABLE m2m_rk_car (code VARCHAR(8) PRIMARY KEY REFERENCES m2m_rk_code (code))")
+        PormG.fetch(pool, "CREATE TABLE m2m_rk_season (id BIGINT PRIMARY KEY)")
+        PormG.fetch(pool, "CREATE TABLE $(rel.through_table) ($(rel.owner_column) BIGINT NOT NULL, $(rel.related_column) VARCHAR(8) NOT NULL)")
+        codes = ("lotus", "007", "7")
+        for table in ("m2m_rk_code", "m2m_rk_car"), code in codes
+            PormG.fetch(pool, "INSERT INTO $(table) (code) VALUES ('$(code)')")   # the literals above, not input
+        end
+        PormG.fetch(pool, "INSERT INTO m2m_rk_season (id) VALUES (1), (2)")
+        links() = sort([(Int(r[1]), String(r[2])) for r in Tables.rowtable(PormG.fetch(pool,
+            "SELECT $(rel.owner_column), $(rel.related_column) FROM $(rel.through_table)"))])
+        season = K.Season.cars(1)
+        season.add("lotus", "007")
+        @test links() == [(1, "007"), (1, "lotus")]
+        season.add("007")
+        @test length(links()) == 2
+        @test season.set("007", "7") == (added = 1, removed = 1)
+        @test links() == [(1, "007"), (1, "7")]
+        season.remove("7")
+        @test links() == [(1, "007")]
+        K.Car.seasons("007").add(2)
+        @test links() == [(1, "007"), (2, "007")]
+        K.Car.seasons("007").clear()
+        @test isempty(links())
+    finally
+        drop()
+        delete!(PormG.config, "m2m_rk")
+    end
 end
 
 @testset "Many-to-Many: set rolls back on failure" begin

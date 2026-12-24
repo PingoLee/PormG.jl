@@ -1789,6 +1789,81 @@ end
   end
 end
 
+# What: `add` and `set` with a target that has no key: `nothing`, `missing`, a vector holding one, a row without its key.
+#   Then `remove` with one.
+# Expected SQL: none for `add` and `set`, which raise `InvalidValueError` naming the related key; `remove` sends its DELETE,
+#   which matches no row, as before.
+# Why: SQLite linked the owner to NULL and `set` reported it as added, after unlinking the others; the servers failed on
+#   the through table's NOT NULL.
+@testset "a many-to-many target with no key is refused by add and set" begin
+  rel = Models.get_many_to_many_relation(ManyToManyTx1399.Season, "drivers")
+  manager = PormG.QueryBuilder.ManyToManyManager(ManyToManyTx1399.Season, ManyToManyTx1399.Driver, rel, 1)
+  POOL_1399.inserts = POOL_1399.fail_on = 0
+  for (name, write) in (("add", PormG.QueryBuilder.add), ("set", PormG.QueryBuilder.set)),
+      targets in ((nothing,), (missing,), (1, nothing), ([1, missing],), (Dict(:id => nothing),), ((id = missing, surname = "Senna"),))
+    empty!(POOL_1399.executed)
+    e = try write(manager, targets...); nothing catch err; err end
+    @test (name, string(targets), typeof(e)) == (name, string(targets), PormG.InvalidValueError)
+    @test isempty(POOL_1399.executed)
+    e isa PormG.InvalidValueError && @test e.field == "id" && occursin("many-to-many $name", PormG.error_message(e))
+  end
+  empty!(POOL_1399.executed); empty!(POOL_1399.bound)
+  @test PormG.QueryBuilder.remove(manager, nothing) === nothing
+  @test startswith(only(POOL_1399.executed), "DELETE")
+  empty!(POOL_1399.executed); empty!(POOL_1399.bound)
+  # No target at all is not a missing one: `set()` and `set([])` still clear.
+  @test PormG.QueryBuilder.set(manager) == (added = 0, removed = 0) == PormG.QueryBuilder.set(manager, Any[])
+end
+
+module ManyToManyRelationalKey
+import PormG
+import PormG.Models
+Code = Models.Model("codes", code = Models.CharField(primary_key = true, max_length = 8))
+Car = Models.Model("cars", code = Models.OneToOneField(Code, pk_field = "code", primary_key = true))
+Entry = Models.Model("entries", car = Models.OneToOneField(Car, pk_field = "code", primary_key = true))
+Season = Models.Model("seasons", id = Models.IDField(), cars = Models.ManyToManyField(Car, related_name = "seasons"),
+  entries = Models.ManyToManyField(Entry, related_name = "seasons"))
+Models.@models Code Car Entry Season
+PormG.Models.set_models(@__MODULE__, "m2m_tx_mock_1399")
+end
+
+# What: a related key that is a `OneToOneField` to a text key, one hop and two hops away, and the same key as the owner's.
+# Expected SQL: `… FROM unnest($2::varchar[]) …` binding the text as given: `"007"` and `"7"` are two targets.
+# Why: a relational field's own type is always BIGINT, so `"lotus"` was refused as no number and `"007"` was bound as 7.
+@testset "a many-to-many key that is a relation takes the final key's type" begin
+  QB = PormG.QueryBuilder
+  K = ManyToManyRelationalKey
+  reset!() = (empty!(POOL_1399.executed); empty!(POOL_1399.bound); POOL_1399.inserts = POOL_1399.fail_on = 0)
+  for (field, related) in (("cars", K.Car), ("entries", K.Entry))
+    manager = QB.ManyToManyManager(K.Season, related, Models.get_many_to_many_relation(K.Season, field), 1)
+    reset!()
+    QB.add(manager, "lotus", "007", "7", "lotus")
+    @test occursin("FROM unnest(\$2::varchar[]) AS", only(POOL_1399.executed))
+    @test only(POOL_1399.bound)[2] == Any["lotus", "007", "7"]
+    reset!()
+    QB.remove(manager, "007")
+    @test only(POOL_1399.bound)[2] == "007"
+  end
+  # The owner's side, through the reverse accessor's relation.
+  reverse = QB.ManyToManyManager(K.Car, K.Season, Models.get_many_to_many_relation(K.Car, "seasons"), "007")
+  reset!()
+  QB.add(reverse, 1)
+  @test only(POOL_1399.bound)[1] == "007" && occursin("::bigint[]", only(POOL_1399.executed))
+  # `set` compares with what the column returned: text ids as text; integers, from a column PormG created as BIGINT, as numbers.
+  cars = Models.get_many_to_many_relation(K.Season, "cars")
+  manager = QB.ManyToManyManager(K.Season, K.Car, cars, 1)
+  for (ids, targets) in ((Any["007", "7"], ("7", "007")), (Any[7, 8], ("7", "8")))
+    reset!()
+    copy!(POOL_1399.links, [NamedTuple{(Symbol(cars.related_column),)}((id,)) for id in ids])
+    try
+      @test (ids, QB.set(manager, targets...)) == (ids, (added = 0, removed = 0))
+    finally
+      empty!(POOL_1399.links)
+    end
+  end
+  reset!()
+end
+
 @testset "#1399 / #1413: PostgreSQL's many-to-many add is one statement" begin
   rel = Models.get_many_to_many_relation(ManyToManyTx1399.Season, "drivers")
   manager = PormG.QueryBuilder.ManyToManyManager(ManyToManyTx1399.Season, ManyToManyTx1399.Driver, rel, 1)

@@ -201,7 +201,9 @@ The rows `list()`, `list(:dict)`, `list(:json)`, `first` and `get` return hold t
 | A text array (`text[]`, `varchar[]`) | The array literal as a `String` (`"{a,b}"`) | `Vector{String}` | `Vector{String}` under both drivers for an `ArrayField` |
 | An integer array | `Vector{Union{Missing,Int32}}` | `Vector{Int32}` | `Vector{Int32}` under both drivers for an `ArrayField` |
 
-The two drivers decode every other column type PormG maps to the same Julia type: integers, floats, `numeric` (`Decimals.Decimal`), `boolean`, text, `date`, `time`, `timestamp`, `timestamptz` (`ZonedDateTime` in UTC), `json`/`jsonb`, `uuid`, `inet` (`String`) and `bytea` (`Vector{UInt8}`).
+The two drivers decode every other column type PormG maps to the same Julia type: integers, floats, `numeric` (`Decimals.Decimal`), `boolean`, text, `date`, `time` (`Time`, to the microsecond), `timestamp`, `timestamptz` (`ZonedDateTime` in UTC), `json`/`jsonb`, `uuid`, `inet` (`String`) and `bytea` (`Vector{UInt8}`). LibPQ.jl 1.18.0 cuts a `time` to milliseconds, so PormG reads times on its LibPQ connections itself (#2004).
+
+PostgreSQL's `time` also takes `24:00:00`, which a Julia `Time` cannot hold. Reading one raises `StatementError` under both drivers, in every ORM read and when a raw `fetch`'s rows are read; `values("t" => Cast("time", "text"))` reads it as text.
 
 ## Tables PormG leaves alone
 

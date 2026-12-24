@@ -5299,6 +5299,35 @@ const _TIME_GRAMMAR_TEXT = "h:m[:s[.f]]: hours, minutes and seconds of one or tw
 # No example times in it: a refusal never repeats the caller's text (`test_time_filter_1904.jl`), and an example such
 # as `09:30` would read as if it did.
 
+# `_time_of_text`'s first step, not a second parser: the common form, `HH:MM:SS` with an optional fraction of one to nine
+# digits, read from its bytes. Every PostgreSQL `time` cell is one (#2004), and the pattern's match doubled the read of a
+# column of whole seconds under Postgres.jl. `nothing` for any other text, which the pattern decides;
+# `test_pg_time_read_2004.jl` holds the two to one answer.
+_time_digit(b::UInt8)::Int = Int(b) - 48
+function _time_of_common_text(s::String)::Union{Dates.Time,Symbol,Nothing}
+  c = codeunits(s)
+  n = length(c)
+  (n == 8 || 10 <= n <= 18) || return nothing
+  @inbounds begin
+    (_is_ascii_digit(c[1]) && _is_ascii_digit(c[2]) && c[3] == 0x3a && _is_ascii_digit(c[4]) && _is_ascii_digit(c[5]) && c[6] == 0x3a &&
+     _is_ascii_digit(c[7]) && _is_ascii_digit(c[8])) || return nothing
+    h, mi, se = 10 * _time_digit(c[1]) + _time_digit(c[2]), 10 * _time_digit(c[4]) + _time_digit(c[5]), 10 * _time_digit(c[7]) + _time_digit(c[8])
+    ns = 0
+    if n > 8
+      (c[9] == 0x2e || c[9] == 0x2c) || return nothing
+      for i in 10:n
+        _is_ascii_digit(c[i]) || return nothing
+        ns = 10 * ns + _time_digit(c[i])
+      end
+      for _ in n:17
+        ns *= 10
+      end
+    end
+  end
+  (h <= 23 && mi <= 59 && se <= 59) || return :range
+  return Dates.Time(Dates.Nanosecond(ns + 1_000_000_000 * (se + 60 * (mi + 60 * h))))
+end
+
 # The fields are read here rather than by `Dates.Time(::String)`, which takes at most three fraction digits: a
 # `Time` holds nanoseconds, and `string(::Time)` writes up to nine, so `format_time_sql(string(t))` is `string(t)`
 # for every `t`. `Dates.Time(h, m, s, ms, µs, ns)` checks each range, so `"25:99"` and `"24:00"` are refused (a
@@ -5308,10 +5337,14 @@ const _TIME_GRAMMAR_TEXT = "h:m[:s[.f]]: hours, minutes and seconds of one or tw
 # text (`Dialect._parse_sqlite_time`, #1910), so a value a write stores always reads back. It returns the `Time`,
 # or why it has none: `:format` for a string that is not `h:m[:s[.f…]]` (`.` or `,`), `:range` for a field out of range.
 function _time_of_text(s::String)::Union{Dates.Time,Symbol}
+  common = _time_of_common_text(s)
+  common === nothing || return common
   m = match(_TIME_TEXT, s)
   m === nothing && return :format
   fraction = m.captures[4]
-  ns = fraction === nothing ? 0 : parse(Int, rpad(fraction, 9, '0'))
+  # Scaled to nanoseconds by arithmetic, not through `rpad`: its `repeat` call had no compiled target in a trimmed image
+  # (`_ms` in ext/PormGPostgresExt.jl, #1614), and every PostgreSQL `time` is read here since #2004.
+  ns = fraction === nothing ? 0 : parse(Int, fraction) * 10^(9 - ncodeunits(fraction))
   seconds = m.captures[3]
   return try
     Dates.Time(parse(Int, m.captures[1]), parse(Int, m.captures[2]), seconds === nothing ? 0 : parse(Int, seconds),

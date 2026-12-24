@@ -573,6 +573,9 @@ const _KNOWN_EXCEPTIONS = (
 @inline _known_field(e::T, field::Symbol) where {T} = hasfield(T, field) ? getfield(e, field) : nothing
 
 @eval @noinline function _unowned_field(@nospecialize(e), field::Symbol)
+  # A `DatabaseError` PormG raises itself keeps its text as `cause`, and a walk goes on into it. The PostgreSQL `time`
+  # reader raises one inside the driver's decode (#2004), and the open arm has no code for it in a trimmed image.
+  e isa String && return nothing
   $(Expr(:block, (:(e isa $T && return _known_field(e::$T, field)) for T in _KNOWN_EXCEPTIONS)...))
   return _unowned_field_open(e, field)
 end

@@ -23,17 +23,20 @@ PormG.setup("db_other")
 
   | | `dev` | `test` | `prod` |
   |---|---|---|---|
-  | PostgreSQL | `f1` | `f1_test` | the name you type at the last question, or `f1` |
+  | PostgreSQL, MySQL | `f1` | `f1_test` | the name you type at the last question, or `f1` |
   | SQLite | `f1.sqlite` | `f1_test.sqlite` | `f1_prod.sqlite` |
 
   A SQLite file name keeps an extension you type (`f1.db`, `f1_test.db`). `:memory:` and a `file:` URI name the same database in the
-  three sections, in quotes because of the colon. `setup` ends by printing the three names. It does not create a PostgreSQL database: create `f1_test` before you
+  three sections, in quotes because of the colon. `setup` ends by printing the three names. It does not create a database on a server: create `f1_test` before you
   run tests, and edit the `prod` section, whose host, user and password are the ones you typed for `dev`.
 - Leaves an existing file alone. In a folder that already has a `connection.yml`, `setup` raises `InvalidConfigurationError` before
   its first question. Edit the file, or remove it to answer again.
-- Takes the adapter as its number or its name, in any case (`postgres` is PostgreSQL too), and asks again for any other answer. MySQL is not one of them: copy the
-  `connection.yml` of the [MySQL section](connection_yml.md#Using-MySQL).
-- For a PostgreSQL adapter, asks which driver opens the connections: LibPQ (the default) or
+- Asks for the database first: `1` or PostgreSQL (`postgres` too), `2` or SQLite, `3` or MySQL, in any case. It asks again for any
+  other answer.
+- Asks PostgreSQL and MySQL for the database name, host, user, password and port. The port's default is the engine's own, 5432 or
+  3306. MySQL needs 8.4 or newer, and its `sslmode` is not asked: see the
+  [MySQL section](connection_yml.md#Using-MySQL) to add one.
+- For PostgreSQL, asks which driver opens the connections: `1` or LibPQ (the default), `2` or
   Postgres (Postgres.jl). The driver you type is written as `postgres_driver:` into each section.
   An empty answer writes no key, so the file is the same as before the question existed and the
   driver is chosen when the file is loaded (`PORMG_POSTGRES_DRIVER`, then LibPQ). See

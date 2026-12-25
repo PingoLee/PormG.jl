@@ -17,7 +17,7 @@ wrote only a `dev` block for SQLite. `load(…; scaffold = true)` passes no name
 
 `setup` also:
 
-- asks for the production database name on PostgreSQL, after every question it already asked;
+- asks for the production database name on PostgreSQL and MySQL, after every question it already asked;
 - writes a name in quotes when YAML would read it as something else (`:memory:`, a name with a space or a `#`). Such a file did not load,
   or loaded another name;
 - adds `.sqlite` to a SQLite file name typed without an extension;

@@ -74,7 +74,7 @@ PormGError
 │   └── PoolConnectError        database unreachable, or a connection string libpq cannot parse
 ├── DatabaseError               (umbrella) the statement REACHED the database and was refused
 │   ├── IntegrityError          UNIQUE / FOREIGN KEY / NOT NULL / CHECK
-│   ├── OperationalError        transient: dropped connection, deadlock, advisory-lock timeout
+│   ├── OperationalError        transient: dropped connection, deadlock, MySQL's full lock table, advisory-lock timeout
 │   └── StatementError          invalid SQL, unknown table, privileges; also the unclassified landing type
 └── TransactionError            the transaction API was misused (durable=true nested, wrong connection), or a block swallowed a database error
 ```
@@ -135,15 +135,20 @@ end
 | `delete` of a `PROTECT`-referenced row | `ProtectedError` |
 | any write on a `change_data: false` connection | `WritesDisabledError` |
 | `create` with `null` on a non-null field | `InvalidValueError` (nothing sent) |
+| any write of an integer outside the field's range (32 bits for `IntegerField`) | `InvalidValueError`, kind `:range` (nothing sent; the same on SQLite) |
+| a many-to-many `add`/`set` with `nothing`, `missing` or an unsaved row | `InvalidValueError` (nothing sent) |
 | constraint violation on insert/update | `IntegrityError` |
 | a PostgreSQL-only feature on SQLite | `BackendCapabilityError` |
 | `atomic(durable = true)` inside a transaction | `TransactionError` |
+| `run_once` on SQLite, for a step that caught an error that ended its transaction | `TransactionError` (not recorded; check the table before running it again) |
 | pool exhausted / database unreachable | `PoolTimeoutError` / `PoolConnectError` |
 | `with_advisory_lock(...; wait = false)` while held | `OperationalError` |
 | `Configuration.load` with bad settings | `InvalidConfigurationError` |
 | `@import_models` / `set_models` / first `.objects` with the models folder not loaded | `InvalidConfigurationError` (load it first; a REPL loads it with a warning, elsewhere `set_models(…; implicit = true)` per call; a test that only renders SQL uses `Configuration.register_offline` instead) |
 | running a query on a `register_offline` key | `InvalidConfigurationError` (the key renders SQL and never connects) |
 | a definition error in `models.jl` | `FieldValidationError` / `ModelDefinitionError` |
+| `dry_run` with nothing pending | nothing: it returns an empty result |
+| `PormG.setup()` where a `connection.yml` exists | `InvalidConfigurationError` (the file is kept) |
 | non-interactive `migrate` of a destructive plan | `PormG.Migrations.DestructiveMigrationError` |
 | `migrate` of a column change that would fail on existing rows | `PormG.Migrations.MigrationPrecheckError` (nothing written) |
 | `migrate` on a database that changed since `makemigrations` | `PormG.Migrations.PlanPreconditionError` (nothing applied; regenerate the plan) |

@@ -70,7 +70,7 @@ driver = M.Driver.objects.get("driverref" => "senna")
 driver.sponsors.add(1, 2)
 driver.sponsors.remove(2)
 changes = driver.sponsors.set(1, 4, 5)       # replace the whole set → (added = …, removed = …)
-driver.sponsors.clear()
+driver.sponsors.clear()                      # no sponsor: clear(), never set(nothing), which raises
 rows = driver.sponsors.all() |> DataFrame
 ```
 

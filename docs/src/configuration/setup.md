@@ -31,7 +31,7 @@ PormG.setup("db_other")
   run tests, and edit the `prod` section, whose host, user and password are the ones you typed for `dev`.
 - Leaves an existing file alone. In a folder that already has a `connection.yml`, `setup` raises `InvalidConfigurationError` before
   its first question. Edit the file, or remove it to answer again.
-- Takes the adapter as its number or its name, in any case, and asks again for any other answer. MySQL is not one of them: copy the
+- Takes the adapter as its number or its name, in any case (`postgres` is PostgreSQL too), and asks again for any other answer. MySQL is not one of them: copy the
   `connection.yml` of the [MySQL section](connection_yml.md#Using-MySQL).
 - For a PostgreSQL adapter, asks which driver opens the connections: LibPQ (the default) or
   Postgres (Postgres.jl). The driver you type is written as `postgres_driver:` into each section.

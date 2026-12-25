@@ -234,7 +234,7 @@ end
 
 Interactively setup the `connection.yml` file for PormG.
 This will prompt for database adapter, name, and connection details. The adapter is answered with its
-number or its name, in any case, and an answer that is neither is asked again (#2012); for MySQL, copy the
+number or its name, in any case (`postgres` is PostgreSQL too), and an answer that is neither is asked again (#2012); for MySQL, copy the
 `connection.yml` in the documentation's *Using MySQL* instead. For PostgreSQL it also asks
 which driver opens the connections, LibPQ (the default) or Postgres. A typed answer is written as
 `postgres_driver:` into each environment block; an empty answer writes no key, and the driver is then
@@ -422,15 +422,15 @@ function _print_environment_databases(server::Bool, databases::NamedTuple{(:dev,
     return nothing
 end
 
-# #2012: the adapter `setup` writes: the number or the name, in any case, and PostgreSQL for an empty answer. Anything else
-# is asked again; it used to be taken as PostgreSQL without a word, `sqlite` included. MySQL is an adapter this wizard does not
+# #2012: the adapter `setup` writes: the number or the name, in any case, and PostgreSQL for an empty answer or for
+# `postgres`, the name people type. Anything else is asked again; it used to be taken as PostgreSQL without a word, `sqlite` included. MySQL is an adapter this wizard does not
 # write, so its name gets a pointer to its guide. At end of input `readline` returns "", the default, so a scripted run
 # cannot loop.
 function _ask_adapter(read_input::F)::String where {F}
     while true
         print("Choose database adapter (1: PostgreSQL, 2: SQLite) [Default 1]: ")
         answer = lowercase(read_input())
-        (isempty(answer) || answer == "1" || answer == "postgresql") && return "PostgreSQL"
+        (isempty(answer) || answer == "1" || answer in ("postgresql", "postgres")) && return "PostgreSQL"
         (answer == "2" || answer == "sqlite") && return "SQLite"
         if answer == "mysql"
             println("This wizard does not write a MySQL configuration. The documentation has the connection.yml to copy: " *

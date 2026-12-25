@@ -18,7 +18,7 @@ midnight the column held `24:00:00`, which a Julia `Time` cannot hold, so every 
 | `filter("time" => Time(10, 20, 30, 123, 456, 100))`, `@in`, `@range`, `F("time") == …` | matched the rows holding `10:20:30.123456` | `InvalidValueError` |
 | `filter("time__@lte" => typemax(Time))`, or `typemax(Time)` as the upper end of `@range` | worked as an end-of-day bound | `InvalidValueError` |
 | `Value(Time(10, 20, 30, 123, 456, 700))` | rounded on PostgreSQL, cut to microseconds on MySQL | `InvalidValueError` |
-| `update("time" => Cast(Value("23:59:59.9999995"), "time"))`, a `Case` with `output_field = "time"` | stored `24:00:00` |
+| `update("time" => Cast(Value("23:59:59.9999995"), "time"))`, a `Case` with `output_field = "time"` | stored `24:00:00` | `InvalidValueError` |
 | a `Coalesce` of such texts with `output_field = "time"` | stored `24:00:00` on PostgreSQL; `StatementError` on MySQL, which refuses it at any precision | `InvalidValueError` |
 | `TimeField(default = Time(9, 30, 0, 0, 0, 1))` | rounded | `InvalidValueError` when a row takes it or a migration writes it |
 

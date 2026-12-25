@@ -26,7 +26,7 @@ values the servers refuse. The declared field now decides, on every engine and b
 | an `IntegerField`, a `BigIntegerField` or a key given an integer past 64 bits, as text or as a `Decimal` | `InvalidValueError`, kind `:type` | kind `:range` |
 | `validate_value` with any of these | returned the value, or raised `:type` where `create` did | raises the same error |
 | `IntegerField(default = 2^40)` | declared; a row that took it failed, or SQLite stored it | `FieldValidationError` at declaration |
-| `inspectdb` on SQLite, an integer column whose default does not fit 32 bits | `IntegerField` | `BigIntegerField`, the same column there |
+| `inspectdb` on SQLite, a column declared `BIGINT` or `INT8`, or an integer column whose default does not fit 32 bits | `IntegerField` | `BigIntegerField`; `makemigrations` plans nothing for either |
 
 "Any writer" is `create`, `update`, `save`, `get_or_create`, `update_or_create`, `bulk_insert`, `bulk_update` and `bulk_copy`. Filters
 are not checked, and rows that already hold a wider value still read. `get_or_create` refuses such a value in its lookup too, even
@@ -35,7 +35,9 @@ when a SQLite row holds it.
 ### How to find the calls to migrate
 
 The ones that matter are SQLite columns declared `IntegerField` that hold wide values: epoch milliseconds, byte counts, external
-ids. `inspectdb` declares every SQLite integer column that way. List the declarations, then ask each table:
+ids. A models file `inspectdb` wrote before this version declares every SQLite integer column that way, a `BIGINT` one included; from
+this version a `BIGINT` or `INT8` column is a `BigIntegerField`, and an `INTEGER` or `INT` one is still an `IntegerField`. List the
+declarations, then ask each table:
 
 ```
 grep -rnE "(Positive|PositiveSmall)?IntegerField\(" --include=*.jl . | grep -v BigIntegerField

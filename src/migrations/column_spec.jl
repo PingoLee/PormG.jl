@@ -4,7 +4,7 @@
 # `makemigrations` used to decide "did this column change?" by comparing two `PormGField` STRUCTS —
 # one from the models file, one reconstructed from the live schema by the introspection readers. The
 # reader side is lossy by construction: a type map returns exactly ONE struct per rendered type, so
-# `CharField` / `URLField` / `SlugField` all come back as one struct, and on SQLite a `BIGINT` column
+# `CharField` / `URLField` / `SlugField` all come back as one struct, and on SQLite a `BigIntegerField`
 # comes back as `sIntegerField`. Struct identity is therefore NOT column identity, and the planner
 # grew three comparators plus an escape hatch trying to bridge the gap — #325, #408, #409, #417,
 # #437, #498, #503 are all the same bug wearing different clothes.
@@ -1556,8 +1556,8 @@ end
 
 # Dispatch-only engines for the one reader that has no connection in hand — the PostgreSQL row
 # decoder, which is handed a row of the schema dump and asked for a model. `field_from_spec` chooses structs
-# per ENGINE (`CInt64` is `BigIntegerField` on PostgreSQL and `IntegerField` on SQLite, because that
-# is what renders back to the same column) and never touches a connection, so a subtype with no
+# per ENGINE (a `CInt64` is always a `BigIntegerField` on PostgreSQL, and on SQLite the declared word decides:
+# `_declares_bigint`) and never touches a connection, so a subtype with no
 # fields is enough. The same shape every planner unit test uses for its mock connections.
 struct _PostgresEngine <: PormGPostgres end
 struct _SQLiteEngine <: PormGSQLite end
@@ -1661,8 +1661,10 @@ silently:
     action, the folds `_foreign_key_on_delete_sql` documents.
 
 The struct per type is per ENGINE only where the renderer is: `CInt64` is `BigIntegerField` on
-PostgreSQL (`bigint`) but `IntegerField` on SQLite, where both write `INTEGER` and the reverse map
-has always read `IntegerField`; `CDateTime(false)` is `DateTimeField(type = "TIMESTAMP")` on
+PostgreSQL (`bigint`), while on SQLite, where both fields write `INTEGER`, the column's declared word
+decides: `BIGINT` or `INT8` is `BigIntegerField`, `INTEGER` or `INT` is `IntegerField` unless the
+default needs more than 32 bits. The word is read from `spec.raw` for this choice alone; the
+canonical type is one, so the diff never sees it. `CDateTime(false)` is `DateTimeField(type = "TIMESTAMP")` on
 PostgreSQL and the default flavour on SQLite, which has no other. On the uuid-key, sized-textual-key
 and generic arms `unique` and `db_index` are the COMPUTED facts, never a literal `true` — the rule
 every key arm of the old readers had to re-learn (#334): a literal that disagrees with the struct's
@@ -1928,10 +1930,10 @@ function _inspectdb_field(spec::ColumnSpec, table_name::AbstractString,
     return any(c -> c isa NonNegativeCheck, spec.checks) ? Models.PositiveIntegerField(; base...) :
                                                             Models.IntegerField(; base...)
   elseif ctype isa CInt64
-    # SQLite's one INTEGER holds 64 bits and reads as an `IntegerField`, whose range is 32: a default past it says the
-    # column is the wide one. Both render as INTEGER there, so neither choice plans a migration.
+    # SQLite's INTEGER holds 64 bits and an `IntegerField` 32, so there the declared word chooses, and a default past
+    # 32 bits says the column is the wide one. Both fields render as INTEGER, so neither choice plans a migration.
     wide = default isa Int64 && !(typemin(Int32) <= default <= typemax(Int32))
-    return (wide || _declares_bigint(conn)) ? Models.BigIntegerField(; base...) : Models.IntegerField(; base...)
+    return (wide || _declares_bigint(conn, spec.raw)) ? Models.BigIntegerField(; base...) : Models.IntegerField(; base...)
   elseif ctype isa CFloat64
     return Models.FloatField(; base...)
   elseif ctype isa CDecimal

@@ -380,6 +380,11 @@ one key to the database but two targets to PormG, so link them in separate calls
 targets are bound as an array of the related key's declared type, so that type must compare with the
 through table's column, as for `bulk_insert`.
 
+A target must be a saved row. `add` and `set` refuse `nothing`, `missing` and a row or dictionary whose key is one of them with
+`InvalidValueError`, before any SQL, so no link is written or removed. A key that is itself a relation
+(`OneToOneField(Code, primary_key = true)`) is written as the key it ends in: over a text key whose columns are text, `"007"` stays `"007"`. PormG creates a relational key's
+column as `BIGINT`, so that takes a table PormG did not create.
+
 An `add` is all or nothing: a target that fails (an id with no row, which fails the foreign key)
 leaves none of them linked. Inside your `atomic` block the `add` opens no savepoint: an error that
 leaves the block rolls the whole block back, while one you catch inside it keeps only the groups
@@ -390,7 +395,7 @@ and the whole block rolls back.
 
 ### `.remove(targets...)` — Removing relationships
 
-Unlink specific items from the relationship. It takes the exact same arguments as `.add`. Any number of targets works: a `remove` that binds more parameters than one statement takes on the connection is split into several statements, run in one transaction, as `bulk_insert` splits its rows.
+Unlink specific items from the relationship. It takes the exact same arguments as `.add`. Any number of targets works: a `remove` that binds more parameters than one statement takes on the connection is split into several statements, run in one transaction, as `bulk_insert` splits its rows. A `nothing` target matches no link, so it removes none.
 
 ```julia
 # Remove sponsor with ID 2

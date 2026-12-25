@@ -38,17 +38,45 @@ end
 # #1599 layer 5: through `Models.apply_formatter`, so the call is made at the formatter's type rather than
 # through the field's `formatter::Function` slot.
 function _m2m_format_owner(manager::ManyToManyManager)
-  return Models.apply_formatter(manager.owner_model.fields[manager.relation.owner_pk].formatter, manager.owner_id)
+  return Models.apply_formatter(_m2m_key_field(manager.owner_model, manager.relation.owner_pk).formatter, manager.owner_id)
 end
 
-function _m2m_format_related(manager::ManyToManyManager, related_id)
-  return Models.apply_formatter(manager.related_model.fields[manager.relation.related_pk].formatter, related_id)
+# The field that says what a key's values are. A key that is itself a relation (`OneToOneField(Code, primary_key = true)`)
+# holds the related row's key, and a relational field's own type is always `BIGINT`: read off it, a text key was refused
+# ("not a valid number"), and `"007"` was bound as 7. So the relation is followed to the key it ends in. One PormG cannot
+# follow answers the declared field, as before.
+function _m2m_key_field(model::Models.ModelType, pk_field::String)::Models.AnyField
+  field = model.fields[pk_field]
+  declared = field
+  for _ in 1:8
+    field isa Union{Models.sForeignKey, Models.sOneToOneField} || return field
+    mod = model._module
+    target = field.to isa PormGModel ? field.to :
+             (field.to isa AbstractString && mod isa Module) ? Models._resolve_target_model(field.to, mod) :
+             nothing
+    target isa Models.ModelType || return declared
+    pk = field.pk_field === nothing ? Models.get_model_pk_field(target) : field.pk_field
+    pk === nothing && return declared
+    next = get(target.fields, String(pk), nothing)
+    next isa PormGField || return declared
+    model, field = target, next
+  end
+  return declared
 end
 
-function _m2m_target_ids(manager::ManyToManyManager, targets)::Vector{Any}
+# `op` names the call for `add` and `set`, which refuse a target with no key (`nothing`, `missing`, an unsaved row): the
+# through table took a NULL link on SQLite, or failed on the server. `remove` passes `nothing`: no link holds a NULL, so
+# there such a target matches none.
+function _m2m_target_ids(manager::ManyToManyManager, targets, op::Union{String, Nothing})::Vector{Any}
+  formatter = _m2m_key_field(manager.related_model, manager.relation.related_pk).formatter
   ids = Any[]
   for target in _m2m_items(targets)
-    push!(ids, _m2m_format_related(manager, _m2m_extract_pk(target, manager.relation.related_pk)))
+    id = _m2m_extract_pk(target, manager.relation.related_pk)
+    op === nothing || !(id === nothing || id === missing) || throw(InvalidValueError(
+      "a target has no `$(manager.relation.related_pk)`: it is $(id === nothing ? "nothing" : "missing"), or a row not saved yet, " *
+      "and only a saved row can be linked. Nothing was written.", :other; op = op, model = manager.related_model.name,
+      field = manager.relation.related_pk))
+    push!(ids, Models.apply_formatter(formatter, id))
   end
   return ids
 end
@@ -126,7 +154,7 @@ end
 
 function add(manager::ManyToManyManager, targets...)
   _m2m_has_extra_fields(manager) && throw(QueryBuildError("Cannot use direct many-to-many manager mutators (add, remove, clear, set) on relationship with a custom through model that has extra fields. Create/delete through model objects directly instead."))
-  target_ids = _m2m_target_ids(manager, targets)
+  target_ids = _m2m_target_ids(manager, targets, "many-to-many add")
   isempty(target_ids) && return nothing
 
   return _with_m2m_connection(manager) do settings, connection, conn_key
@@ -138,7 +166,7 @@ function add(manager::ManyToManyManager, targets...)
     owner_value = _m2m_format_owner(manager)
     # The related key's field: PostgreSQL types the targets' array from it, and the dedupe below compares
     # an integer key's text as its number (#1413).
-    related_pk_field = manager.related_model.fields[manager.relation.related_pk]
+    related_pk_field = _m2m_key_field(manager.related_model, manager.relation.related_pk)
 
     _m2m_add!(connection, settings, table_name, owner_column, related_column, owner_value, target_ids,
               related_pk_field)
@@ -274,7 +302,7 @@ end
 
 function remove(manager::ManyToManyManager, targets...)
   _m2m_has_extra_fields(manager) && throw(QueryBuildError("Cannot use direct many-to-many manager mutators (add, remove, clear, set) on relationship with a custom through model that has extra fields. Create/delete through model objects directly instead."))
-  target_ids = _m2m_target_ids(manager, targets)
+  target_ids = _m2m_target_ids(manager, targets, nothing)
   isempty(target_ids) && return nothing
 
   return _with_m2m_connection(manager) do settings, connection, conn_key
@@ -334,16 +362,17 @@ end
 
 function set(manager::ManyToManyManager, targets...)
   _m2m_has_extra_fields(manager) && throw(QueryBuildError("Cannot use direct many-to-many manager mutators (add, remove, clear, set) on relationship with a custom through model that has extra fields. Create/delete through model objects directly instead."))
-  target_ids = _m2m_target_ids(manager, targets)
-  integer_field = _m2m_integer_key(manager.related_model.fields[manager.relation.related_pk])
+  target_ids = _m2m_target_ids(manager, targets, "many-to-many set")
+  integer_field = _m2m_integer_key(_m2m_key_field(manager.related_model, manager.relation.related_pk))
   return _with_m2m_connection(manager) do settings, _, _
     return run_in_transaction(settings) do
       current_ids = Set(_m2m_current_ids(manager))
       # An integer key given as text (`"5"`) is compared as the integer `add` binds (`_m2m_bound_id`), which is what the
       # driver returns: as text it was never among the current ids, so `set` deleted a link that was already there,
-      # inserted it again under a new id, and counted both. The ids read back have the last word: a key that is a foreign
-      # key to a text key has an integer field type and text ids, where `"007"` and `"7"` are two rows.
-      integer_key = integer_field && !any(id -> id isa AbstractString, current_ids)
+      # inserted it again under a new id, and counted both. The ids read back have the last word: they are what the column
+      # holds, whatever the model declares, and between text ids `"007"` and `"7"` are two rows. A NULL link says nothing.
+      read_back = filter(!ismissing, current_ids)
+      integer_key = isempty(read_back) ? integer_field : all(id -> id isa Integer, read_back)
       desired_ids = Set{Any}(_m2m_bound_id(id, integer_key) for id in target_ids)
       to_remove = collect(setdiff(current_ids, desired_ids))
       to_add = collect(setdiff(desired_ids, current_ids))

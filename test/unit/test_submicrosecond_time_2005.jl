@@ -17,9 +17,9 @@ using Test
 using Dates
 using PormG
 using PormG.Models: Model, IDField, IntegerField, TimeField, ForeignKey
-using PormG.QueryBuilder: inspect_query, F, Q, Qor, Max, Value
+using PormG.QueryBuilder: inspect_query, F, Q, Qor, Max, Value, WindowOver
 using PormG: InvalidValueError
-using PormG.Functions: Case, When
+using PormG.Functions: Case, Cast, Coalesce, Greatest, Lag, Least, NullIf, When
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
 struct Smt2005MockPg <: PormG.PormGPostgres end
@@ -39,6 +39,7 @@ using Dates: Time
 Race::Models.ModelType = Models.Model("race",
   raceid = Models.IDField(),
   round = Models.IntegerField(),
+  note = Models.TextField(null = true),
   time = Models.TimeField(null = true))
 Session::Models.ModelType = Models.Model("session",
   sessionid = Models.IDField(),
@@ -117,6 +118,71 @@ end
   for engine in (:pg, :my), (name, q) in pairs(SMT_LITERALS)
     @test (engine, name, smt_refused(smt_build(engine, () -> q(SMT_FINE[1])), engine)) == (engine, name, true)
     @test (engine, name, smt_build(engine, () -> q(Time(10, 20, 30, 123, 456))).error) == (engine, name, nothing)
+  end
+end
+
+# Every expression that says its text is a time, as a function of the text.
+const SMT_TIME_TEXT = (
+  cast           = x -> Cast(Value(x), "time"),
+  cast_field     = x -> Cast(Value(x), TimeField()),
+  case_then      = x -> Case(When("round" => 1, then = x), default = "01:00", output_field = "time"),
+  case_default   = x -> Case(When("round" => 1, then = "01:00"), default = x, output_field = TimeField()),
+  coalesce       = x -> Coalesce(Value(x), Value("01:00"); output_field = "time"),
+  greatest       = x -> Greatest(Value("01:00"), Value(x); output_field = "time"),
+  cast_case      = x -> Cast(Case(When("round" => 1, then = x), default = "01:00"), "time"),
+  cast_coalesce  = x -> Cast(Coalesce(Value("01:00"), Value(x)), "time"),
+  cast_nullif    = x -> Cast(NullIf(Value(x), Value("01:00")), "time"),
+  cast_least     = x -> Cast(Least(Value(x), Value("01:00")), "time"),
+  cast_substring = x -> Cast(Value(SubString("a" * x, 2)), "time"),
+  lag_substring  = x -> Cast(Lag("note"; default = SubString("a" * x, 2), over = WindowOver(order_by = ["raceid"])), "time"),
+  cast_lag       = x -> Cast(Lag("note"; default = x, over = WindowOver(order_by = ["raceid"])), "time"),
+)
+# Text PormG cannot check, or that is no time: a column, a computed text, an operand that is only compared.
+const SMT_TIME_TEXT_OPEN = (
+  column   = Cast("note", "time"),
+  computed = Cast(Cast(Value("23:59:59.9999995"), "text"), "time"),
+  compared = Cast(NullIf(Value("01:00"), Value("23:59:59.9999995")), "time"),
+  as_text  = Cast(Value("23:59:59.9999995"), "text"),
+)
+
+# What: a time written as text inside an expression that declares a time, in an `update`, a projection and a filter.
+# Expected: PostgreSQL and MySQL refuse the finer text with the error a `Time` gets; an exact text, and text only the
+#   server knows, build on every engine; SQLite refuses nothing.
+# Why: `update("time" => Cast(Value("23:59:59.9999995"), "time"))` stored `24:00:00` on both servers.
+@testset "a finer time as text under a declared time is refused (#2005)" begin
+  # MySQL's and PostgreSQL's cast of a value; SQLite has no time to cast to, so its refusal of the cast is its own.
+  positions = (
+    update = e -> (q = SMT_R.objects; q.filter("raceid" => 1); q.update("time" => e; show_query = :dict)),
+    values = e -> inspect_query(SMT_R.objects.values("v" => e)),
+    filter = e -> inspect_query(SMT_R.objects.filter(F("time") == e)),
+  )
+  for (pos, run) in pairs(positions), (name, e) in pairs(SMT_TIME_TEXT)
+    pos === :filter && name in (:cast_lag, :lag_substring) && continue   # no window function in a WHERE, on any engine
+    for engine in (:pg, :my)
+      r = smt_run(engine, () -> run(e("23:59:59.9999995")))
+      @test (engine, pos, name, smt_refused(r, engine)) == (engine, pos, name, true)
+      @test (engine, pos, name, smt_run(engine, () -> run(e("10:20:30.123456000"))).error) == (engine, pos, name, nothing)
+    end
+    # SQLite answers the finer text exactly as it answers the exact one.
+    sl = map(x -> smt_run(:sl, () -> run(e(x))).error, ("23:59:59.9999995", "10:20:30.123456"))
+    @test (pos, name, sl[1]) == (pos, name, sl[2])
+  end
+  # Spellings PormG's time parser refuses, which no formatter reads here: the digits past the sixth decide.
+  for text in ("23:59:59.9999999999", " 23:59:59.9999995", "23:59:59.9999995 ", "23:59:59.9999995Z", "11:59:59.9999995 PM",
+               "2009-03-29 23:59:59.9999995", "23:59:59,9999995"), engine in (:pg, :my), name in (:cast, :coalesce)
+    @test (engine, name, text, smt_refused(smt_run(engine, () -> positions.values(SMT_TIME_TEXT[name](text))), engine)) ==
+          (engine, name, text, true)
+  end
+  for text in ("23:59:59.1234560000", "11:59 PM", "10:20:30.123456Z"), engine in (:pg, :my)
+    @test (engine, text, smt_run(engine, () -> positions.values(Cast(Value(text), "time"))).error) == (engine, text, nothing)
+  end
+  # `time(3)` names its own precision, so the server rounds to it as asked; the literal is still whole microseconds.
+  for engine in (:pg, :my)
+    @test smt_run(engine, () -> positions.values(Cast(Value("10:20:30.1239"), "time(3)"))).error === nothing
+    @test smt_refused(smt_run(engine, () -> positions.values(Cast(Value("10:20:30.1234567"), "time(3)"))), engine)
+  end
+  for engine in (:pg, :my), (name, e) in pairs(SMT_TIME_TEXT_OPEN)
+    @test (engine, name, smt_run(engine, () -> positions.values(e)).error) == (engine, name, nothing)
   end
 end
 

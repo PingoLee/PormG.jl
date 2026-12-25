@@ -743,7 +743,7 @@ function _order_by!(q::SQLObject, values::NTuple{N,Union{AbstractString,SQLTypeO
   return q
 end
 function _order_by!(q::SQLObject, values)
-  throw(QueryBuildError("Invalid order_by() argument: a $(typeof(values)) — use field-name Strings (\"-field\" for DESC), CTE(\"name\", \"path\"; desc = true) or Joined(\"alias\", \"column\"; desc = true) references, or SQLTypeOrder values."))
+  throw(QueryBuildError("Invalid order_by() argument: a $(typeof(values)) — use field-name Strings (\"-field\" for DESC), CTE(\"name\", \"path\"; desc = true) or Joined(\"alias\", \"column\"; desc = true) references, or SQLOrder(\"field\"; orientation = \"DESC\", nulls = :last) terms (`using PormG.QueryBuilder: SQLOrder`)."))
 end
 
 

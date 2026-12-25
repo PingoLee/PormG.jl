@@ -37,7 +37,7 @@ whole fluent-API reference; `?query.filter` cannot, because the methods are synt
 | :--- | :--- |
 | `.filter(pairs..., Q(...), F(...) == F(...))` | `WHERE`, ANDed; accumulates |
 | `.values("field", "alias" => expr, ...)` | Projection. `"*"` = every column of the main table |
-| `.order_by("field", "-field")` | Sort; `-` = descending |
+| `.order_by("field", "-field")` | Sort; `-` = descending. NULLs: see [Where NULLs land](#where-nulls-land) |
 | `.limit(n)` / `.offset(n)` / `.page(limit, offset)` | Paging (positional `Integer`s only) |
 | `.distinct()` | `SELECT DISTINCT` |
 | `.db("key")` | Run on another configured connection |
@@ -45,6 +45,27 @@ whole fluent-API reference; `?query.filter` cannot, because the methods are synt
 | `.cjoin(...)` / `.cjoin_on(...)` / `.with(...)` | Custom joins and CTEs — see [`advanced.md`](advanced.md) |
 | `.select_for_update(; nowait, skip_locked)` | Row lock — see [`writing.md`](writing.md) |
 | `.copy()` | Deep copy of the handler |
+
+### Where NULLs land
+
+NULL sorts as the largest value on every engine: `order_by("number")` puts the NULLs last, and `order_by("-number")` puts them
+**first**. For a ranking from the highest value down with the empty rows at the end, say so with an `SQLOrder` term. Do not order by
+a `Coalesce` to a made-up number.
+
+```julia
+using PormG.QueryBuilder: SQLOrder   # public, not exported
+
+M.Driver.objects.
+    values("surname", "number").
+    order_by(SQLOrder("number"; orientation = "DESC", nulls = :last), "surname").
+    list()
+```
+
+- `nulls` is `:first` or `:last`; `orientation` is `"ASC"` (the default) or `"DESC"`. A `-` inside the name is refused.
+- In `order_by` it takes a `values()` alias too (a window does not), which is the way to sort by an expression: `values("driverid", "best" => Max("points"))` and then
+  `order_by(SQLOrder("best"; orientation = "DESC", nulls = :last))`.
+- A **window's** `order_by` is not normalized: its NULLs follow each engine's own default. Pass an `SQLOrder` with `nulls` there
+  when the column can be NULL.
 
 ### Terminal methods
 

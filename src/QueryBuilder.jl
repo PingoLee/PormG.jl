@@ -230,6 +230,8 @@ export validate_value  # #1239: the write path's per-field checks, for test doub
 # `public` silently vanishes from the API reference. `show_query`/`inspect_query`/`explain_query` are the sharp case:
 # exported from `PormG`, but defined here, so only this declaration keeps them on the page.
 public delete, list, save, earliest, latest, ObjectHandler, inspect_query, show_query, explain_query
+# An `order_by` term that says where NULLs land, and the column or expression it sorts by (#2015).
+public SQLOrder, SQLField
 
 # Foreign bindings whose docstrings live in this module's meta: the `.first()` / `.last()` terminals.
 # `public` works on an imported name (it marks the binding in THIS module), and does not touch `Base`.

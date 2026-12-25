@@ -1076,31 +1076,34 @@ M.Driver.objects.values("surname", "nationality").order_by("nationality").list()
 
 ### Overriding placement per term
 
-Pass a `SQLOrder` object with `nulls = :first` or `nulls = :last` to force placement independently
-of the sort direction:
+Pass an `SQLOrder` with `nulls = :first` or `nulls = :last` to force placement independently
+of the sort direction. A ranking from the highest value down usually wants the rows without a value at the end, where
+`order_by("-field")` puts them first:
 
 ```julia
-using PormG.QueryBuilder: SQLOrder, SQLField
+using PormG.QueryBuilder: SQLOrder
 
-# Ascending by nationality, but push NULL nationalities to the FRONT
-M.Driver.objects.values("surname", "nationality").order_by(
-    SQLOrder(SQLField("nationality", "nationality"); orientation = "ASC", nulls = :first)
+# The highest car number first, and the drivers who have none at the end
+M.Driver.objects.values("surname", "number").order_by(
+    SQLOrder("number"; orientation = "DESC", nulls = :last)
 ).list()
 ```
 
-`orientation` must be `"ASC"` or `"DESC"` (case-insensitive); any other value — including a
+`orientation` must be `"ASC"` or `"DESC"` (case-insensitive); any other text — including a
 user-supplied sort-direction string forwarded as-is — raises a `QueryBuildError` at construction
 instead of reaching the SQL.
 
 On SQLite builds older than 3.30.0 (which lack `NULLS FIRST/LAST` syntax), and on MySQL, PormG emits
-the portable `(field IS NULL)` sort prefix, so the placement is identical there too. When the term is
+the portable `(field IS NULL)` sort prefix, so the placement is identical there too. The exception is an expression that
+binds a value, such as `F("grid") * 2`: MySQL refuses to order by it, and that old SQLite sorts it with its own NULL placement.
+Give it a name in `values(...)` and order by the name. When the term is
 a projected name that a table in the query also has as a column, the prefix holds the projection's
 SQL rather than the name, which those engines would read as the column there.
 
 !!! note
-    `nulls` normalization and the `SQLOrder(...; nulls=…)` override apply to the query's top-level
-    `ORDER BY`. Ordering **inside** a window frame (`WindowOver(order_by=…)`) is not yet normalized —
-    its NULL placement still follows each backend's native default.
+    The default NULL placement above applies to the query's top-level `ORDER BY`. Ordering **inside** a
+    window (`WindowOver(order_by=…)`) is not normalized: it follows each engine's own default, unless the
+    entry is an `SQLOrder` with `nulls = :first` or `nulls = :last`.
 
 !!! note "Ordering a `distinct()` query"
     When a query uses `distinct()`, every `order_by(...)` column must be part of the

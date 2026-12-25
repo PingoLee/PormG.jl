@@ -819,7 +819,29 @@ SQLText(field::Any; _as::OptionalString=nothing) = SQLText(field, _as, nothing)
 SQLText(field::Any, _as::OptionalString) = SQLText(field, _as, nothing)
 
 
-# Return a field to sql query
+"""
+    SQLField(field, label)
+
+The column or expression an [`SQLOrder`](@ref) sorts by. A plain column needs none: write `SQLOrder("nationality")`. Use it to
+order by an expression.
+
+- `field`: a function or an `F` expression, such as `Max("points")` or `F("points") + F("grid")`; also a column name.
+- `label`: a name for the term, a `String`. With an expression, `ORDER BY` prints the expression and never the label.
+
+`order_by` on MySQL refuses an expression that binds a value (`F("grid") * 2`), with `BackendCapabilityError`: give it a name in
+`values(...)` and order by that name.
+
+```julia
+using PormG.QueryBuilder: SQLOrder, SQLField
+
+query = M.Result.objects
+query.values("constructorid__name", "best" => Max("points"))
+query.order_by(SQLOrder(SQLField(Max("points"), "best_first"); orientation = "DESC"))
+# ORDER BY MAX("Tb"."points") DESC NULLS FIRST
+```
+
+Its fields are internal: build it with the call above and read nothing from it.
+"""
 mutable struct SQLField <: SQLTypeField
   field::FieldPart
   _as::OptionalString
@@ -883,6 +905,28 @@ end
 # reversed term instead (`_invert_order`, execution_read.jl). With no second writer, the inner
 # constructor's whitelist below is the only place an orientation is ever set, which is what let
 # #540 delete the render-time re-validation in `get_order_query` and the hand-written `deepcopy`.
+"""
+    SQLOrder(field; orientation = "ASC", nulls = nothing)
+
+A term for `order_by(...)`, and for a window's `order_by`, that says where NULLs land.
+
+- `field`: a column name (`"number"`, or a path such as `"driverid__number"`), a `CTE` or `Joined` reference, or an [`SQLField`](@ref) around an expression. In `order_by`, also a name given in
+  `values(...)`; a window reads columns only. A leading `-` is refused: the direction goes in `orientation`.
+- `orientation`: `"ASC"` or `"DESC"`, in any case. Any other text raises `QueryBuildError`.
+- `nulls`: `:first` or `:last`. With `nothing`, `order_by` puts NULLs last ascending and first descending, on every engine. A
+  window's `order_by` follows each engine's own default instead. SQLite before 3.30 sorts an expression that binds a value with
+  its own NULL placement, whatever `nulls` says.
+
+```julia
+using PormG.QueryBuilder: SQLOrder
+
+# The highest car number first, and the drivers who have none at the end; `order_by("-number")` puts them first.
+M.Driver.objects.values("surname", "number").
+    order_by(SQLOrder("number"; orientation = "DESC", nulls = :last)).
+    list()
+# ORDER BY "number" DESC NULLS LAST
+```
+"""
 struct SQLOrder <: SQLTypeOrder
   # #533 — `SQLTypeField`, not `Union{SQLTypeField,String}`. The String member was admitted and never
   # handled: `get_order_query` read `._as` off it and raised a raw `FieldError` naming an internal

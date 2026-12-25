@@ -146,6 +146,54 @@ PormG.config["order_nulls_old_sl"] = PormG.Configuration.Settings(
   end
 
   # ─────────────────────────────────────────────────────────────────────────
+  # What: the public spelling for a plain column, `SQLOrder("nationality"; …)` (#2015), alone and beside a String term; and the
+  #   error for an argument `order_by` does not take.
+  # Expected SQL: `ORDER BY "Tb"."nationality" DESC NULLS LAST`, the same as with an `SQLField`. Both names are public; the error
+  #   names `SQLOrder`, not the abstract type behind it.
+  # Why: the guide's only way to say where NULLs land used two names an application was told not to use.
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "SQLOrder takes a plain column name, and is public (#2015)" begin
+    sql(terms...) = DriverNullsModel.objects.values("surname").order_by(terms...).list(show_query=:sql)
+    plain = sql(SQLOrder("nationality"; orientation="DESC", nulls=:last))
+    @test occursin("ORDER BY \"Tb\".\"nationality\" DESC NULLS LAST", plain)
+    @test plain == sql(SQLOrder(SQLField("nationality", "nationality"); orientation="DESC", nulls=:last))
+    @test occursin(r"DESC NULLS LAST,\s+\"surname\" ASC NULLS LAST", sql(SQLOrder("nationality"; orientation="DESC", nulls=:last), "surname"))
+    # The docstring's and the guide's example: a projected column is named as the projection names it.
+    named = DriverNullsModel.objects.values("surname", "nationality").
+      order_by(SQLOrder("nationality"; orientation="DESC", nulls=:last)).list(show_query=:sql)
+    @test occursin("ORDER BY \"nationality\" DESC NULLS LAST", named)
+    # A name given in `values()`, which is how the skill sorts by an expression.
+    best = DriverNullsModel.objects.values("nationality", "best" => PormG.Functions.Max("surname")).
+      order_by(SQLOrder("best"; orientation="DESC", nulls=:last)).list(show_query=:sql)
+    @test occursin("ORDER BY \"best\" DESC NULLS LAST", best)
+    # In a window the name is a column, never a `values()` alias, and `nulls` is honored.
+    window(name) = DriverNullsModel.objects.values("nat2" => "nationality", "rk" => PormG.Functions.Rank(
+      over = PormG.Functions.WindowOver(order_by = [SQLOrder(name; orientation="DESC", nulls=:last)]))).list(show_query=:sql)
+    @test occursin("OVER (ORDER BY \"Tb\".\"nationality\" DESC NULLS LAST)", window("nationality"))
+    @test_throws PormG.UnknownFieldError window("nat2")
+    @test Base.ispublic(PormG.QueryBuilder, :SQLOrder) && Base.ispublic(PormG.QueryBuilder, :SQLField)
+    @test !Base.isexported(PormG.QueryBuilder, :SQLOrder) && !Base.isexported(PormG.QueryBuilder, :SQLField)
+    e = try DriverNullsModel.objects.order_by(5); nothing catch err; err end
+    @test e isa PormG.QueryBuildError
+    @test occursin("SQLOrder(", PormG.error_message(e)) && !occursin("SQLTypeOrder", PormG.error_message(e))
+  end
+
+  # What: names that are no column, or that carry SQL, in each slot of the two public types a caller can fill with text.
+  # Expected: refused with a PormG error, or never printed (`_as`, the label).
+  # Why: they are public now, so an application may forward a user's sort column to them.
+  @testset "no text given to SQLOrder reaches the SQL unchecked (#2015)" begin
+    bad = "nationality\"; DROP TABLE driver; --"
+    sql(term) = DriverNullsModel.objects.values("surname").order_by(term).list(show_query=:sql)
+    refused(f) = try f(); false catch e; e isa PormGError || rethrow(); true end
+    @test refused(() -> sql(SQLOrder(bad)))
+    @test refused(() -> sql(SQLOrder(SQLField(bad, "x"))))
+    @test refused(() -> sql(SQLOrder("nationality"; orientation="ASC; DROP TABLE driver")))
+    @test refused(() -> sql(SQLOrder("nationality"; nulls=Symbol("last; DROP TABLE driver"))))
+    @test !occursin("DROP", sql(SQLOrder("nationality"; _as=bad)))
+    @test !occursin("DROP", sql(SQLOrder(SQLField("nationality", bad))))
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
   # #1130: below 3.30 an alias that a FROM column also names is keyed on the projection. Inside an
   # expression SQLite reads a name as a FROM column before a result alias (#894), so the key
   # `("nationality" IS NULL)` over `values("nationality" => "surname")` tested the nationality column

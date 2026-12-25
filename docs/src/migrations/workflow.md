@@ -92,6 +92,10 @@ This shows the SQL statements that will be executed and detects any destructive 
 any [lossy column change](#Lossy-Column-Changes) — with, for a change that would fail on existing
 rows, how many rows it would fail on.
 
+When nothing is pending, the result is empty and prints `Nothing pending`: `total_statements(result)` is 0, `result.statements` has no
+entry and `is_destructive(result)` is `false`. So `makemigrations`, `dry_run`, `migrate` can run in a script on every deploy, also
+on a database that is up to date, where `migrate` returns `:nothing_pending`.
+
 `dry_run()` only **reads**: it parses the plan file and never executes it, even though it is
 written in Julia syntax, and all it asks the database is about a lossy column change the plan
 records: whether the column still exists, and how many rows would fail. A table or index name from the database that happens to contain `$(…)`

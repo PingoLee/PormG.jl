@@ -63,6 +63,50 @@ function _mo737_sqlite_project(f, tag::String)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# What: `makemigrations`, `dry_run`, `migrate` in that order, twice, as a deploy script runs them (#2014); then `dry_run` with
+#   no plan file, with a plan of no statements, and with a plan that does not parse.
+# Expected: the second `dry_run` returns an empty `DryRunResult` and prints `Nothing pending`; only the corrupt plan raises
+#   `InvalidMigrationError`. Expected SQL: none from an empty result.
+# Why: `dry_run` raised on an up-to-date database with the type a corrupt plan raises, so the documented order worked once.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "dry_run is empty when nothing is pending (#2014)" begin
+    _mo737_sqlite_project("dry2014") do pool, settings, models_path
+        _mo737_write_models(models_path)
+        PormG.config["dry2014"] = settings
+        try
+            counts = Int[]
+            outcomes = Symbol[]
+            for _ in 1:2
+                _mo737_quiet() do
+                    Migrations.makemigrations(pool, settings; path = models_path, interactive = false)
+                end
+                push!(counts, Migrations.total_statements(Migrations.dry_run(pool, settings)))
+                push!(outcomes, _mo737_quiet(() -> Migrations.migrate(pool, settings; interactive = false)).outcome)
+            end
+            @test counts[1] > 0 && counts[2] == 0
+            @test outcomes == [:applied, :nothing_pending]
+
+            plan = Migrations._pending_plan_path(settings)
+            @test !isfile(plan)
+            none = Migrations.dry_run(pool, settings)
+            @test isempty(none.statements) && isempty(none.lossy_alters) && isempty(none.data_steps)
+            @test !Migrations.is_destructive(none)
+            @test occursin("Nothing pending", sprint(show, none)) && !occursin("Safe", sprint(show, none))
+
+            write(plan, "module pending_migrations\nend\n")
+            empty = Migrations.dry_run(pool, settings)
+            @test isempty(empty.statements) && empty.checksum == none.checksum
+            @test occursin("Nothing pending", sprint(show, empty))
+
+            write(plan, "module pending_migrations\nthis is not a plan")
+            @test_throws InvalidMigrationError Migrations.dry_run(pool, settings)
+        finally
+            delete!(PormG.config, "dry2014")
+        end
+    end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # MigrationResult: the contract a boot script branches on
 # Five outcomes, and a typo is refused at construction rather than becoming a sixth. `version` is a
 # `String` or `nothing`, never a `SubString` that happens to print the same.

@@ -1,6 +1,6 @@
 # Isolated PostgreSQL fixture for the migration edge-case suite (issue #36).
 #
-# Credential-free by design: host/username/password are left blank and hydrated
+# Credential-free by design: host/port/username/password are left blank and hydrated
 # IN-MEMORY at runtime from the selected integration DB (see hydrate_postgres_settings!
 # in test/integration/common_migration_setup.jl). The tracked file is NEVER rewritten,
 # so no secrets ever land in git. NEVER commit real credentials here.
@@ -15,7 +15,7 @@ dev:
   host: ~
   username: ~
   password: ~
-  port: 5432
+  port: ~
   config:
     time_zone: "UTC"
     change_db: true
@@ -27,7 +27,7 @@ test:
   host: ~
   username: ~
   password: ~
-  port: 5432
+  port: ~
   config:
     time_zone: "UTC"
     change_db: true
@@ -39,7 +39,7 @@ prod:
   host: ~
   username: ~
   password: ~
-  port: 5432
+  port: ~
   config:
     time_zone: "UTC"
     change_db: true

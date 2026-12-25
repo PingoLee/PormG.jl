@@ -319,6 +319,41 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# What: a step that writes one driver, then catches the error of an `INSERT OR ROLLBACK`, which makes SQLite roll the whole
+#   transaction back; then the same step without the bad statement.
+# Expected: `TransactionError`, no record and no row; the second call answers `:applied`. Expected SQL: no INSERT into
+#   `pormg_migrations_data` from the first call. A write after the error is stored on its own, as the message says.
+# Why: the record was written in autocommit, the COMMIT raised "no transaction is active", and the next call answered
+#   `:already_applied`, so the step's writes were lost and it never ran again.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "run_once does not record a step whose transaction SQLite rolled back" begin
+    _de740_project("db740r") do pool, settings, models_path, pending
+        fetch(pool, "CREATE TABLE driver740 (code TEXT PRIMARY KEY);")
+        fetch(pool, "INSERT INTO driver740 VALUES ('SEN');")
+        swallow(conn) = begin
+            fetch(conn, "INSERT INTO driver740 VALUES ('PRO');")
+            try
+                fetch(conn, "INSERT OR ROLLBACK INTO driver740 VALUES ('SEN');")
+            catch e
+                e isa PormG.IntegrityError || rethrow()
+            end
+            fetch(conn, "INSERT INTO driver740 VALUES ('HAM');")   # after the rollback: stored on its own
+        end
+        e = _de740_raised(() -> _de740_quiet(() -> Migrations.run_once(swallow, pool, settings, "codes")))
+        @test e isa PormG.TransactionError && occursin("no longer open", PormG.error_message(e))
+        @test _de740_rows(pool, "SELECT code FROM driver740 ORDER BY code;").code == ["HAM", "SEN"]
+        @test isempty(_de740_rows(pool, "SELECT name FROM pormg_migrations_data;").name)
+        fixed(conn) = fetch(conn, "INSERT INTO driver740 VALUES ('PRO');")
+        @test Migrations.run_once(fixed, pool, settings, "codes") === :applied
+        @test _de740_rows(pool, "SELECT code FROM driver740 ORDER BY code;").code == ["HAM", "PRO", "SEN"]
+        # A step that ends the transaction itself is refused the same way, and not recorded.
+        e = _de740_raised(() -> _de740_quiet(() -> Migrations.run_once(conn -> fetch(conn, "COMMIT;"), pool, settings, "by hand")))
+        @test e isa PormG.TransactionError
+        @test _de740_rows(pool, "SELECT name FROM pormg_migrations_data;").name == ["codes"]
+    end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # run_once(transaction = false): recorded after the block, nothing recorded on a throw
 # For what cannot run in a transaction (CREATE INDEX CONCURRENTLY on PostgreSQL). The block's own
 # work is not undone by a later throw — which is why such a step has to be safe to re-run — but it

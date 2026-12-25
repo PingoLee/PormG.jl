@@ -138,6 +138,7 @@ const PINNED_NAMES = _NamePin[
   (name = "SQLite.C.sqlite3_result_error_nomem", status = :internal,  reader = "_pormg_udf_error"),
   (name = "SQLite.C.sqlite3_interrupt",         status = :internal,   reader = "PormG.backend_cancel_query!"),
   (name = "SQLite.C.sqlite3_libversion_number", status = :internal,   reader = "PormG.backend_sqlite_version"),
+  (name = "SQLite.C.sqlite3_get_autocommit",    status = :internal,   reader = "PormG.backend_transaction_gone"),
   # #1605: the typed read steps the statement and reads each cell by its storage class, as SQLite.jl's
   # own non-strict `getvalue` does (1.6.1 through 1.11 read them the same way).
   (name = "SQLite.C.SQLITE_NULL",               status = :internal,   reader = "_sqlite_cell"),

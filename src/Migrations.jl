@@ -25,6 +25,8 @@ import PormG.ConnectionPool: acquire_connection, _assert_foreign_keys_suspended
 import PormG.ConnectionPool: run_in_transaction, _refuse_ended_transaction   # #740: `run_once`'s transactional step
 import PormG.Configuration
 import PormG.Configuration: get_settings
+import PormG.Configuration: transaction_connection_for   # `run_once` asks whether SQLite still has the step's transaction
+import PormG: backend_transaction_gone
 using Logging
 
 import PormG: @pormg_debug

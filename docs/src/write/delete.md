@@ -30,6 +30,10 @@ The function returns a tuple containing the total count of deleted rows and a di
 (1, Dict{String, Integer}("just_a_test_deletion" => 1))
 ```
 
+The link rows of a [`ManyToManyField`](../many_to_many.md) are removed with the row, but those of an automatic link table are not
+counted: the database's `ON DELETE CASCADE` removes them. Deleting a driver with two sponsors returns
+`(1, Dict("driver" => 1))`. With an explicit `through` model the link rows are counted, as any other child table's are.
+
 ### Deleting a Fetched Row
 
 A `PormGRow` you already have in hand — from `get()`, `first()`, `last()`, or `list()` — can delete itself with `row.delete()`. It is located by its primary key and routed through the **same** deletion collector as `query.delete()`, so cascade / `on_delete` handling is identical. It returns the same `(total, per-table counts)` tuple.

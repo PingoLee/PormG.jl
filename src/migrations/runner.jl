@@ -4263,7 +4263,10 @@ beside it.
   at once and two instances cannot both run one step. SQLite has no such lock; there the transactional
   step checks its record inside its `BEGIN IMMEDIATE` transaction, which no other process can share.
 - **`transaction = true`** (default): the step and its record commit together. If `f` throws, both
-  roll back, nothing is recorded, the error propagates, and the next call runs the step again. On
+  roll back, nothing is recorded, the error propagates, and the next call runs the step again. Let a
+  database error leave `f`: SQLite rolls the whole transaction back on a few of them (a full disk,
+  `INSERT OR ROLLBACK`), and a step that caught one, or that left the transaction closed with its own `COMMIT`, raises
+  `TransactionError` and is not recorded. What it wrote after that point is stored, and what it committed itself. On
   MySQL a DDL statement inside `f` commits the transaction implicitly, so the writes before it stay
   and the step is no longer one unit: keep a MySQL data step to writes.
 - **`transaction = false`**: for what cannot run inside a transaction — PostgreSQL's
@@ -4344,6 +4347,14 @@ function _run_once_locked(f::Function, connection::PormGSQLite, settings::PormGS
     ran = run_in_transaction(connection) do
       _data_step_recorded(connection, step) && return false
       f(connection)
+      # A few errors make SQLite roll the transaction back by itself. When `f` caught one, the record would be written in
+      # autocommit: the step's writes were lost, the `COMMIT` failed, and the next call answered `:already_applied`. A step
+      # that sent its own `COMMIT` looks the same from here, so the message covers both.
+      backend_transaction_gone(connection, transaction_connection_for(connection)) && throw(TransactionError(
+        "run_once($(repr(step))): the step's transaction is no longer open. SQLite rolled it back after an error the step " *
+        "caught, or the step ended it itself. The step is not recorded, so the next call runs it again. What it wrote after " *
+        "that point is stored, and after its own COMMIT what it wrote before it too: check the table first. Let a database " *
+        "error leave the step, and send no COMMIT in it."))
       _record_data_step(connection, step, true)
       return true
     end

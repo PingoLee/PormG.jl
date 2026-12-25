@@ -62,3 +62,49 @@ using Dates
     scope().delete()
   end
 end
+
+# What: each writer into the two positive fields with a value that is no integer, on a scratch table, then with integers in the
+#   other types a caller has (text, `Decimal`).
+# Expected: `InvalidValueError`, kind `:type`, no SQL, and the row as it was; the integers stored as they are. A negative one
+#   is `:range`.
+# Why: the fields checked the range alone. SQLite stored 12.5 in an integer column, MySQL stored 13, and PostgreSQL raised a
+#   `StatementError`.
+@testset "the positive integer fields take integers only on $(adapter_name)" begin
+  stint = Models.Model("integer_range_stint", id = Models.IDField(), grid = Models.PositiveSmallIntegerField(null = true),
+                       laps = Models.PositiveIntegerField(null = true))
+  stint.connect_key = PORMG_DB_FOLDER
+  drop() = PormG.fetch(PormG.config[PORMG_DB_FOLDER], "DROP TABLE IF EXISTS integer_range_stint")
+  drop()
+  try
+    @test PormG.Migrations.ensure_table!(stint, PORMG_DB_FOLDER; force = true) === :created
+    stint.objects.create("id" => 1, "grid" => 3, "laps" => 58)
+    one(field) = stint.objects.filter("id" => 1).values(field).get()[Symbol(field)]
+    kind(f) = try f(); :written catch e; e isa PormG.InvalidValueError ? e.kind : typeof(e) end
+    for field in ("grid", "laps")
+      held = one(field)
+      writers = Dict{Symbol, Function}(
+        :create => x -> stint.objects.create("id" => 2, field => x),
+        :update => x -> stint.objects.filter("id" => 1).update(field => x),
+        :save => x -> (r = stint.objects.filter("id" => 1).get(); setproperty!(r, Symbol(field), x); r.save()),
+        :get_or_create => x -> stint.objects.get_or_create("id" => 2; defaults = Dict{String, Any}(field => x)),
+        :update_or_create => x -> stint.objects.update_or_create("id" => 1; defaults = Dict{String, Any}(field => x)),
+        :bulk_insert => x -> PormG.bulk_insert(stint.objects, DataFrame("id" => [2], field => [x])),
+        :bulk_update => x -> PormG.bulk_update(stint.objects, DataFrame("id" => [1], field => [x]); columns = [field], match_on = ["id"]))
+      PormG.Kernel._supports(PormG.config[PORMG_DB_FOLDER].connections, :copy) &&
+        (writers[:bulk_copy] = x -> PormG.bulk_copy(stint.objects, DataFrame("id" => [2], field => [x])))
+      for (name, write) in writers, (x, want) in ((true, :type), (12.0, :type), (12.5, :type), ("1e3", :type),
+                                                  (parse(PormG.Decimals.Decimal, "2.5"), :type), (Date(2009, 3, 29), :type), (-1, :range))
+        @test (name, field, x, kind(() -> write(x))) == (name, field, x, want)
+      end
+      @test stint.objects.count() == 1 && one(field) == held
+      for (x, stored) in (("12", 12), (PormG.Decimals.Decimal(13), 13), (Int32(14), 14))
+        writers[:update](x)
+        @test one(field) == stored
+        writers[:bulk_update](x)
+        @test one(field) == stored
+      end
+    end
+  finally
+    drop()
+  end
+end

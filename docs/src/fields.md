@@ -914,6 +914,10 @@ same with their own range:
 | `PositiveSmallIntegerField` | 0 to 32,767 |
 | `BigIntegerField`, `IDField`, `ForeignKey`, `OneToOneField` | 64 bits |
 
+All of them take an integer, integer text (`"12"`) or an integer-valued `Decimal`. A `Bool`, a float (`12.0` too), a fraction,
+`"1e3"`, a date or a `Symbol` raises `InvalidValueError`, kind `:type`. `Int(x)` converts a `Bool` or a whole float; round a
+fraction first.
+
 SQLite's own `INTEGER` holds 64 bits in all of them, so a SQLite table filled by another program, or by PormG before this
 check, can hold a wider value. It still reads. To write one, declare a `BigIntegerField`, which is the same column there.
 On SQLite, `inspectdb` reads a column declared `BIGINT` or `INT8` as a `BigIntegerField`, and one declared `INTEGER` or `INT` as an

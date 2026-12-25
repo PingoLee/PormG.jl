@@ -36,13 +36,9 @@ end
                                    suggestion::Union{Nothing, String}) =
     _validation_error(operation, model, field, "the value could not be formatted ($(typeof(e)))"; suggestion=suggestion)
 
+# `"SMALLINT"` is `PositiveSmallIntegerField` and `"INTEGER UNSIGNED"` is `PositiveIntegerField`.
 function _is_integer_field(f_meta)::Bool
-    return getproperty(f_meta, :type) in ("INTEGER", "BIGINT")
-end
-
-# `PositiveSmallIntegerField` and `PositiveIntegerField`.
-function _is_positive_integer_field(f_meta)::Bool
-    return getproperty(f_meta, :type) in ("SMALLINT", "INTEGER UNSIGNED")
+    return getproperty(f_meta, :type) in ("INTEGER", "BIGINT", "SMALLINT", "INTEGER UNSIGNED")
 end
 
 # The integers a field's column holds, by the type tag the DDL is rendered from, and what to declare for a value
@@ -141,7 +137,6 @@ end
   _VC_NETWORK
   _VC_BINARY
   _VC_ARRAY
-  _VC_POSITIVE_INTEGER
 end
 function _value_check(f_meta)::_ValueCheck
   _is_integer_field(f_meta) && return _VC_INTEGER
@@ -158,7 +153,6 @@ function _value_check(f_meta)::_ValueCheck
   _is_network_field(f_meta) && return _VC_NETWORK
   _is_binary_field(f_meta) && return _VC_BINARY
   _is_array_field(f_meta) && return _VC_ARRAY
-  _is_positive_integer_field(f_meta) && return _VC_POSITIVE_INTEGER
   return _VC_NONE
 end
 
@@ -335,7 +329,7 @@ _integer_range_error(model::PormGModel, field::String, f_meta, lo::Int64, hi::In
 # the filter and the INSERT keep their own refusals for the rest.
 @noinline function _refuse_lookup_out_of_range(model::PormGModel, field::String, @nospecialize(value))::Nothing
     f_meta = model.fields[field]
-    _value_check(f_meta) in (_VC_INTEGER, _VC_POSITIVE_INTEGER) || return nothing
+    _value_check(f_meta) === _VC_INTEGER || return nothing
     lo, hi = _integer_range(f_meta)
     _outside_range_at(value, lo, hi) && _integer_range_error(model, field, f_meta, lo, hi, "get_or_create")
     return nothing
@@ -988,8 +982,6 @@ function _validate_field_value(model::PormGModel, field::String, f_meta, check::
     #    #1859: the arm is the column's check, decided once (`_value_check`), in the order these predicates had.
     if check === _VC_INTEGER
         _integer_past_int64(value) || _validate_integer_value(model, field, value, operation)
-        _validate_integer_range(model, field, f_meta, value, operation)
-    elseif check === _VC_POSITIVE_INTEGER
         _validate_integer_range(model, field, f_meta, value, operation)
     elseif check === _VC_DECIMAL
         _validate_decimal_value(model, field, value, operation)

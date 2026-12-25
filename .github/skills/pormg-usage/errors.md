@@ -135,6 +135,7 @@ end
 | `delete` of a `PROTECT`-referenced row | `ProtectedError` |
 | any write on a `change_data: false` connection | `WritesDisabledError` |
 | `create` with `null` on a non-null field | `InvalidValueError` (nothing sent) |
+| a write of a `Bool`, a float (`12.0` too) or a fraction to an integer field, the positive ones included | `InvalidValueError`, kind `:type` (`Int(x)` converts a `Bool` or a whole float; check a `DataFrame` column's `eltype`) |
 | any write of an integer outside the field's range (32 bits for `IntegerField`) | `InvalidValueError`, kind `:range` (nothing sent; the same on SQLite) |
 | a many-to-many `add`/`set` with `nothing`, `missing` or an unsaved row | `InvalidValueError` (nothing sent) |
 | constraint violation on insert/update | `IntegrityError` |

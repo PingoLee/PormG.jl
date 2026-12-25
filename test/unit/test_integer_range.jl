@@ -14,6 +14,7 @@
 # ==============================================================================
 
 using Test
+using Dates
 using DataFrames
 using PormG
 using PormG: InvalidValueError, FieldValidationError, validate_value
@@ -103,24 +104,32 @@ end
   @test !occursin(string(2^40), text("points", 2^40)) && !occursin("100000", text("grid", 100_000))
 end
 
-# What: values of the positive fields that are no integers, and NULL. Expected: what they did before: only the range is
-#   checked there, so a number inside it is written and one outside it is refused, a boolean and NULL pass.
-# Why: these two fields take no integer *type* check; this pins that the range check did not add one.
-@testset "the positive fields gain the range check alone" begin
+# What: each writer with values of every kind a caller passes, in the two positive fields and in `IntegerField`.
+# Expected: the positive fields accept and refuse what `IntegerField` does, with the same `kind`: an integer, integer text and an
+#   integer-valued `Decimal` are written; a boolean, a float, a fraction, scientific notation, a date and a symbol are `:type`.
+#   A number that is an integer below 0 or past the field's end is `:range`. NULL passes.
+# Why: the two fields checked the range alone, so `true` was stored as 1 and `12.5` was rounded by one engine and stored as it
+#   is by another, and a `Date` or a `Symbol` raised a `MethodError` that named no field.
+@testset "the positive fields check the type as IntegerField does" begin
   D = PormG.Decimals.Decimal
-  for engine in keys(IR_ENGINES)
+  dec(s) = parse(D, s)
+  outcome(write, f, x) = (e = ir_error(() -> write(f, x)); e === nothing ? :accepted : (@test(e isa InvalidValueError && e.field == f); e.kind))
+  accepted = (0, 12, Int32(12), UInt8(12), big(12), "12", " 12 ", SubString("123", 1, 2), D(12), dec("12.0"), D(0), nothing, missing)
+  wrong_type = (true, false, 12.0, 12.5, 12.0f0, NaN, Inf, -Inf, 1.0e5, 1.0e10, "12.0", "1e3", "1e6", "0x10", "abc", "", dec("2.5"), dec("-0.5"),
+                dec("40000.5"), 3//1, Dates.Date(2009, 3, 29), :VER, '5')
+  for engine in keys(IR_ENGINES), (writer, write) in pairs(IR_WRITERS)
     ir_use(engine)
-    for x in (12.0, "12", D(12), parse(D, "2.5"), parse(D, "0.5"), D(0), true, nothing, missing)
-      @test (engine, x, ir_error(() -> IR_WRITERS.create("grid", x))) === (engine, x, nothing)
+    for (values, want) in ((accepted, :accepted), (wrong_type, :type)), x in values, f in ("points", "grid", "laps")
+      @test (engine, writer, f, x, outcome(write, f, x)) === (engine, writer, f, x, want)
     end
-    for x in (1.0e5, -1, "-1", "1e6", D(100_000), D(10)^20, D(-10)^21, D(0, 5, typemax(Int)), parse(D, "40000.5"), parse(D, "-0.5"), Inf, -Inf)
-      e = ir_error(() -> IR_WRITERS.create("grid", x))
-      @test (engine, x, e isa InvalidValueError && e.kind === :range) == (engine, x, true)
+    # An integer the field does not hold stays `:range`, in the type it was given.
+    for (f, past) in (("grid", 32768), ("laps", 2147483648)), x in (-1, "-1", D(-1), past, string(past), D(past), D(10)^20, D(-10)^21, big(2)^70)
+      @test (engine, writer, f, x, outcome(write, f, x)) == (engine, writer, f, x, :range)
     end
   end
 end
 
-# What: an integer-valued `Decimal` past 64 bits, and a fractional one, in the two fields that check the type as well.
+# What: an integer-valued `Decimal` past 64 bits, and a fractional one, in the two fields with a negative side.
 # Expected: `:range` for the first, as the same number gets as a `BigInt` or as text; `:type` for the second.
 @testset "a Decimal past 64 bits is out of range, a fraction is a wrong type" begin
   D = PormG.Decimals.Decimal

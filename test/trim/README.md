@@ -559,7 +559,7 @@ step	row	3 2009 Monaco Grand Prix 2009-05-24
 step	update	1 rows; round 7
 step	delete	1 rows; 1 left
 step	bulk	2 rows; 2 read back
-step	bulk_refused	InvalidValueError: Error in bulk_insert, row 2 for model race, field `date`: The date is invalid: it is not a calendar date in the format YYYY-MM-DD (from column date).
+step	bulk_refused	InvalidValueError: Error in bulk_insert, row 2 for model race, field `date`: The date is invalid: it is not a calendar date in the format YYYY-MM-DD (from column date). Suggested fix: pass a Date, DateTime, ZonedDateTime, or a YYYY-MM-DD string
 step	bulk_refused	0 rows written; 1 Monaco races
 step	bulk_update	2 rows; rounds 7, 8
 step	update_or_create	first created true; second created false; round 7

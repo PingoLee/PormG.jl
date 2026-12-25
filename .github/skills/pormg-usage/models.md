@@ -8,7 +8,8 @@ changing models, choosing a field type, or running migrations**. Full detail:
 
 ## Project setup
 
-`PormG.setup()` (first time only, interactive) writes `db/connection.yml` and `db/models.jl`.
+`PormG.setup()` (first time only, interactive) writes `db/connection.yml` and `db/models.jl`,
+with one database per environment (`f1`, `f1_test`, and the `prod` name asked last).
 
 **In a package or a service**, write this bootstrap by default. The module body only `include`s
 the models file. `__init__` loads the configuration, with an explicit `root` and `env`, and binds
@@ -202,7 +203,7 @@ unresolvable `ForeignKey`). Catch `DefinitionError` to get both.
 | `UUIDField()` | `UUID` / `TEXT` | `auto_add = true` generates one |
 | `GenericIPAddressField()` | `inet` / — | **PostgreSQL only** (SQLite: `BackendCapabilityError` at `makemigrations`). One host address, read as a `String`; `protocol` (`"both"`, `"IPv4"`, `"IPv6"`), `unpack_ipv4`; a `/prefix` is refused |
 | `CIDRField()` | `cidr` / — | **PostgreSQL only.** One network, always stored with its prefix; host bits set → `InvalidValueError` |
-| `IntegerField()` / `BigIntegerField()` | `INTEGER` / `BIGINT` | |
+| `IntegerField()` / `BigIntegerField()` | `INTEGER` / `BIGINT` | 32 / 64 bits on every engine, SQLite too: epoch milliseconds and external ids need `BigIntegerField` |
 | `FloatField()` | `DOUBLE PRECISION` / `REAL` | rejects `Inf`, `NaN` |
 | `DecimalField()` | `NUMERIC(p,s)` | `max_digits`, `decimal_places` |
 | `BooleanField()` | `BOOLEAN` | |

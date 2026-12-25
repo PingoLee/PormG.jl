@@ -603,10 +603,11 @@ while a transaction is open on another.
 back** (#2003), raised at the end of the outermost block. On PostgreSQL any failed statement does that, and none
 of the block's writes was kept. On MySQL a deadlock does, or a full lock table: the writes sent before it were not
 kept, and once PormG has seen that error, the next statement of the block and the end of a nested block raise this
-one too, instead of letting a statement commit by itself. `cause` holds the [`DatabaseError`](@ref) that made the
-server roll back, or `nothing` when PormG saw none: the deadlock on MySQL, and on PostgreSQL the last error before
+one too, instead of letting a statement commit by itself. SQLite does the same at a few errors: a full disk, an I/O error, a
+statement written `OR ROLLBACK`. `cause` holds the [`DatabaseError`](@ref) that made the
+server roll back, or `nothing` when PormG saw none: the error that ended the transaction on MySQL and SQLite, and on PostgreSQL the last error before
 the refusals (SQLSTATE `25P02`) that follow it. On PostgreSQL, put the statement that may fail in an `atomic` block
-of its own; on MySQL, let the deadlock leave the block and run the block again.
+of its own; on MySQL and SQLite, let such an error leave the block and run the block again.
 
 Not a [`DatabaseError`](@ref): the server's own error was the one the block caught. A deadlock or a
 forced rollback that is *not* caught leaves the block as an [`OperationalError`](@ref).

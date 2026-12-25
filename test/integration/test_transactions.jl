@@ -1066,6 +1066,24 @@ end
       @test read_only() == "done"
     end
 
+    # SQLite ends the whole transaction at a few errors, `INSERT OR ROLLBACK` among them (its own spelling, so raw SQL): the
+    # next ORM write is refused instead of being stored on its own, and nothing of the block is kept.
+    if by_engine(postgres = false, sqlite = true, mysql = false)
+      before, refused = names(), Ref{Any}(nothing)
+      err = try
+        PormG.run_in_transaction(PORMG_DB_FOLDER) do
+          row(6, "lost")
+          swallow(() -> PormG.fetch(pool, "INSERT OR ROLLBACK INTO just_a_test_deletion (id, name) VALUES ($(key), 'duplicate')"))
+          refused[] = try row(7, "stored alone"); nothing catch e; e end
+        end
+        nothing
+      catch e
+        e
+      end
+      @test err isa PormG.TransactionError && err.cause isa PormG.IntegrityError && refused[] isa PormG.TransactionError
+      @test names() == before
+    end
+
     # `without_foreign_keys` runs the caller's code in a transaction of its own, and gives the same answer.
     if requires(:deferred_foreign_keys)
       wfk() = PormG.without_foreign_keys(PORMG_DB_FOLDER) do

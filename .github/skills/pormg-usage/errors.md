@@ -113,9 +113,9 @@ end
 - Around `migrate()`, catch `DatabaseError` as well as `MigrationError`: a failing `ALTER` arrives
   as a `StatementError`, not re-wrapped.
 - Never swallow a database error inside `atomic`. PostgreSQL has discarded the whole block at any failed
-  statement, and MySQL at a deadlock: the outermost block raises `TransactionError` at its end, with the
-  swallowed error in `.cause`. On PostgreSQL, give a statement that may fail a nested `atomic` and catch
-  outside that one. On MySQL, let the deadlock leave the block. Do not retry a `TransactionError` as it is.
+  statement, MySQL at a deadlock, and SQLite at a full disk, an I/O error or a statement written `OR ROLLBACK`: the outermost
+  block raises `TransactionError` at its end, with the swallowed error in `.cause`. On PostgreSQL, give a statement that
+  may fail a nested `atomic` and catch outside that one. On MySQL and SQLite, let such an error leave the block. Do not retry a `TransactionError` as it is.
 - On `OperationalError` inside a transaction, retry the **whole transaction**, never one statement.
 - Outside a transaction, wrap a read you know is safe to run twice in `with_read_retry() do … end`:
   it runs the block again on `OperationalError` (once by default; `attempts`, `backoff` seconds),
@@ -140,7 +140,7 @@ end
 | constraint violation on insert/update | `IntegrityError` |
 | a PostgreSQL-only feature on SQLite | `BackendCapabilityError` |
 | `atomic(durable = true)` inside a transaction | `TransactionError` |
-| `run_once` on SQLite, for a step that caught an error that ended its transaction | `TransactionError` (not recorded; check the table before running it again) |
+| `run_once` on SQLite, for a step that sent its own `COMMIT` | `TransactionError` (not recorded; what it committed is stored, so check the table before running it again) |
 | pool exhausted / database unreachable | `PoolTimeoutError` / `PoolConnectError` |
 | `with_advisory_lock(...; wait = false)` while held | `OperationalError` |
 | `Configuration.load` with bad settings | `InvalidConfigurationError` |
@@ -154,7 +154,7 @@ end
 | `migrate` on a database that changed since `makemigrations` | `PormG.Migrations.PlanPreconditionError` (nothing applied; regenerate the plan) |
 | `makemigrations` over a pending plan holding `Data (pre)`/`Data (post)` steps | `InvalidMigrationError` (`migrate` the plan first) |
 | a plan label that looks like a data step but is misspelt (`Data (Pre):`) | `InvalidMigrationError` |
-| a block that swallowed a database error on PostgreSQL, or a deadlock on MySQL | `TransactionError` at the end of the block (on MySQL also at the next statement); the block's earlier writes were not kept, the error is in `.cause` |
+| a block that swallowed a database error on PostgreSQL, a deadlock on MySQL, or an error that ended the transaction on SQLite (a full disk, `INSERT OR ROLLBACK`) | `TransactionError` at the end of the block (on MySQL and SQLite also at the next statement); the block's earlier writes were not kept, the error is in `.cause` |
 | `run_once` inside an open transaction | `TransactionError` |
 
 ## Upgrading an app with old catch blocks

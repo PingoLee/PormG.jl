@@ -423,10 +423,20 @@ Base.showerror(io::IO, e::MissingConfigurationError) =
 # What the statements of one `run_in_transaction` block met on the server (#2003). Written only when a statement fails,
 # by whichever task awaited it, hence atomic.
 mutable struct _TransactionFailure
-  # The latest database error not undone by a savepoint: the one that discarded the transaction, when it was discarded.
+  # The latest database error not undone by a savepoint.
   @atomic cause::Union{Nothing, IntegrityError, OperationalError, StatementError}
-  @atomic ended::Bool   # the server ended the transaction at that error: a later statement would commit by itself
-  _TransactionFailure() = new(nothing, false)
+  # The error at which the engine ended the transaction, after which a later statement would commit by itself. Written once: it
+  # is both the mark and the reason, so no task sees one without the other.
+  @atomic ended_by::Union{Nothing, IntegrityError, OperationalError, StatementError}
+  _TransactionFailure() = new(nothing, nothing)
+end
+_has_ended(failure::_TransactionFailure)::Bool = (@atomic failure.ended_by) !== nothing
+_mark_ended!(failure::_TransactionFailure, err::Union{IntegrityError, OperationalError, StatementError}) =
+  (@atomicreplace failure.ended_by nothing => err; nothing)
+# What the block's `TransactionError` gives as its cause.
+function _failure_cause(failure::_TransactionFailure)
+  ended_by = @atomic failure.ended_by
+  return ended_by === nothing ? (@atomic failure.cause) : ended_by
 end
 
 """

@@ -450,7 +450,12 @@ q.filter("raceid" => 1)
       includes a block that only reads: it had no write to lose, and it raises all the same. A nested
       `atomic` that swallows the error inside itself raises `StatementError` at its own end instead.
     - **An error from the database, on SQLite and MySQL**: the failed statement alone is undone, and
-      the block **commits** the rest.
+      the block **commits** the rest. The next two entries are the exceptions.
+    - **An error that ends the transaction, on SQLite**: a full disk, an I/O error, or a statement written `OR ROLLBACK`
+      (`INSERT OR ROLLBACK …`) makes SQLite roll the whole transaction back at once, savepoints included. The writes sent before
+      it are lost. PormG refuses every later statement of the block with `TransactionError`, since it would commit by itself,
+      and the block raises the same error when it ends. Let the error leave the block, and run the whole block again. Unlike on
+      MySQL below, a statement another task of the block had already started is refused too.
     - **A deadlock, on MySQL** (error 1213, and 1206, a full lock table): MySQL rolls the whole transaction back at once, savepoints
       included. The writes sent before it are lost, and a statement sent after it would commit by
       itself, so PormG refuses it with `TransactionError`. The block raises the same error when
@@ -462,14 +467,14 @@ q.filter("raceid" => 1)
       only its own statement, unless the server runs with `innodb_rollback_on_timeout=ON` (off by
       default). PormG cannot see that setting's rollback, so do not swallow a 1205 on such a server.
 
-    The `cause` field of a `TransactionError` raised for either reason holds the error that made the
-    server roll back, as far as PormG saw it: the deadlock on MySQL, and on PostgreSQL the last error
+    The `cause` field of a `TransactionError` raised for any of these reasons holds the error that made the
+    database roll back, as far as PormG saw it: the one that ended the transaction on MySQL and SQLite, and on PostgreSQL the last error
     before the refusals (SQLSTATE `25P02`) that follow it. An error a nested `atomic` undid is not kept.
 
-    After a deadlock on MySQL, and after any failed statement on PostgreSQL, a cleanup statement in a
-    `finally` inside the block is refused too, and its error replaces the one that was leaving the
-    block, so keep such statements out of the `finally`. On MySQL the new error is a `TransactionError`
-    whose `cause` is the deadlock: a retry that depends on the error's type has to look there as well.
+    After a deadlock on MySQL, an error that ends the transaction on SQLite, and any failed statement on PostgreSQL, a cleanup
+    statement in a `finally` inside the block is refused too, and its error replaces the one that was leaving the
+    block, so keep such statements out of the `finally`. On MySQL and SQLite the new error is a `TransactionError`
+    whose `cause` is the first one: a retry that depends on the error's type has to look there as well.
     A session setting changed inside the block then stays on the pooled connection on MySQL
     (PostgreSQL undoes a `SET` when it rolls back). A block that must change one leases its own
     connection, runs the lifecycle by hand, and ends it with

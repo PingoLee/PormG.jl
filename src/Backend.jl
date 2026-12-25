@@ -446,7 +446,7 @@ that the next statement on the connection runs in autocommit? MySQL does on a de
 8.4) or a full lock table, 1206, and its `COMMIT` then succeeds with nothing to say about it (#2003).
 
 The default answers `false`. PostgreSQL's transaction stays open and aborted, which `backend_commit_rolled_back`
-reads at the `COMMIT`; SQLite's `COMMIT` raises when no transaction is open.
+reads at the `COMMIT`; SQLite's connection answers instead (`backend_transaction_gone`).
 """
 function backend_ended_transaction end
 backend_ended_transaction(::PormGBackend, @nospecialize(e)) = false
@@ -455,8 +455,9 @@ backend_ended_transaction(::PormGBackend, @nospecialize(e)) = false
     backend_transaction_gone(pool, conn) -> Bool
 
 Is the transaction PormG opened on `conn` no longer open? SQLite rolls the whole transaction back by itself on a few errors
-(a full disk, an I/O error, a statement written `OR ROLLBACK`), and the connection is then in autocommit, as after a `COMMIT` the caller sent by hand. `run_once` asks
-before it records a SQLite step whose code may have caught such an error.
+(a full disk, an I/O error, a statement written `OR ROLLBACK`), and the connection is then in autocommit, as after a `COMMIT` the
+caller sent by hand. The SQLite worker asks right after a statement of a block failed, and only then; `run_once` also asks before
+it records a SQLite step, which may have sent its own `COMMIT`.
 
 The default answers `false`. PostgreSQL keeps an aborted transaction open, and MySQL's case is read from the error
 (`backend_ended_transaction`).

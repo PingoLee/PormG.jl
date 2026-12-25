@@ -98,7 +98,7 @@ struct NetClosingError <: Exception end
   # `idle_validation` capability is ever pinged). PostgreSQL's parameter limit is core's for both drivers
   # (#1662): Postgres.jl binds the protocol's 65535, as libpq does, so it has no row and resolves to PormG.
   # `backend_ended_transaction` is MySQL's (#2003): PostgreSQL answers at the COMMIT, so core's `false` holds.
-  # `backend_transaction_gone` is SQLite's, for `run_once`: PostgreSQL keeps an aborted transaction open.
+  # `backend_transaction_gone` is SQLite's: PostgreSQL keeps an aborted transaction open.
   # `backend_execute_rows` (#1605) has core's fallback for every engine, the decode of
   # `backend_execute`'s materialized result, which is right for both PostgreSQL drivers. Only SQLite
   # adds a method, to decode without materializing; it never falls to LibPQ's marker-typed methods.

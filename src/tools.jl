@@ -233,7 +233,9 @@ end
     setup(path::String = DB_PATH; root = nothing)
 
 Interactively setup the `connection.yml` file for PormG.
-This will prompt for database adapter, name, and connection details. For PostgreSQL it also asks
+This will prompt for database adapter, name, and connection details. The adapter is answered with its
+number or its name, in any case, and an answer that is neither is asked again (#2012); for MySQL, copy the
+`connection.yml` in the documentation's *Using MySQL* instead. For PostgreSQL it also asks
 which driver opens the connections, LibPQ (the default) or Postgres. A typed answer is written as
 `postgres_driver:` into each environment block; an empty answer writes no key, and the driver is then
 chosen at load time (`PORMG_POSTGRES_DRIVER`, then LibPQ) (#1676).
@@ -267,12 +269,7 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     read_input() = String(strip(readline()))
     
     # 1. Adapter
-    print("Choose database adapter (1: PostgreSQL, 2: SQLite) [Default 1]: ")
-    adapter_choice = read_input()
-    adapter = "PostgreSQL"
-    if adapter_choice == "2"
-        adapter = "SQLite"
-    end
+    adapter = _ask_adapter(read_input)
 
     database = ""
     host = ""
@@ -364,6 +361,24 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     choice = lowercase(read_input())
     if isempty(choice) || choice == "y"
         install_ai_skills(skills_dir)
+    end
+end
+
+# #2012: the adapter `setup` writes: the number or the name, in any case, and PostgreSQL for an empty answer. Anything else
+# is asked again; it used to be taken as PostgreSQL without a word, `sqlite` included. MySQL is an adapter this wizard does not
+# write, so its name gets a pointer to its guide. At end of input `readline` returns "", the default, so a scripted run
+# cannot loop.
+function _ask_adapter(read_input::F)::String where {F}
+    while true
+        print("Choose database adapter (1: PostgreSQL, 2: SQLite) [Default 1]: ")
+        answer = lowercase(read_input())
+        (isempty(answer) || answer == "1" || answer == "postgresql") && return "PostgreSQL"
+        (answer == "2" || answer == "sqlite") && return "SQLite"
+        if answer == "mysql"
+            println("This wizard does not write a MySQL configuration. The documentation has the connection.yml to copy: " *
+                    "https://pingolee.github.io/PormG.jl/dev/configuration/connection_yml/#Using-MySQL")
+        end
+        println("Type 1 or PostgreSQL, 2 or SQLite, or press Enter for PostgreSQL.")
     end
 end
 

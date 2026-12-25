@@ -2552,8 +2552,9 @@ Base.@nospecializeinfer function _bulk_insert_frame(objct::SQLObjectHandler, mod
         catch e
           # #1866: a Ctrl-C leaves PormG bare (#1723), before the depuration pass and before any conversion.
           e isa InterruptException && rethrow()
+          e isa InvalidValueError && throw(_bulk_row_refusal(e, mapping, model, df, index))
           _depuration_values_bulk_insert(fields_df, mapping, model, df, index)
-          e isa PormGError && rethrow()   # keep the taxonomy type; a value refusal already names its row (the depuration pass above, or `_validate_bulk_cell` / `_format_bulk_cell`, #875)
+          e isa PormGError && rethrow()   # keep the taxonomy type; a value refusal was raised above, with its row (#875)
           throw(InvalidValueError("The row failed validation or formatting ($(typeof(e))).", :other;
                                   op = "bulk_insert", model = model.name, row = index))   # the type, never `$(e)`: its text can quote the value (#971)
         end
@@ -3153,6 +3154,50 @@ end
 end
 @noinline _depuration_format_other(@nospecialize(formatter), @nospecialize(value)) = Models.apply_formatter(formatter, value)
 
+# Where a cell's value came from, for a refusal. #335: `col_name` is PormG's own private fill column whenever the value was
+# auto-populated, and printing that name would point the caller at a column they never wrote.
+_bulk_cell_source(col_name::String)::String =
+  _is_injected_fill_column(col_name) ? "a PormG-supplied default/auto value" : "column $(col_name)"
+
+# A collection, or an SQL expression, as a cell the field's formatter threw on: the refusal every writer has for it (#716,
+# #1283), with its row, rather than "expected Int64, … got Tuple{Int64, Int64}".
+function _refuse_bulk_shape(model::PormGModel, field::String, @nospecialize(value), op::AbstractString, index::Integer)::Nothing
+  try
+    _refuse_collection(model.fields[field], field, value, op)
+    _refuse_expression_value(model, field, value, op)
+  catch refusal
+    refusal isa InvalidValueError && throw(_bulk_cell_error(refusal, op, model, field, index))
+    rethrow()
+  end
+  return nothing
+end
+
+# A cell's own refusal, as `_validate_bulk_cell` or `_format_bulk_cell` raised it. They run the checks `create` runs, in its
+# order, so the `kind` and the reason are `create`'s. The error pass below asks the bare formatter first, and its answer
+# replaced this one: text in an `IntegerField` was `:type` from `create` and `:format` from a bulk write. What the pass
+# added is kept: a value the formatter refuses too names where it came from.
+function _bulk_row_refusal(e::InvalidValueError, mapping::Dict{String, String}, model::PormGModel, df::_BulkFrame, index::Integer)
+  located = e.field
+  located === nothing && return e
+  field = String(first(eachsplit(located, '[')))   # an array's element is `lapsled[2]`
+  col_name = get(mapping, field, field)
+  (haskey(model.fields, field) && _has_bulk_column(df, col_name)) || return e
+  f_meta = model.fields[field]
+  value = _bulk_cell(_bulk_column(df, col_name), Int(index))
+  try
+    _depuration_format_at(f_meta.formatter, _written_value(f_meta, nothing, value))
+  catch err
+    (err isa InterruptException || err isa StackOverflowError) && rethrow()
+    _refuse_bulk_shape(model, field, value, something(e.op, "bulk_insert"), index)
+    cut = findfirst(" Suggested fix:", e.reason)   # `_validation_error`'s: the source belongs to the reason, not to the fix
+    reason, fix = cut === nothing ? (e.reason, "") : (e.reason[1:prevind(e.reason, first(cut))], e.reason[first(cut):end])
+    return InvalidValueError("$(rstrip(reason, '.')) (from $(_bulk_cell_source(col_name))).$fix", e.kind,
+                             _Location((e.op, e.model, located, e.field_type, e.row)))
+  end
+  return e
+end
+
+# The error pass for a failure that is no refusal of a cell: a formatter that threw an error of its own.
 function _depuration_values_bulk_insert(fields::Vector{String}, mapping::Dict{String, String}, model::PormGModel, df::_BulkFrame, index::Integer; op::AbstractString = "bulk_insert")
   for field in fields
     # Check if field exists in the mapping and the frame
@@ -3174,18 +3219,8 @@ function _depuration_values_bulk_insert(fields::Vector{String}, mapping::Dict{St
       # field's real error — a later cell this pass rejects, or a validation error the caller
       # rethrows once this pass finds nothing.
       # An SQL expression gets the refusal `create` raises (#1283), for the same reason.
-      try
-        _refuse_collection(model.fields[field], field, value, op)
-        _refuse_expression_value(model, field, value, op)
-      catch refusal
-        refusal isa InvalidValueError && throw(_bulk_cell_error(refusal, op, model, field, index))
-        rethrow()
-      end
-      # #335: `col_name` is PormG's own private fill column whenever the value was auto-populated,
-      # and printing that name would point the caller at a column they never wrote. Name
-      # the source of the value instead.
-      source = _is_injected_fill_column(col_name) ?
-        "a PormG-supplied default/auto value" : "column $(col_name)"
+      _refuse_bulk_shape(model, field, value, op, index)
+      source = _bulk_cell_source(col_name)
       # This pass runs before the caller's field validation reports, so its message is the one a bulk
       # caller sees: carry the formatter's own reason and kind when it gave them (#773 — "0x10" is
       # refused for its prefix, and "can't be formatted" alone did not say so). Never the value
@@ -3860,8 +3895,9 @@ function _bulk_update_frame(work::SQLObjectHandler, model::PormGModel, settings,
         end
       catch e
         e isa InterruptException && rethrow()   # #1866, as in `bulk_insert`: before the depuration pass
+        e isa InvalidValueError && throw(_bulk_row_refusal(e, mapping, model, df, index))
         _depuration_values_bulk_insert(fields_df, mapping, model, df, index; op = "bulk_update")
-        e isa PormGError && rethrow()   # keep the taxonomy type; a value refusal already names its row (the depuration pass above, or `_validate_bulk_cell` / `_format_bulk_cell`, #875)
+        e isa PormGError && rethrow()   # keep the taxonomy type; a value refusal was raised above, with its row (#875)
         throw(InvalidValueError("The row failed validation or formatting ($(typeof(e))).", :other;
                                 op = "bulk_update", model = model.name, row = index))   # the type, never `$(e)` (#971)
       end

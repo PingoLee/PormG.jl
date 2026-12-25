@@ -105,12 +105,12 @@ end
 # A formatter refusal: the formatter refuses the cell, and the depuration pass locates it — row,
 # model, field and source column, as data since #971, and never the value it used to print. Pinned so the validation wrap above cannot pre-empt it. Two shapes: a float in a
 # text field passes validation (`_written_text` has no text for it) and only the formatter refuses
-# it; `"nineteen"` in an integer field is refused by both, and the formatter's report wins — it named
-# the row before #875, which is why #875's integer example was never the unlocated case.
+# it; `"nineteen"` in an integer field is refused by both, and the check's own refusal is reported, the one
+# `create` gives, with the source column added. The formatter's used to win, with another `kind`.
 # ─────────────────────────────────────────────────────────────────────────────
 const BWCE875_FORMATTER_CASES = (
   (source = "a float in a text field", column = :code, bad = 1.5, reason = "A text value must be a String"),
-  (source = "text in an integer field", column = :year, bad = "nineteen", reason = "is not a valid number"),
+  (source = "text in an integer field", column = :year, bad = "nineteen", reason = "expected Int64 or an integer string"),
 )
 
 @testset "#875: a formatter refusal still reports through the depuration pass" begin

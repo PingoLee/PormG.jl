@@ -4,7 +4,7 @@
 # `makemigrations` used to decide "did this column change?" by comparing two `PormGField` STRUCTS —
 # one from the models file, one reconstructed from the live schema by the introspection readers. The
 # reader side is lossy by construction: a type map returns exactly ONE struct per rendered type, so
-# `CharField` / `URLField` / `SlugField` all come back as one struct, and on SQLite a `BIGINT` column
+# `CharField` / `URLField` / `SlugField` all come back as one struct, and on SQLite a `BigIntegerField`
 # comes back as `sIntegerField`. Struct identity is therefore NOT column identity, and the planner
 # grew three comparators plus an escape hatch trying to bridge the gap — #325, #408, #409, #417,
 # #437, #498, #503 are all the same bug wearing different clothes.

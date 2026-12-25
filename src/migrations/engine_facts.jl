@@ -98,8 +98,8 @@ _text_key_is_uuid(::PormGMySQL) = false
 
 # `inspectdb`: whether a 64-bit integer column, whose declared type is `raw`, is a `BigIntegerField`. Always on
 # PostgreSQL. SQLite stores every integer in 64 bits, so there the word the table was created with decides: `BIGINT`
-# and `INT8` ask for the wide field, `INTEGER` and `INT` for the plain one, as in Django's `inspectdb`. PormG renders
-# both fields as `INTEGER` on SQLite and `parse_canonical_type` reads the four words as one type (#503), so this
+# (as in Django's `inspectdb`) and its alias `INT8` ask for the wide field, `INTEGER` and `INT` for the plain one.
+# PormG renders both fields as `INTEGER` on SQLite and `parse_canonical_type` reads the four words as one type (#503), so this
 # choice never reaches the diff.
 _declares_bigint(::PormGPostgres, raw::String)::Bool = true
 _declares_bigint(::PormGSQLite, raw::String)::Bool = first(_split_rendered_type(raw)) in ("bigint", "int8")

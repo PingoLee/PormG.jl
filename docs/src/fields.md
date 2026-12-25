@@ -917,8 +917,8 @@ same with their own range:
 SQLite's own `INTEGER` holds 64 bits in all of them, so a SQLite table filled by another program, or by PormG before this
 check, can hold a wider value. It still reads. To write one, declare a `BigIntegerField`, which is the same column there.
 On SQLite, `inspectdb` reads a column declared `BIGINT` or `INT8` as a `BigIntegerField`, and one declared `INTEGER` or `INT` as an
-`IntegerField`, unless its default does not fit 32 bits. A table PormG created says `INTEGER` for both fields, so change the
-ones that hold wide values, such as a timestamp in milliseconds.
+`IntegerField`, unless its default does not fit 32 bits. A table PormG created, or rebuilt in a migration, says `INTEGER` for
+both fields, so change the ones that hold wide values, such as a timestamp in milliseconds.
 
 `get_or_create` refuses a lookup value outside the range too, even when a SQLite row holds it.
 

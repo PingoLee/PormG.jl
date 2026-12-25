@@ -165,6 +165,65 @@ _probe522(races) = Models.Model("probe";
   end
 end
 
+# ─────────────────────────────────────────────────────────────────────────────
+# SQLite: the word an integer column was declared with chooses the field `inspectdb` writes, and never plans a change
+# A table made by hand with each spelling, with and without a default, read through `read_live_schema`. Expected fields:
+# `BIGINT` and `INT8`, in any case, are a `BigIntegerField`; `INTEGER` and `INT` an `IntegerField`, unless the default needs
+# more than 32 bits; the key, the foreign key and the `>= 0` column are what they were. Expected plan: none, whether the
+# model is the imported one, all `BigIntegerField`, or all `IntegerField` (a file imported before this rule).
+# Why: every writer refuses more than 32 bits in an `IntegerField`, so importing a `BIGINT` column as one lost what the
+# column said. The four words stay one canonical type (#503): a second one would rebuild every such table.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "SQLite: inspectdb reads a BIGINT column as a BigIntegerField, and no declaration of it plans a change" begin
+  mktempdir() do dir
+    pool = SQLiteConnectionPool(joinpath(dir, "bigint.sqlite"); pool_size = 1)
+    try
+      PormG.fetch(pool, "CREATE TABLE race (raceid INTEGER PRIMARY KEY)")
+      PormG.fetch(pool, """CREATE TABLE lap (lapid BIGINT PRIMARY KEY, raceid BIGINT REFERENCES race (raceid),
+        big BIGINT, big_lower bigint, big_mixed BigInt NOT NULL, big_sized BIGINT(20), eight INT8, eight_lower int8 NOT NULL,
+        big_default BIGINT DEFAULT 7, eight_default INT8 NOT NULL DEFAULT 7, big_wide BIGINT DEFAULT 1099511627776,
+        plain INTEGER, plain_lower integer NOT NULL, short INT, plain_default INTEGER DEFAULT 7, short_default INT NOT NULL DEFAULT 7,
+        plain_wide INTEGER DEFAULT 1099511627776, positive INTEGER UNSIGNED CHECK (positive >= 0))""")
+      live = read_live_schema(pool; include_table = ["race", "lap"])
+      lap = only(t for t in live if t.name == "lap")
+      wide = ["big", "big_lower", "big_mixed", "big_sized", "eight", "eight_lower", "big_default", "eight_default",
+              "big_wide", "plain_wide"]
+      plain = ["plain", "plain_lower", "short", "plain_default", "short_default"]
+      field(col) = field_from_spec(lap.columns[col], lap, pool)
+      for col in wide;  @test (col, typeof(field(col))) == (col, Models.sBigIntegerField); end
+      for col in plain; @test (col, typeof(field(col))) == (col, Models.sIntegerField); end
+      @test field("big_default").default == 7 && field("plain_default").default == 7 && field("big_wide").default == 2^40
+      @test !field("big_mixed").null && field("big").null
+      # The arms the word does not reach.
+      @test field("lapid") isa Models.sIDField && field("raceid") isa Models.sForeignKey
+      @test field("positive") isa Models.sPositiveIntegerField
+      # One canonical type for every spelling: the difference is the field's alone.
+      @test all(col -> lap.columns[col].type == PormG.Kernel.CInt64(), [wide; plain])
+
+      # Nothing to plan: the imported models; then every such column declared one way, then the other.
+      planned(models) = get_migration_plan(live, _schema522(models...), pool, _settings522(); interactive = false)
+      imported = convert_schema_to_models(pool; include_table = ["race", "lap"])
+      @test all(isempty, values(planned(imported)))
+      for F in (Models.BigIntegerField, Models.IntegerField)
+        models = convert_schema_to_models(pool; include_table = ["race", "lap"])
+        model = only(m for m in models if m.name == "lap")
+        for col in [wide; plain]
+          col in ("big_wide", "plain_wide") && F === Models.IntegerField && continue   # its default does not fit
+          f = field(col)
+          model.fields[col] = F(null = f.null, default = f.default)
+        end
+        @test (F, all(isempty, values(planned(models)))) == (F, true)
+      end
+      # The check can fail: a type that is another one is planned.
+      models = convert_schema_to_models(pool; include_table = ["race", "lap"])
+      only(m for m in models if m.name == "lap").fields["big"] = Models.FloatField(null = true)
+      @test !all(isempty, values(planned(models)))
+    finally
+      close_pool!(pool)   # releases the handle, so mktempdir can delete the file on Windows
+    end
+  end
+end
+
 # ── Synthetic PostgreSQL rows, the same shape `test_introspection_guards.jl` builds (#455) ──────
 _col522(name, type; notnull = false, default = nothing, identity = "", unique = false,
         non_negative_check = false, byte_limit = nothing) =

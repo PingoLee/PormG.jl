@@ -178,7 +178,8 @@ end
 
 # What: `inspectdb`'s field for a SQLite INTEGER column whose default needs more than 32 bits, and one that does not.
 # Expected: a `BigIntegerField` that keeps the default; an `IntegerField`. Both render as INTEGER, so no plan follows.
-# Why: SQLite has one integer type, read as an `IntegerField`, which now refuses such a default.
+# Why: a column declared INTEGER reads as an `IntegerField`, which now refuses such a default. (A column declared BIGINT is
+# in test_live_schema_reader.jl.)
 @testset "inspectdb declares the wide field for a wide default" begin
   Mig = PormG.Migrations
   built(default) = Mig._inspectdb_field(Mig.column_spec(PormG.Models.BigIntegerField(null = true), IR_ENGINES.sl; name = "points"),

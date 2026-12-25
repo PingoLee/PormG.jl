@@ -522,7 +522,7 @@ end
 const _PG1676_PROMPT = "PostgreSQL driver (LibPQ or Postgres) [Default: LibPQ]: "
 
 # What: each answer to the adapter question (#2012): the number, the name in any case, an empty answer, and an answer that is
-#   neither, followed by a good one; then end of input right after a refused answer.
+#   neither, followed by a good one; then end of input right after a refused answer. `postgres` counts as PostgreSQL's name.
 # Expected: the adapter named, in the written `connection.yml`; a refused answer asked again; `mysql` pointed to its guide.
 #   No SQL: `setup` only writes files.
 # Why: every answer but `2` was taken as PostgreSQL, `sqlite` included, and the next question fits both engines.
@@ -532,13 +532,17 @@ const _PG1676_PROMPT = "PostgreSQL driver (LibPQ or Postgres) [Default: LibPQ]: 
     sqlite, postgres = "\n\n\nn\n", "f1\n\n\n\n\n\n\n\nn\n"
     for (answer, rest, adapter) in (("2", sqlite, "SQLite"), ("sqlite", sqlite, "SQLite"), ("SQLite", sqlite, "SQLite"),
                                     ("1", postgres, "PostgreSQL"), ("postgresql", postgres, "PostgreSQL"),
-                                    ("PostgreSQL", postgres, "PostgreSQL"), ("", postgres, "PostgreSQL"))
+                                    ("PostgreSQL", postgres, "PostgreSQL"), ("postgres", postgres, "PostgreSQL"),
+                                    ("Postgres", postgres, "PostgreSQL"), ("POSTGRES", postgres, "PostgreSQL"), ("", postgres, "PostgreSQL"))
         mktempdir() do project
             _, out = _ai1294_setup(answer * "\n" * rest, "db"; root = project)
             @test (answer, adapter_of(project), prompts(out)) == (answer, adapter, 1)
+            # The next answer reached its own question: the name is in the file, not an empty one.
+            adapter == "PostgreSQL" &&
+                @test occursin(r"^  database: f1$"m, read(joinpath(project, "db", "connection.yml"), String))
         end
     end
-    for answer in ("3", "oracle", "12", "sq lite", "mysql", "MySQL")
+    for answer in ("3", "oracle", "12", "pg", "sq lite", "mysql", "MySQL")
         mktempdir() do project
             _, out = _ai1294_setup(answer * "\nsqlite\n" * sqlite, "db"; root = project)
             @test (answer, adapter_of(project), prompts(out)) == (answer, "SQLite", 2)

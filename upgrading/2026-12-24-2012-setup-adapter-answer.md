@@ -12,7 +12,7 @@ The first question of the wizard took every answer except `2` as PostgreSQL, wit
 | answer to "Choose database adapter" | before | now |
 |---|---|---|
 | empty, `1`, `2` | PostgreSQL, PostgreSQL, SQLite | unchanged |
-| `postgresql`, any case | PostgreSQL | unchanged |
+| `postgresql` or `postgres`, any case | PostgreSQL | unchanged |
 | `sqlite`, any case | PostgreSQL | SQLite |
 | `mysql`, any case | PostgreSQL | a pointer to the documentation's `connection.yml` for MySQL, then the question again |
 | anything else | PostgreSQL | the accepted answers, then the question again |
@@ -31,7 +31,7 @@ A script whose first answer is none of the accepted ones reads its next answers 
 
 ```julia
 # before: PostgreSQL, whatever the word
-answers = "postgres\nf1\n"
+answers = "pg\nf1\n"
 # after
 answers = "postgresql\nf1\n"
 ```

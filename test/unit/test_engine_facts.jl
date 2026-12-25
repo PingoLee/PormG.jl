@@ -266,6 +266,6 @@ end
   @test !PormG.Migrations._drop_column_drops_its_indexes(_EfMy()) &&
         PormG.Migrations._drop_column_drops_its_indexes(_EfPg()) && PormG.Migrations._drop_column_drops_its_indexes(_EfSl())
   @test PormG.Migrations._byte_length_predicate(_EfMy(), "`b`", "?") == "LENGTH(`b`) > ?"
-  @test !PormG.Migrations._text_key_is_uuid(_EfMy()) && PormG.Migrations._declares_bigint(_EfMy()) &&
+  @test !PormG.Migrations._text_key_is_uuid(_EfMy()) && PormG.Migrations._declares_bigint(_EfMy(), "bigint") &&
         !PormG.Migrations._declares_naive_timestamp(_EfMy())
 end

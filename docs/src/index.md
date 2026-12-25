@@ -92,7 +92,7 @@ This creates a `db/` folder with a `connection.yml` template and a `models.jl` s
 
 ### 2. Configure the Database Connection
 
-Open `db/connection.yml` and configure your database:
+Open `db/connection.yml` and check its `dev` block (`setup` also writes a `test` and a `prod` one, each with its own database):
 
 ```yaml
 default_env: dev

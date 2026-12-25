@@ -475,8 +475,8 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 # setup: a models-file name that cannot be a module name is asked again (#1486)
 # `create_models_jl` now refuses a name whose stem is not a Julia identifier, with
-# `ModelDefinitionError`. `connection.yml` is already written when the models prompt runs, so a throw
-# there would leave the wizard half done; the prompt prints the refusal and asks again instead. Before
+# `ModelDefinitionError`. A throw at the models prompt would end the wizard and lose the answers given
+# so far (since #2013 `connection.yml` is written after the last question); the prompt prints the refusal and asks again instead. Before
 # #1486 it wrote `module f1-models`, a file `include` could not load. No SQL: `setup` only writes files.
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "setup asks again for a models-file name that cannot be a module name (#1486)" begin
@@ -668,6 +668,97 @@ end
         _, out = _ai1294_setup(_AI1294_SQLITE_DEFAULTS * "n\n", "db"; root = project)
         @test !occursin("PostgreSQL driver", out)
         @test !occursin("postgres_driver", read(joinpath(project, "db", "connection.yml"), String))
+    end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# One database per environment (#2013)
+# What: the `database:` of each block that `setup` and `create_db_folder_and_yml` write, for PostgreSQL, MySQL and SQLite, with
+#   an empty answer, a typed `prod` name and end of input; what `setup` prints at the end; a second `setup`.
+# Expected: PostgreSQL `f1` / `f1_test` / the `prod` answer or `f1`; SQLite `f1.sqlite` / `f1_test.sqlite` / `f1_prod.sqlite`;
+#   `:memory:` and a `file:` URI unchanged. No SQL: `setup` only writes files.
+# Why: the three PostgreSQL blocks named one database, so a test run could empty `dev`'s, and SQLite had no `prod` or `test`
+#   block to load.
+# ─────────────────────────────────────────────────────────────────────────────
+_env2013(folder) = (d = PormG.YAML.load_file(joinpath(folder, "connection.yml"));
+                    Tuple(d[env]["database"] for env in ("dev", "test", "prod")))
+const _PROD2013 = "Production database name [Default: f1, same as dev]: "
+
+@testset "setup writes one PostgreSQL database per environment (#2013)" begin
+    for (answer, prod) in (("\n", "f1"), ("f1_live\n", "f1_live"), ("", "f1"))   # empty, typed, end of input
+        mktempdir() do project
+            result, out = _ai1294_setup(_pg1676("") * answer, "db"; root = project)
+            @test _env2013(joinpath(project, "db")) == ("f1", "f1_test", prod)
+            @test count(_PROD2013, out) == 1
+            @test findfirst(_PROD2013, out)[1] > findfirst("install PormG AI skills", out)[1]   # after every older question
+            @test occursin("  test: f1_test   (create this database before running tests", out)
+            @test occursin("  prod: $(prod)", out)
+            @test occursin("same database as dev)", out) == (prod == "f1")
+            @test result === nothing
+        end
+    end
+    mktempdir() do project   # no name: nothing to derive one from, and no `prod` question
+        _, out = _ai1294_setup("1\n\n\n\n\n\n\n\n\nn\n", "db"; root = project)
+        @test _env2013(joinpath(project, "db")) == (nothing, nothing, nothing)
+        @test !occursin("Production database name", out) && occursin("No database name was given", out)
+    end
+end
+
+@testset "setup writes one SQLite file per environment (#2013)" begin
+    for (answer, names) in ((""         => ("database.sqlite", "database_test.sqlite", "database_prod.sqlite")),
+                            ("f1"       => ("f1.sqlite", "f1_test.sqlite", "f1_prod.sqlite")),
+                            ("\"f1\""   => ("f1.sqlite", "f1_test.sqlite", "f1_prod.sqlite")),
+                            ("my f1.db" => ("my f1.db", "my f1_test.db", "my f1_prod.db")),
+                            (":memory:" => ntuple(_ -> ":memory:", 3)),
+                            ("':memory:'" => ntuple(_ -> ":memory:", 3)),
+                            ("file:f1.sqlite" => ntuple(_ -> "file:f1.sqlite", 3)),
+                            ("f1.db"    => ("f1.db", "f1_test.db", "f1_prod.db")),
+                            ("data/f1"  => ("data/f1.sqlite", "data/f1_test.sqlite", "data/f1_prod.sqlite")),
+                            ("file:f1?mode=memory&cache=shared" => ntuple(_ -> "file:f1?mode=memory&cache=shared", 3)))
+        mktempdir() do project
+            _, out = _ai1294_setup("2\n$(answer)\n\n\nn\n", "db"; root = project)
+            @test (answer, _env2013(joinpath(project, "db"))) == (answer, names)
+            @test !occursin("Production database name", out) && !occursin("create this database", out)
+            @test occursin("  test: $(names[2])", out) && occursin("  prod: $(names[3])", out)
+            @test count("same database as dev", out) == (startswith(names[1], "file:") ? 2 : 0)
+        end
+    end
+end
+
+@testset "setup leaves an existing connection.yml alone (#2013)" begin
+    mktempdir() do project
+        db = joinpath(project, "db"); mkpath(db)
+        yml = joinpath(db, "connection.yml")
+        write(yml, "dev:\n  adapter: SQLite\n")
+        e = try _ai1294_setup(_AI1294_SQLITE_DEFAULTS * "y\n", "db"; root = project); nothing catch err; err end
+        @test e isa PormG.InvalidConfigurationError && occursin(yml, PormG.error_message(e))
+        @test read(yml, String) == "dev:\n  adapter: SQLite\n"
+        @test _ai1294_files(project) == [joinpath("db", "connection.yml")]   # no models file and no skills either
+        # The writer called directly still replaces it.
+        PormG.Generator.create_db_folder_and_yml(path = db, adapter = "SQLite")
+        @test _env2013(db) == ("database.sqlite", "database_test.sqlite", "database_prod.sqlite")
+    end
+end
+
+@testset "create_db_folder_and_yml derives each environment's database (#2013)" begin
+    for (kwargs, names) in (((; database = "f1") => ("f1", "f1_test", "f1")),
+                            ((; database = "f1", prod_database = "f1_live") => ("f1", "f1_test", "f1_live")),
+                            ((; database = "f1", prod_database = "") => ("f1", "f1_test", "f1")),
+                            ((; database = "\"f1\"", prod_database = "'live'") => ("f1", "f1_test", "live")),
+                            ((; database = "f1 # main") => ("f1 # main", "f1 # main_test", "f1 # main")),
+                            ((; database = "senna's") => ("senna's", "senna's_test", "senna's")),
+                            ((; database = "1991") => ("1991", "1991_test", "1991")),
+                            ((; database = ".5") => (".5", ".5_test", ".5")),
+                            ((; database = "'it''s'") => ("it's", "it's_test", "it's")),
+                            ((; database = "\"C:\\\\f1\"") => ("C:\\f1", "C:\\f1_test", "C:\\f1")),
+                            ((; database = "null") => ("null", "null_test", "null")),
+                            ((;) => (nothing, nothing, nothing)),
+                            ((; adapter = "MySQL", database = "f1", port = 3306) => ("f1", "f1_test", "f1")),
+                            ((; adapter = "SQLite", database = "f1.db", prod_database = "live.db") => ("f1.db", "f1_test.db", "live.db")))
+        mktempdir() do folder
+            PormG.Generator.create_db_folder_and_yml(; path = folder, kwargs...)
+            @test (kwargs, _env2013(folder)) == (kwargs, names)
+        end
     end
 end
 

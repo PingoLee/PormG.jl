@@ -18,7 +18,21 @@ PormG.setup("db_other")
 
 ### What Setup Does
 - Creates the configuration folder (e.g., `db/` or `db_other/`).
-- Generates a template `connection.yml` with `dev`, `test`, and `prod` sections.
+- Asks its questions, then writes `connection.yml` with `dev`, `test` and `prod` sections, each with its own database. For the
+  name `f1`:
+
+  | | `dev` | `test` | `prod` |
+  |---|---|---|---|
+  | PostgreSQL | `f1` | `f1_test` | the name you type at the last question, or `f1` |
+  | SQLite | `f1.sqlite` | `f1_test.sqlite` | `f1_prod.sqlite` |
+
+  A SQLite file name keeps an extension you type (`f1.db`, `f1_test.db`). `:memory:` and a `file:` URI name the same database in the
+  three sections, in quotes because of the colon. `setup` ends by printing the three names. It does not create a PostgreSQL database: create `f1_test` before you
+  run tests, and edit the `prod` section, whose host, user and password are the ones you typed for `dev`.
+- Leaves an existing file alone. In a folder that already has a `connection.yml`, `setup` raises `InvalidConfigurationError` before
+  its first question. Edit the file, or remove it to answer again.
+- Takes the adapter as its number or its name, in any case, and asks again for any other answer. MySQL is not one of them: copy the
+  `connection.yml` of the [MySQL section](connection_yml.md#Using-MySQL).
 - For a PostgreSQL adapter, asks which driver opens the connections: LibPQ (the default) or
   Postgres (Postgres.jl). The driver you type is written as `postgres_driver:` into each section.
   An empty answer writes no key, so the file is the same as before the question existed and the

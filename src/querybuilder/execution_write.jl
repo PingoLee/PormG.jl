@@ -871,6 +871,7 @@ function _get_or_create(objct::SQLObject; target_fields::Vector{String}, show_qu
     # to the paths below.
     for f in target_fields
       v = target_values[f]
+      _refuse_lookup_out_of_range(model, f, v)   # before the SELECT, as `update_or_create` refuses it
       v isa _CollectionValue || continue
       validate_field_data(model, f, v, "get_or_create"; allow_primary_key = true)
       _format_single(model.fields[f], f, v, "get_or_create")

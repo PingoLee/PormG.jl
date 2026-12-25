@@ -1797,7 +1797,8 @@ Review::Models.ModelType = Models.Model(
 ```
 
 # Validation and Constraints
-- **Range**: Automatically validates within INTEGER bounds
+- **Range**: -2,147,483,648 to 2,147,483,647, for a value written and for `default`. One outside raises
+  `InvalidValueError` (kind `:range`) before any SQL, on every engine; declare a `BigIntegerField` for it
 - **Type**: Accepts integers, numeric strings (converted automatically)
 - **Default**: Must be an integer or convertible to integer
 - **Null**: When `null=true`, accepts NULL values
@@ -1814,6 +1815,10 @@ function IntegerField(; kwargs...)
     _common_kwargs(Val(:IntegerField), kwargs)
 
   default = validate_default(get(kwargs, :default, nothing), Union{Int64, Nothing}, "IntegerField", format2int64)
+  if default !== nothing && !(typemin(Int32) <= default <= typemax(Int32))
+    throw(_fielderr("The default value for IntegerField must be between $(typemin(Int32)) and $(typemax(Int32)), got: $default. " *
+                    "Declare a BigIntegerField to hold a wider one."))
+  end
 
   return sIntegerField(
     verbose_name, false, unique, blank, null, db_index, db_column, default, editable,

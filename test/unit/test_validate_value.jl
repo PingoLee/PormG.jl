@@ -124,11 +124,13 @@ const TABLE_1239 = [
   ("grid", 1, :ok),
   ("grid", 1.5, :refused),
   ("grid", "pole", :refused),
-  ("grid", big(2)^70, (postgres = :ok, sqlite = :refused)),          # SQLite binds 64 bits at most
+  ("grid", 2147483648, :refused),                # one past the 32 bits an IntegerField holds
+  ("grid", big(2)^70, :refused),
   ("laps", 58, :ok),
-  ("laps", -1, :ok),                             # the sign is the column's CHECK: the database's, not a write check
+  ("laps", -1, :refused),                        # a positive field holds 0 to 32767
+  ("laps", 32768, :refused),
   ("milliseconds", 5_000_000_000, :ok),
-  ("milliseconds", Int128(2)^70, (postgres = :ok, sqlite = :refused)),
+  ("milliseconds", Int128(2)^70, :refused),      # past 64 bits
   # float, decimal width
   ("points", 25, :ok),
   ("points", "ten", :refused),

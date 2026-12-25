@@ -40,6 +40,27 @@ function _is_integer_field(f_meta)::Bool
     return getproperty(f_meta, :type) in ("INTEGER", "BIGINT")
 end
 
+# `PositiveSmallIntegerField` and `PositiveIntegerField`.
+function _is_positive_integer_field(f_meta)::Bool
+    return getproperty(f_meta, :type) in ("SMALLINT", "INTEGER UNSIGNED")
+end
+
+# The integers a field's column holds, by the type tag the DDL is rendered from, and what to declare for a value
+# outside them. SQLite's `INTEGER` holds 64 bits whatever the field, so there the declared range is the only one.
+function _integer_range(f_meta)::Tuple{Int64, Int64}
+    type = getproperty(f_meta, :type)
+    type == "INTEGER" && return (Int64(typemin(Int32)), Int64(typemax(Int32)))
+    type == "SMALLINT" && return (0, Models.POSITIVE_SMALL_INTEGER_MAX)
+    type == "INTEGER UNSIGNED" && return (0, Models.POSITIVE_INTEGER_MAX)
+    return (typemin(Int64), typemax(Int64))
+end
+function _integer_range_fix(f_meta)::String
+    type = getproperty(f_meta, :type)
+    type == "INTEGER" && return "declare the field as a BigIntegerField to store it"
+    type == "BIGINT" && return "a column of integers holds 64 bits at most; store it in a DecimalField or a CharField"
+    return "declare the field as an IntegerField or a BigIntegerField to store it"
+end
+
 function _is_decimal_field(f_meta)::Bool
     return getproperty(f_meta, :type) == "DECIMAL"
 end
@@ -120,6 +141,7 @@ end
   _VC_NETWORK
   _VC_BINARY
   _VC_ARRAY
+  _VC_POSITIVE_INTEGER
 end
 function _value_check(f_meta)::_ValueCheck
   _is_integer_field(f_meta) && return _VC_INTEGER
@@ -136,6 +158,7 @@ function _value_check(f_meta)::_ValueCheck
   _is_network_field(f_meta) && return _VC_NETWORK
   _is_binary_field(f_meta) && return _VC_BINARY
   _is_array_field(f_meta) && return _VC_ARRAY
+  _is_positive_integer_field(f_meta) && return _VC_POSITIVE_INTEGER
   return _VC_NONE
 end
 
@@ -256,6 +279,80 @@ function _validate_integer_value(model::PormGModel, field::String, value::Any, o
         _type_mismatch_error(operation, model, field, value, "Int64, an integer-valued Decimal, or an integer string")
     end
 end
+
+# An integer, as text or as a `Decimal`, that no `Int64` holds. It is an integer, so its refusal is the range's, as the
+# same number given as a `BigInt` gets, and not a wrong type's.
+_integer_past_int64(value)::Bool = false
+function _integer_past_int64(value::Decimals.Decimal)::Bool
+    q = Models._decimal_exponent(value)
+    return _outside_range(value, typemin(Int64), typemax(Int64)) && (q >= 0 || iszero(rem(BigInt(value.c), BigInt(10)^(-q))))
+end
+function _integer_past_int64(value::AbstractString)::Bool
+    text = strip(value)
+    return occursin(r"^[+-]?[0-9]+$", text) && tryparse(Int64, text; base = 10) === nothing
+end
+
+# Is `value` a number outside `lo:hi`? Anything else is `false`: what is no number is another check's to refuse.
+_outside_range(value, lo::Int64, hi::Int64)::Bool = false
+_outside_range(value::Bool, lo::Int64, hi::Int64)::Bool = false
+_outside_range(value::Integer, lo::Int64, hi::Int64)::Bool = !(lo <= value <= hi)
+_outside_range(value::AbstractFloat, lo::Int64, hi::Int64)::Bool = !isnan(value) && !(lo <= value <= hi)
+# Compared as whole numbers, so a fraction and a number past 64 bits get an answer, and a large exponent is never expanded.
+function _outside_range(value::Decimals.Decimal, lo::Int64, hi::Int64)::Bool
+    c, q = BigInt(value.c), Models._decimal_exponent(value)
+    iszero(c) && return !(lo <= 0 <= hi)
+    q > 19 && return true
+    whole = ndigits(c) + q                      # digits before the point
+    whole > 19 && return true                   # 10^19 and up: no `Int64`
+    whole <= 0 && return Models._decimal_negative(value) && lo >= 0   # between -1 and 1
+    n = (Models._decimal_negative(value) ? -c : c) * BigInt(10)^max(q, 0)
+    scale = BigInt(10)^max(-q, 0)
+    return !(lo * scale <= n <= hi * scale)
+end
+function _outside_range(value::AbstractString, lo::Int64, hi::Int64)::Bool
+    text = strip(value)
+    Models.is_base10_number(text) || return false
+    n = tryparse(Int64, text; base = 10)
+    n === nothing || return !(lo <= n <= hi)
+    _integer_past_int64(text) && return true   # not through a float: 2^63 + 1 rounds to a bound
+    x = tryparse(Float64, text)   # "1e6"
+    return x !== nothing && !(lo <= x <= hi)
+end
+
+# The value fits the declared field, on every engine and before any SQL. PostgreSQL and MySQL refused it when the
+# statement ran, as a `StatementError`; SQLite stored it, so a development database took what production refuses.
+# Writers only: a filter compares, and a number no row can hold matches no row.
+function _validate_integer_range(model::PormGModel, field::String, f_meta, value::Any, operation::String)
+    lo, hi = _integer_range(f_meta)
+    _outside_range(value, lo, hi) || return true
+    _integer_range_error(model, field, f_meta, lo, hi, operation)
+end
+_integer_range_error(model::PormGModel, field::String, f_meta, lo::Int64, hi::Int64, operation::String) =
+    _validation_error(operation, model, field, "the integer is out of range: this field holds $lo to $hi.";
+                      suggestion = _integer_range_fix(f_meta), kind = :range)
+
+# `get_or_create`'s lookup value, which reaches the database in a SELECT before the row's own checks run. Its range alone:
+# the filter and the INSERT keep their own refusals for the rest.
+@noinline function _refuse_lookup_out_of_range(model::PormGModel, field::String, @nospecialize(value))::Nothing
+    f_meta = model.fields[field]
+    _value_check(f_meta) in (_VC_INTEGER, _VC_POSITIVE_INTEGER) || return nothing
+    lo, hi = _integer_range(f_meta)
+    _outside_range_at(value, lo, hi) && _integer_range_error(model, field, f_meta, lo, hi, "get_or_create")
+    return nothing
+end
+# The value at its type, as `_validate_field_value_at` walks it (#1599 layer 7).
+@noinline function _outside_range_at(@nospecialize(value), lo::Int64, hi::Int64)::Bool
+    value isa Int64 && return _outside_range(value, lo, hi)
+    value isa String && return _outside_range(value, lo, hi)
+    value isa Float64 && return _outside_range(value, lo, hi)
+    value isa Bool && return false
+    value isa SubString{String} && return _outside_range(value, lo, hi)
+    value isa Decimals.Decimal && return _outside_range(value, lo, hi)
+    value isa Int32 && return _outside_range(value, lo, hi)
+    value isa Union{Integer, AbstractFloat, AbstractString} && return _outside_range_other(value, lo, hi)
+    return false
+end
+@noinline _outside_range_other(@nospecialize(value), lo::Int64, hi::Int64)::Bool = _outside_range(value, lo, hi)
 
 function _validate_decimal_value(model::PormGModel, field::String, value::Any, operation::String)
     if value isa Bool
@@ -701,7 +798,9 @@ Checks:
 2. Primary key modification protection (disabled if allow_primary_key is false).
 3. Nullability, and the value's type for its field.
 4. Max length for CharFields (characters) and BinaryFields (bytes).
-5. DecimalField width: total digits (`max_digits`), fractional digits (`decimal_places`) and whole
+5. An integer field's range: 32 bits for an `IntegerField`, 0 to 32767 and 0 to 2147483647 for the two
+   positive ones, 64 bits for the rest (kind `:range`).
+6. DecimalField width: total digits (`max_digits`), fractional digits (`decimal_places`) and whole
    digits (`max_digits - decimal_places`), as Django's `DecimalValidator` checks (#761).
 
 Returns `true` if valid. An unknown field **name** throws an `UnknownFieldError` (#462); every
@@ -888,7 +987,10 @@ function _validate_field_value(model::PormGModel, field::String, f_meta, check::
     # 5. Type validation for numeric fields.
     #    #1859: the arm is the column's check, decided once (`_value_check`), in the order these predicates had.
     if check === _VC_INTEGER
-        _validate_integer_value(model, field, value, operation)
+        _integer_past_int64(value) || _validate_integer_value(model, field, value, operation)
+        _validate_integer_range(model, field, f_meta, value, operation)
+    elseif check === _VC_POSITIVE_INTEGER
+        _validate_integer_range(model, field, f_meta, value, operation)
     elseif check === _VC_DECIMAL
         _validate_decimal_value(model, field, value, operation)
     elseif check === _VC_FLOAT

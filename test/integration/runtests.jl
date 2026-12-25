@@ -54,6 +54,7 @@ include("leak_detector.jl")
     @testset "TimeField Filter Values (#1904)" begin checked_include("test_time_filter_1904.jl") end
     @testset "TimeField Reads Whole (#2004)" begin checked_include("test_time_read_2004.jl") end
     @testset "TimeField Precision (#2005)" begin checked_include("test_time_precision_2005.jl") end
+    @testset "Integer Field Range" begin checked_include("test_integer_range.jl") end
     @testset "DateTimeField String Grammar (#1927)" begin checked_include("test_datetime_grammar_1927.jl") end
     @testset "Tables.jl source (#1344)"     begin checked_include("test_tables_source.jl")      end
     @testset "Expression-Kind Read-back (#1034)" begin checked_include("test_expression_kind_readback.jl") end

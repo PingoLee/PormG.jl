@@ -18,7 +18,7 @@ A parameter of a raw `fetch(sql; params = …)` reaches the driver as it is, so 
 |---|---|---|
 | `M.Result.objects.create("grid" => big(1))` | `StatementError` | stores `1` |
 | `M.Result.objects.filter("laps__@in" => Int128[50, 51])` | `StatementError` | the matching rows |
-| `M.Result.objects.create("grid" => big(2)^70)` | `StatementError` (the type) | `StatementError` (SQLSTATE 22003, out of the column's range) |
+| `M.Result.objects.create("grid" => big(2)^70)` | `StatementError` (the type) | `InvalidValueError`, out of the field's range (see the entry on integer ranges) |
 | `M.Result.objects.filter("grid" => big(10)^70)` | `StatementError` | `QueryBuildError`: "An integer of 71 digits …" |
 
 ### How to find the calls to migrate

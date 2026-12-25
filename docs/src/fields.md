@@ -903,6 +903,27 @@ raises, just as `FloatField(default = Inf)` does.
 
 **Range**: -2,147,483,648 to 2,147,483,647
 
+Every writer refuses an integer outside the range before any SQL, on every engine, with `InvalidValueError` (kind
+`:range`), and a `default` outside it raises `FieldValidationError` when the field is declared. The other integer fields do the
+same with their own range:
+
+| Field | Holds |
+|---|---|
+| `IntegerField` | -2,147,483,648 to 2,147,483,647 |
+| `PositiveIntegerField` | 0 to 2,147,483,647 |
+| `PositiveSmallIntegerField` | 0 to 32,767 |
+| `BigIntegerField`, `IDField`, `ForeignKey`, `OneToOneField` | 64 bits |
+
+SQLite's own `INTEGER` holds 64 bits in all of them, so a SQLite table filled by another program, or by PormG before this
+check, can hold a wider value. It still reads. To write one, declare a `BigIntegerField`, which is the same column there.
+`inspectdb` reads every SQLite integer column as an `IntegerField`, unless its default does not fit 32 bits: change the ones that
+hold wide values, such as a timestamp in milliseconds.
+
+`get_or_create` refuses a lookup value outside the range too, even when a SQLite row holds it.
+
+A filter is not checked: `filter("grid" => 2^40)` matches the SQLite rows that hold that value, matches no row on MySQL, and raises
+`StatementError` on PostgreSQL, which reads the parameter as the column's type.
+
 ```julia
 # Basic numeric data
 Part::Models.ModelType = Models.Model(

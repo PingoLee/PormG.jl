@@ -22,7 +22,8 @@ isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 const _BV_QB = PormG.QueryBuilder
 const _BV_M = PormG.Models
 
-# The chain `_validate_field_value` ran before #1859, verbatim in its order: the oracle the decision must equal.
+# The chain `_validate_field_value` ran before #1859, verbatim in its order: the oracle the decision must equal. The last arm
+# is newer: the two positive integer fields had no check of their own until their range got one.
 function _bv_old_chain(f)
   QB = _BV_QB
   QB._is_integer_field(f) && return :integer
@@ -39,13 +40,14 @@ function _bv_old_chain(f)
   QB._is_network_field(f) && return :network
   QB._is_binary_field(f) && return :binary
   QB._is_array_field(f) && return :array
+  QB._is_positive_integer_field(f) && return :positive_integer
   return :none
 end
 const _BV_NAMES = Dict(_BV_QB._VC_NONE => :none, _BV_QB._VC_INTEGER => :integer, _BV_QB._VC_DECIMAL => :decimal,
   _BV_QB._VC_FLOAT => :float, _BV_QB._VC_DATE => :date, _BV_QB._VC_TIME => :time, _BV_QB._VC_DURATION => :duration,
   _BV_QB._VC_DATETIME => :datetime, _BV_QB._VC_DECIMAL_LIKE => :decimal_like, _BV_QB._VC_UUID => :uuid,
   _BV_QB._VC_BOOLEAN => :boolean, _BV_QB._VC_JSON => :json, _BV_QB._VC_NETWORK => :network,
-  _BV_QB._VC_BINARY => :binary, _BV_QB._VC_ARRAY => :array)
+  _BV_QB._VC_BINARY => :binary, _BV_QB._VC_ARRAY => :array, _BV_QB._VC_POSITIVE_INTEGER => :positive_integer)
 
 @testset "Bulk-write validation decides each column's value check once (#1859)" begin
 

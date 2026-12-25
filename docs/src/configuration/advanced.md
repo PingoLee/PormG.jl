@@ -74,7 +74,7 @@ dev:
   | PostgreSQL: the driver refused to send because the connection was already closed | ✅ | ✅ |
   | MySQL: error 2006, the statement's write failed or the connection was already known dead | ✅ | ✅ |
   | MySQL: error 4031, the server's farewell to a connection idle past its `wait_timeout`, read after the statement was written to a server no longer reading | ✅ | ✅ |
-  | MySQL: error 2013 (lost after the statement was written), 1927, or MySQL.jl's "connection has been closed" refusal | ✅ | — raises `OperationalError` |
+  | MySQL: error 2013 (lost after the statement was written, which a connection killed while idle can also report), 1927, or MySQL.jl's "connection has been closed" refusal | ✅ | — raises `OperationalError` |
   | The socket went away with no error code: `server closed the connection unexpectedly`, `SSL SYSCALL error: EOF detected`, a reset, a timeout, an unreachable host | ✅ | — raises `OperationalError` |
   | Any lost connection inside a transaction, or on a connection you passed as `conn` | — the transaction or your code owns it | — |
 

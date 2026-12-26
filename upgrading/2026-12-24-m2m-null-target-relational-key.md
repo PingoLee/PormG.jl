@@ -7,8 +7,9 @@
 
 ### What changed
 
-`driver.sponsors.set(nothing)` read as "link to nothing", so on SQLite it removed the driver's links, inserted one whose sponsor is
-NULL and returned `(added = 1, …)`. On PostgreSQL and MySQL the through table refused the NULL. `add` and `set` now refuse
+`driver.sponsors.set(nothing)` read as "link to nothing", so on SQLite, where the link column allows NULL, it removed the driver's links,
+inserted one whose sponsor is NULL and returned `(added = 1, …)`. Where the column refuses NULL, as on PostgreSQL and MySQL, it raised
+`IntegrityError` and the links stayed. `add` and `set` now refuse
 `nothing`, `missing`, and a row, dictionary or named tuple whose key is one of them.
 
 A target whose primary key is a `OneToOneField` to a text key was formatted by the relational field's own type, which is always
@@ -19,7 +20,7 @@ is unchanged: it still reads the value as a number, and so does `all()` from an 
 | call | before | now |
 |---|---|---|
 | `driver.sponsors.add(nothing)` | SQLite: a NULL link where the column allows it, else `IntegrityError`; PostgreSQL, MySQL: `IntegrityError` | `InvalidValueError` |
-| `driver.sponsors.set(nothing)`, `set([1, missing])` | the same, after the other links were removed | `InvalidValueError`, the links kept |
+| `driver.sponsors.set(nothing)`, `set([1, missing])` | SQLite, where the column allows NULL: the other links removed and a NULL link written; else `IntegrityError`, the links kept | `InvalidValueError`, the links kept |
 | `driver.sponsors.set()`, `set([])` | removes every link | unchanged |
 | `driver.sponsors.remove(nothing)` | removes nothing | unchanged |
 | `season.cars.add("lotus")`, `Car.code` a `OneToOneField` to a text key | `InvalidValueError` ("not a valid number") | links it |

@@ -3,8 +3,9 @@
 - **Version**: Unreleased
 - **PormG ref**: `src/querybuilder/parameters.jl` (`_mysql_wide_integer`)
 - **Recorded**: 2026-12-22
-- **Severity**: behavior change (bug fix), MySQL only. A call that raised now runs, or raises another exception type past
-  65 digits.
+- **Severity**: behavior change (bug fix), MySQL only. A call that raised now runs, or raises another exception type:
+  `InvalidValueError` for a write outside an integer field's range, `QueryBuildError` for an integer of more than 65 digits bound as a
+  number, as in a filter.
 
 ### What changed
 
@@ -23,7 +24,7 @@ A parameter of a raw `fetch(sql; params = …)` reaches the driver as it is, so 
 
 ### How to find the calls to migrate
 
-Only code that relies on the error for an integer of more than 65 digits is affected, usually a `catch` around a write:
+Only code that relies on the old `StatementError` for a value that is still refused is affected:
 
 ```
 grep -rnE "StatementError" --include=*.jl .
@@ -31,4 +32,4 @@ grep -rnE "StatementError" --include=*.jl .
 
 ### Migrate your app
 
-Catch `QueryBuildError` for such a value. An `Int64(...)` conversion written to get past the old refusal can go.
+Catch `InvalidValueError` around a write to an integer field, and `QueryBuildError` around a filter. An `Int64(...)` conversion written to get past the old refusal can go.

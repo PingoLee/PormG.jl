@@ -20,7 +20,8 @@ described that text on their own:
 | `TimeField(default = "09:30:00.1234567891")` | `FieldValidationError`, "Invalid default value for TimeField. Expected type: Union{Nothing, Dates.Time}, got: String. …" | "Invalid default value for TimeField. The time "09:30:00.1234567891" is invalid: it is not a time in the form h:m[:s[.f]]: …" with the same grammar text (the converter's reason, kept since #1968) |
 
 The time text the 0.12.0 entries for #1898 and #1904 quote ("expected a time of day as HH:MM, HH:MM:SS or
-HH:MM:SS.fffffffff") is replaced by the one above; what each of those entries says is accepted or refused is unchanged.
+HH:MM:SS.fffffffff") is replaced by the one above. This change accepts and refuses the same times those entries describe. Separately, PostgreSQL and MySQL now
+refuse a time finer than a microsecond, which has its own entry.
 A pattern lookup on the label (`"date__@yyyy_mm__@startswith" => "2024-1"`) matches the text as written, as before.
 
 A SQLite boolean column holding a value other than `0`/`1` (a `'t'` another tool wrote) still reads as that value

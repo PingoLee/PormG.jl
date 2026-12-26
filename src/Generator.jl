@@ -18,6 +18,10 @@ any file already there. It has three environment blocks, each with its own datab
 On a server engine the databases are not created, and an empty `database` stays empty in every block. On SQLite an empty one
 is `database.sqlite`, and `:memory:` or a `file:` URI is written as it is in the three.
 
+The host, username and password are the exact text given: `load` reads back what was passed, whatever characters it has. A
+value is quoted in the file only when YAML would read it as something else (`0123`, `a #b`, `null`). The time zone is always quoted. Quotes inside a
+value are part of it, so pass a password without YAML quotes. Text that is not valid UTF-8 is refused.
+
 `postgres_driver` (#1676) writes `postgres_driver: <value>` into each environment block of a PostgreSQL
 file; left `nothing`, no key is written and the driver is chosen at load time (`PORMG_POSTGRES_DRIVER`,
 then LibPQ). It is refused for any other adapter, and a value `load` would refuse is refused here;
@@ -54,6 +58,12 @@ function create_db_folder_and_yml(;
         driver = PormG.Configuration._resolve_postgres_driver(postgres_driver; source = "create_db_folder_and_yml")
         driver_line = "  postgres_driver: $(PormG._PG_DRIVER_PACKAGES[driver])\n"
     end
+    # YAML can write any text but this one, so it is refused before anything is written. The setting is named, never the value.
+    for (setting, value) in (("database", database), ("prod_database", something(prod_database, "")), ("host", host),
+                             ("username", username), ("password", password), ("time_zone", time_zone))
+        isvalid(value) || throw(InvalidConfigurationError(
+            "create_db_folder_and_yml: `$(setting)` is not valid UTF-8 text, so connection.yml cannot hold it."))
+    end
     db_folder = joinpath(path)
     if !isdir(db_folder)
         mkpath(db_folder)
@@ -61,7 +71,8 @@ function create_db_folder_and_yml(;
     yml_file = joinpath(db_folder, "connection.yml")
     databases = _environment_databases(adapter, database, prod_database)
     server_lines = lowercase(adapter) == "sqlite" ? "" :
-                   "  host: $host\n  username: $username\n  password: $password\n  port: $port\n$(driver_line)"
+                   string("  host: ", _yaml_text(host), "\n  username: ", _yaml_text(username), "\n  password: ", _yaml_text(password),
+                          "\n  port: ", port, "\n", driver_line)
     adapter_name = lowercase(adapter) == "sqlite" ? "SQLite" : adapter
     block(env::String, name::String) = """
 $env:
@@ -70,7 +81,7 @@ $env:
 $(server_lines)  config:
     change_db: true
     change_data: true
-    time_zone: '$time_zone'
+    time_zone: $(_yaml_quoted(time_zone))
 """
     # We overwrite if we are specifically calling this with details,
     # but the fail-forward in Configuration.jl checks if it exists first, and `setup` refuses an existing file.
@@ -111,10 +122,50 @@ end
 # The name as a YAML scalar that reads back as itself. A plain one is written as it is; quoted are `:memory:`, which YAML reads
 # as a mapping, a name with a space or a `#`, digits alone, and a word YAML has another meaning for.
 function _yaml_name(name::String)::String
-    plain = isempty(name) || (occursin(r"^[A-Za-z_./\\][A-Za-z0-9_./\\-]*$", name) && !occursin(r"^\.[0-9]", name) &&
+    plain = isempty(name) || (occursin(r"^[A-Za-z_./\\][A-Za-z0-9_./\\-]*\z", name) && !occursin(r"^\.[0-9]", name) &&
                               !(lowercase(name) in ("true", "false", "null", "yes", "no", "on", "off", "y", "n", ".", ".inf", ".nan")))
-    return plain ? name : string('\'', replace(name, "'" => "''"), '\'')
+    return plain ? name : _yaml_quoted(name)
 end
+
+# A host, user or password as a YAML scalar that reads back as itself: plain when `load`'s own reader gives the plain
+# spelling back, so an ordinary value is written as it always was (`10.0.0.5`, `f1-db.example.com`), and quoted otherwise
+# (`0123` read back as 83, `a #b` as `a`). An empty one stays empty.
+_yaml_text(value::String)::String = isempty(value) || _yaml_reads_plain(value) ? value : _yaml_quoted(value)
+
+function _yaml_reads_plain(value::String)::Bool
+    any(_yaml_needs_escape, value) && return false
+    # Never a plain scalar: an indicator first, `: `, ` #`, or a space at an end. Answered here because the reader does not
+    # return from some of them (`{-`, `[-`).
+    occursin(r"^[\[\]{},#&*!|>'\"%@`]|^[-?:](?: |\z)|: |:\z| #|^ | \z", value) && return false
+    try
+        block = PormG.YAML.load(string("dev:\n  value: ", value, "\n  next: 1\n"))
+        return isequal(block, Dict("dev" => Dict("value" => value, "next" => 1)))
+    catch e
+        # Whatever the reader raises (a date with a 13th month, on some versions), the answer is to quote the value.
+        e isa InterruptException && rethrow()
+        return false
+    end
+end
+
+# Single quotes, in which only `'` is special. A control character or a line break, which YAML folds into a space there, needs
+# double quotes and an escape. So does a value that starts with `'`: YAML.jl 0.4.7 takes the `''` after the opening quote as the end.
+function _yaml_quoted(value::String)::String
+    any(_yaml_needs_escape, value) || startswith(value, '\'') || return string('\'', replace(value, "'" => "''"), '\'')
+    io = IOBuffer()
+    print(io, '"')
+    for c in value
+        if c == '"' || c == '\\'
+            print(io, '\\', c)
+        elseif _yaml_needs_escape(c)
+            print(io, "\\u", string(UInt32(c); base = 16, pad = 4))
+        else
+            print(io, c)
+        end
+    end
+    print(io, '"')
+    return String(take!(io))
+end
+_yaml_needs_escape(c::Char)::Bool = iscntrl(c) || c in ('\u2028', '\u2029', '\ufeff')
 
 # The bindings the rendered models assign, in file order — parsed back from the text the file is
 # written from, with the one parser registration uses (#1602). A commented-out model (#134) is a

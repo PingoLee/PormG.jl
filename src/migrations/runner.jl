@@ -4277,8 +4277,9 @@ beside it.
 - **`transaction = true`** (default): the step and its record commit together. If `f` throws, both
   roll back, nothing is recorded, the error propagates, and the next call runs the step again. Let a
   database error leave `f`: SQLite rolls the whole transaction back on a few of them (a full disk,
-  `INSERT OR ROLLBACK`), and a step that caught one, or that left the transaction closed with its own `COMMIT`, raises
-  `TransactionError` and is not recorded. What it wrote after that point is stored, and what it committed itself. On
+  `INSERT OR ROLLBACK`), and a step that caught one raises `TransactionError` and is not recorded; nothing it wrote is kept.
+  A step that left the transaction closed with its own `COMMIT` raises it too, and what it committed, and wrote after that, is
+  stored. On
   MySQL a DDL statement inside `f` commits the transaction implicitly, so the writes before it stay
   and the step is no longer one unit: keep a MySQL data step to writes.
 - **`transaction = false`**: for what cannot run inside a transaction — PostgreSQL's
@@ -4360,13 +4361,13 @@ function _run_once_locked(f::Function, connection::PormGSQLite, settings::PormGS
       _data_step_recorded(connection, step) && return false
       f(connection)
       # A few errors make SQLite roll the transaction back by itself. When `f` caught one, the record would be written in
-      # autocommit: the step's writes were lost, the `COMMIT` failed, and the next call answered `:already_applied`. A step
-      # that sent its own `COMMIT` looks the same from here, so the message covers both.
+      # autocommit: the step's writes were lost, the `COMMIT` failed, and the next call answered `:already_applied`.
+      _refuse_ended_transaction(connection)
+      # A step that ended the transaction itself met no error, so the connection is asked.
       backend_transaction_gone(connection, transaction_connection_for(connection)) && throw(TransactionError(
-        "run_once($(repr(step))): the step's transaction is no longer open. SQLite rolled it back after an error the step " *
-        "caught, or the step ended it itself. The step is not recorded, so the next call runs it again. What it wrote after " *
-        "that point is stored, and after its own COMMIT what it wrote before it too: check the table first. Let a database " *
-        "error leave the step, and send no COMMIT in it."))
+        "run_once($(repr(step))): the step's transaction is no longer open: the step ended it itself, with a COMMIT or a " *
+        "ROLLBACK. The step is not recorded, so the next call runs it again. What it committed, and what it wrote after that " *
+        "point, is stored: check the table first. Send no COMMIT and no ROLLBACK in a step."))
       _record_data_step(connection, step, true)
       return true
     end

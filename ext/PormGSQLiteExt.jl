@@ -336,9 +336,12 @@ end
 # after it. The pool type is concrete, so `<:` added nothing a call could reach.
 PormG.backend_handle_type(::Type{PormG.ConnectionPool.SQLiteConnectionPool}) = SQLite.DB
 
-# SQLite's own answer: autocommit is on exactly when no transaction is open.
-PormG.backend_transaction_gone(::PormG.ConnectionPool.SQLiteConnectionPool, conn::SQLite.DB) =
-  SQLite.C.sqlite3_get_autocommit(conn.handle) != 0
+# SQLite's own answer: autocommit is on exactly when no transaction is open. A closed handle cannot say (the C call would read
+# through its null pointer), and the error it raised says so better than this would.
+function PormG.backend_transaction_gone(::PormG.ConnectionPool.SQLiteConnectionPool, conn::SQLite.DB)
+  handle = conn.handle   # read once: another task may close it
+  return handle != C_NULL && SQLite.C.sqlite3_get_autocommit(handle) != 0
+end
 
 PormG.backend_connect(pool::PormGSQLite; read_only::Bool = false) =
   _create_sqlite_connection(pool.connection_string; read_only = read_only)

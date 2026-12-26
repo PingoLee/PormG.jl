@@ -43,6 +43,7 @@ const _EF_FACTS = vcat(
    (PormG.Dialect, :_parenthesizes_db_default),     # a DEFAULT expression needs parens
    (PormG.ConnectionPool, :_begin_write_sql),       # how a write transaction opens
    (PormG.ConnectionPool, :_after_begin_sql),       # what runs right after it
+   (PormG.ConnectionPool, :_commits_ended_transaction),   # is COMMIT sent once the engine ended the transaction (#2003)
    (PormG.ConnectionPool, :_execute_async),         # which driver path a statement runs through
    (PormG.ConnectionPool, :_acquire_in_mode),       # how a connection is leased for a mode
    (PormG.ConnectionPool, :_acquire_for_statement), # … and for one statement
@@ -76,7 +77,7 @@ _ef_engine(T) = T isa Type && T <: PormG.PormGPostgres ? :postgres :
 # connection's: its key, how its transactions open, and how its statements run and lease. Every other
 # fact stays undecided — a `MethodError` naming it — until its phase adds it here, so a MySQL method
 # that appears without being listed (or a listed one that disappears) fails below.
-const _EF_MYSQL_DECIDED = Set([:_engine_key, :_begin_write_sql, :_after_begin_sql, :_execute_async,
+const _EF_MYSQL_DECIDED = Set([:_engine_key, :_begin_write_sql, :_after_begin_sql, :_commits_ended_transaction, :_execute_async,
                                :_duration_seconds_spelling,   # #1324: MySQL's EPOCH reads a duration's seconds
                                :_extracts_epoch_of,           # #1387: … and a date's and a timestamp's
                                :_acquire_in_mode, :_acquire_for_statement,

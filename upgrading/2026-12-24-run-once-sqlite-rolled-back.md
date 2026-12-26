@@ -9,12 +9,14 @@
 ### What changed
 
 SQLite rolls the whole transaction back by itself on a few errors: a full disk, an I/O error, a statement written `OR ROLLBACK`. When
-the step caught such an error and returned, `run_once` wrote its record outside any transaction. A step that leaves the transaction
-closed with its own `COMMIT` or `ROLLBACK` is refused the same way.
+the step caught such an error and returned, `run_once` wrote its record outside any transaction. The next statement of the step is
+now refused with `TransactionError`, and `run_once` raises it too, with the caught error in `cause`. A step that leaves the
+transaction closed with its own `COMMIT` or `ROLLBACK` is refused as well: it is not recorded, and what it committed is stored.
 
 | the step catches such an error, or ends the transaction | before | now |
 |---|---|---|
 | the first call | `StatementError` ("cannot commit - no transaction is active"), with the record kept | `TransactionError`, nothing recorded |
+| a statement the step sends after such an error | stored on its own | refused, not stored |
 | the next call | `:already_applied`, though the writes before the error were lost | runs the step again |
 
 ### How to find the calls to migrate

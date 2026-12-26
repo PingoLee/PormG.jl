@@ -13,10 +13,13 @@
 #     and even when a nested `atomic` was around it.
 #   * After that failure PormG refuses every statement on the block's own connection: the session is in autocommit, so
 #     each would commit by itself. A caller's own lifecycle on another connection is not touched.
+#   * SQLite rolls the whole transaction back at a few errors (a full disk, a statement written `OR ROLLBACK`) and leaves
+#     the connection in autocommit. The SQLite worker asks it right after a failed statement (`backend_transaction_gone`), and
+#     refuses the rest of the block, what was already queued included. No COMMIT follows: SQLite would refuse it.
 #   * `TransactionError.cause` is the error the block caught.
 #   * A block that commits is unchanged: BEGIN, its statements, COMMIT, and its value returned.
 #
-# Hermetic: mock pools. The servers' real answers are in test/integration/test_transactions.jl and
+# Hermetic: mock pools, and a temporary SQLite file for SQLite's own answers. The servers' real answers are in test/integration/test_transactions.jl and
 # test_mysql_backend.jl.
 # ============================================================
 
@@ -282,6 +285,291 @@ end
   copied = Ref{Any}(nothing)
   e = _se_error(() -> _SE_CP.run_in_transaction(() -> (copied[] = _se_error(() -> _SE_CP.fetch_copy(pool, "COPY t FROM STDIN", ["1"]))), pool))
   @test copied[] isa PormG.DatabaseError && e.cause === copied[]
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Transactions: SQLite ends the transaction at an error the block caught
+# A real SQLite file: `f(pool, codes)` with the table `driver2003` holding 'SEN'; `codes()` reads what is stored.
+# ─────────────────────────────────────────────────────────────────────────────
+function _se_sqlite(f)
+  mktempdir() do dir
+    pool = _SE_CP.SQLiteConnectionPool(joinpath(dir, "f1.sqlite"); split_read_write = true, pool_timeout = 2)
+    PormG.config["se2003_sl"] = PormG.Configuration.Settings(connections = pool)
+    try
+      PormG.fetch(pool, "CREATE TABLE driver2003 (code TEXT PRIMARY KEY);")
+      PormG.fetch(pool, "INSERT INTO driver2003 VALUES ('SEN');")
+      f(pool, () -> String[r.code for r in PormG.Migrations.Tables.rowtable(PormG.fetch(pool, "SELECT code FROM driver2003 ORDER BY code;"))])
+    finally
+      delete!(PormG.config, "se2003_sl")
+      PormG.ConnectionPool.close_pool!(pool)
+    end
+  end
+end
+_se_code(pool, code; or = "") = PormG.fetch(pool, "INSERT $(or) INTO driver2003 VALUES ('$(code)');")
+# How long a slow SQLite function takes. SQLite holds the connection's mutex during the call, and the mutex belongs to the thread:
+# with more than one, a `sleep` lets the worker come back on another thread, which then waits for that mutex forever.
+_se_pause(seconds) = Threads.nthreads() == 1 ? sleep(seconds) : Libc.systemsleep(seconds)
+_se_ends(pool) = _se_code(pool, "SEN"; or = "OR ROLLBACK")   # a duplicate that takes the whole transaction with it
+
+# What: a block that writes 'PRO', catches an error that ends the transaction (an `INSERT OR ROLLBACK`, a full database), and
+#   sends 'HAM' by each call a block has; the same with the failing statement in a nested `atomic`, caught outside it and
+#   inside it.
+# Expected: the next statement is refused with `TransactionError`; the end of the block raises it, with the very error the
+#   block caught in `cause`; only 'SEN' is stored. The next block on the pool commits.
+# Why: the later statements ran in autocommit and were stored, and the end raised "cannot commit - no transaction is
+#   active" as a `StatementError`, which hid the reason.
+@testset "an error that ends the transaction raises TransactionError on SQLite" begin
+  full(pool) = (n = only(PormG.Migrations.Tables.rowtable(PormG.fetch(pool, "PRAGMA page_count;"))).page_count;
+                PormG.fetch(pool, "PRAGMA max_page_count = $(n);");
+                PormG.fetch(pool, "INSERT INTO driver2003 VALUES (hex(zeroblob(200000)));"))
+  conn_of(p) = PormG.Configuration.transaction_connection_for(p)
+  for (name, ends) in (("OR ROLLBACK", _se_ends), ("full database", full)), nested in (false, true)
+    @testset "$name, nested = $nested" begin
+      _se_sqlite() do pool, codes
+        caught, later = Ref{Any}(nothing), Any[]
+        e = _se_error(() -> PormG.atomic(pool) do
+          _se_code(pool, "PRO")
+          caught[] = _se_error(nested ? () -> PormG.atomic(() -> ends(pool), pool) : () -> ends(pool))
+          push!(later, _se_error(() -> _se_code(pool, "HAM")))
+          push!(later, _se_error(() -> PormG.fetch(pool, "INSERT INTO driver2003 VALUES ('HAM');"; conn = conn_of(pool))))
+          push!(later, _se_error(() -> _SE_CP.with_transaction(pool, "INSERT INTO driver2003 VALUES ('HAM');"; conn = conn_of(pool))))
+          push!(later, _se_error(() -> PormG.atomic(() -> _se_code(pool, "HAM"), pool)))
+          "done"
+        end)
+        @test caught[] isa PormG.DatabaseError
+        @test e isa PormG.TransactionError && e.cause === caught[]
+        @test length(later) == 4 && all(x -> x isa PormG.TransactionError && x.cause === caught[], later)
+        @test occursin("SQLite", PormG.error_message(e)) && occursin("run the whole block again", PormG.error_message(e))
+        @test codes() == ["SEN"]
+        @test all(pool.available)
+        @test PormG.atomic(() -> (_se_code(pool, "LEC"); "next"), pool) == "next"
+        @test codes() == ["LEC", "SEN"]
+      end
+    end
+  end
+
+  # A nested block that swallows the error inside itself raises at its own end, and so does the outer one.
+  _se_sqlite() do pool, codes
+    inner = Ref{Any}(nothing)
+    e = _se_error(() -> PormG.atomic(pool) do
+      inner[] = _se_error(() -> PormG.atomic(() -> _se_swallow(pool, "INSERT OR ROLLBACK INTO driver2003 VALUES ('SEN');"), pool))
+    end)
+    @test inner[] isa PormG.TransactionError && e isa PormG.TransactionError && e.cause isa PormG.IntegrityError
+    @test codes() == ["SEN"]
+  end
+
+  # Not caught, it leaves the block as itself.
+  _se_sqlite() do pool, codes
+    e = _se_error(() -> PormG.atomic(() -> (_se_code(pool, "PRO"); _se_ends(pool)), pool))
+    @test e isa PormG.IntegrityError && codes() == ["SEN"] && all(pool.available)
+  end
+end
+
+# What: `without_foreign_keys`, which opens a transaction of its own, with the same swallowed error; then its error not caught.
+# Expected: `TransactionError` with the cause and nothing stored after the rollback, whatever `check_on_exit` says; the
+#   connection comes back with foreign keys enforced and no failed ROLLBACK is logged.
+# Why: the block kept no failure record, so 'HAM' was stored in autocommit and the COMMIT raised a `StatementError`.
+@testset "without_foreign_keys gives the same answer on SQLite" begin
+  for check in (true, false)
+    _se_sqlite() do pool, codes
+      later = Ref{Any}(nothing)
+      e = @test_logs min_level = Base.CoreLogging.Error _se_error(() -> PormG.without_foreign_keys(pool; check_on_exit = check) do
+        _se_code(pool, "PRO")
+        _se_swallow(pool, "INSERT OR ROLLBACK INTO driver2003 VALUES ('SEN');")
+        later[] = _se_error(() -> _se_code(pool, "HAM"))
+      end)
+      @test e isa PormG.TransactionError && e.cause isa PormG.IntegrityError && later[] isa PormG.TransactionError
+      @test codes() == ["SEN"] && all(pool.available)
+      e = @test_logs min_level = Base.CoreLogging.Error _se_error(() -> PormG.without_foreign_keys(() -> _se_ends(pool), pool; check_on_exit = check))
+      @test e isa PormG.IntegrityError
+      @test PormG.atomic(() -> only(PormG.Migrations.Tables.rowtable(PormG.fetch(pool, "PRAGMA foreign_keys;"))).foreign_keys, pool) == 1
+      # An ordinary caught error keeps the other writes here too.
+      @test PormG.without_foreign_keys(() -> (_se_code(pool, "PRO"); _se_swallow(pool, "INSERT INTO driver2003 VALUES ('SEN');"); "done"), pool; check_on_exit = check) == "done"
+      @test codes() == ["PRO", "SEN"]
+    end
+  end
+end
+
+# What: an ordinary error the block catches (a UNIQUE violation, a missing table), directly and in a nested `atomic`.
+# Expected: the block returns its value and keeps its other writes, as before.
+# Why: SQLite undoes that statement alone, and a wrong answer from the connection would refuse a healthy block.
+@testset "an ordinary caught error keeps the other writes on SQLite" begin
+  _se_sqlite() do pool, codes
+    value = PormG.atomic(pool) do
+      _se_code(pool, "PRO")
+      _se_swallow(pool, "INSERT INTO driver2003 VALUES ('SEN');")
+      _se_swallow(pool, "SELECT * FROM no_such_table;")
+      try PormG.atomic(() -> _se_code(pool, "SEN"), pool) catch e; e isa PormG.IntegrityError || rethrow() end
+      _se_code(pool, "HAM")
+      "done"
+    end
+    @test value == "done" && codes() == ["HAM", "PRO", "SEN"]
+  end
+end
+
+# What: several statements of one block in the worker's queue when one of them ends the transaction: an INSERT behind it, a nested
+#   `atomic` in another task (with a slow read between them), and a nested `atomic` that awaits the failing statement itself.
+# Expected: everything behind the failure is refused, so only 'SEN' is stored; `cause` is the statement that ended the
+#   transaction, not the one awaited first; the writer goes back with no transaction open, and the next block commits.
+# Why: the awaiting task asked too late. A queued `SAVEPOINT` had opened a new transaction by then: 'HAM' was stored, or the
+#   connection went back to the pool inside that transaction, and later writes on it were lost without an error.
+@testset "statements already queued behind the error are refused on SQLite" begin
+  ends = "INSERT OR ROLLBACK INTO driver2003 VALUES ('SEN');"
+  ham(pool) = PormG.atomic(() -> _se_code(pool, "HAM"), pool)
+  bodies = (
+    insert = pool -> begin
+      a, b = PormG.fetch_async(pool, ends), PormG.fetch_async(pool, "INSERT INTO driver2003 VALUES ('HAM');")
+      (_se_error(() -> PormG.await_result(a)), _se_error(() -> PormG.await_result(b)))
+    end,
+    other_task = pool -> begin
+      caught, other = Ref{Any}(nothing), Ref{Any}(nothing)
+      @sync begin
+        @async caught[] = _se_error(() -> PormG.fetch(pool, ends))
+        @async _se_error(() -> PormG.fetch(pool, "SELECT slowly2003(1) AS x;"))
+        @async other[] = _se_error(() -> ham(pool))
+      end
+      (caught[], other[])
+    end,
+    awaited_inside = pool -> begin
+      t = PormG.fetch_async(pool, ends)   # the nested block is refused at its SAVEPOINT, before it awaits `t`
+      other = _se_error(() -> PormG.atomic(() -> (_se_error(() -> PormG.await_result(t)); _se_code(pool, "HAM")), pool))
+      (_se_error(() -> PormG.await_result(t)), other)
+    end,
+    awaited_last = pool -> begin
+      a, b = PormG.fetch_async(pool, ends), PormG.fetch_async(pool, "SELECT * FROM no_such_table;")
+      other = _se_error(() -> PormG.await_result(b))
+      (_se_error(() -> PormG.await_result(a)), other)
+    end)
+  for (name, body) in pairs(bodies), open_block in (PormG.atomic, PormG.without_foreign_keys)
+    @testset "$name in $(nameof(open_block))" begin
+      _se_sqlite() do pool, codes
+        writer = pool.connections[pool.writer_slot]
+        Main.SQLite.register(writer, x -> (_se_pause(0.2); x); nargs = 1, name = "slowly2003")
+        seen = Ref{Any}(nothing)
+        e = _se_error(() -> open_block(() -> (_se_code(pool, "PRO"); seen[] = body(pool)), pool))
+        @test seen[][1] isa PormG.IntegrityError && seen[][2] isa PormG.TransactionError
+        @test e isa PormG.TransactionError && e.cause === seen[][1]
+        @test codes() == ["SEN"]
+        @test all(pool.available) && PormG.backend_transaction_gone(pool, pool.connections[pool.writer_slot])
+        @test PormG.atomic(() -> (_se_code(pool, "LEC"); "next"), pool) == "next"
+        @test codes() == ["LEC", "SEN"]
+      end
+    end
+  end
+end
+
+# What: the block's own handle closed under it. Expected: the driver's error, as it is, and never "SQLite rolled back": a closed
+#   handle cannot be asked. The next block works. Why: asking reads through a null pointer.
+@testset "a closed handle is not taken for a rolled-back transaction" begin
+  _se_sqlite() do pool, codes
+    e = _se_error(() -> PormG.atomic(pool) do
+      close(PormG.Configuration.transaction_connection_for(pool))
+      _se_swallow(pool, "INSERT INTO driver2003 VALUES ('HAM');")
+    end)
+    @test e isa PormG.DatabaseError
+    @test PormG.atomic(() -> (_se_code(pool, "LEC"); "next"), pool) == "next" && codes() == ["LEC", "SEN"]
+  end
+end
+
+# What: the worker's statement call on a mock pool that counts the question: a statement before any failure, a failure after which the
+#   transaction is open, one that ended it, one outside a block, and the statement after the end.
+# Expected: only a failed statement of a block asks, once. A failure that ended nothing is answered as it was raised; the one that
+#   did is the `cause`, and the next statement is refused with it.
+# Why: a block whose statements succeed pays nothing for this check, and an error SQLite survives must reach its caller unchanged.
+mutable struct SESlPool2003 <: PormG.PormGSQLite
+  gone::Bool
+  asked::Int
+  ran::Int
+end
+SESlPool2003(gone, asked) = SESlPool2003(gone, asked, 0)
+PormG.backend_execute(p::SESlPool2003, conn, sql::String, params) = (p.ran += 1; occursin("fails", sql) ? error("mock: refused") : "ran")
+PormG.backend_transaction_gone(p::SESlPool2003, @nospecialize(conn)) = (p.asked += 1; p.gone)
+@testset "SQLite is asked only after a failed statement" begin
+  pool, failure, raised = SESlPool2003(false, 0), PormG.Configuration._TransactionFailure(), ErrorException("mock: refused")
+  run(sql; record = failure) = _SE_CP._run_sqlite_statement(_SE_CP._SQLiteStatement(pool, sql, nothing, nothing, record), nothing)
+  @test run("SELECT 1") == "ran" && run("SELECT 1"; record = nothing) == "ran" && pool.asked == 0
+  @test _se_error(() -> run("INSERT fails")) isa ErrorException
+  @test pool.asked == 1 && !PormG.Configuration._has_ended(failure)
+  pool.gone = true
+  @test _se_error(() -> run("INSERT fails"; record = nothing)) isa ErrorException && pool.asked == 1
+  err = _se_error(() -> run("INSERT fails"))
+  @test err isa PormG.DatabaseError && pool.asked == 2 && PormG.Configuration._failure_cause(failure) === err
+  refused = _se_error(() -> run("SELECT 1"))
+  @test refused isa PormG.TransactionError && refused.cause === err && pool.asked == 2 && pool.ran == 5
+  # Written once: neither a later error nor a savepoint that clears its own replaces the reason.
+  PormG.Configuration._mark_ended!(failure, PormG.IntegrityError("SQLite", ErrorException("mock: a later one")))
+  @atomic failure.cause = nothing
+  @test PormG.Configuration._failure_cause(failure) === err
+end
+
+# What: a COMMIT that succeeds while the mark is set, as a leaked task's failing statement right behind it can leave it; SQLite's
+#   commit hook sets it here, during the COMMIT. Then a Ctrl-C while the COMMIT waits, in a block already marked.
+# Expected: the block's value, since that COMMIT proves the transaction was open; the bare `InterruptException` (#1723).
+# Why: the block's rows are stored, and an error that says to run the block again would write them twice.
+const _SE_MARKED = Ref{Any}(nothing)
+function _se_mark_on_commit(::Ptr{Cvoid})::Cint
+  _SE_MARKED[] === nothing ||
+    PormG.Configuration._mark_ended!(_SE_MARKED[], PormG.IntegrityError("SQLite", ErrorException("mock: behind the COMMIT")))
+  return 0
+end
+@testset "the mark is read after a COMMIT that failed alone on SQLite" begin
+  conn_of(p) = PormG.Configuration.transaction_connection_for(p)
+  _se_sqlite() do pool, codes
+    writer = pool.connections[pool.writer_slot]
+    Main.SQLite.C.sqlite3_commit_hook(writer.handle, @cfunction(_se_mark_on_commit, Cint, (Ptr{Cvoid},)), C_NULL)
+    try
+      @test PormG.atomic(pool) do
+        _SE_MARKED[] = PormG.Configuration._transaction_failure(pool, conn_of(pool))
+        _se_code(pool, "PRO")
+        "done"
+      end == "done"
+      @test PormG.Configuration._has_ended(_SE_MARKED[]) && codes() == ["PRO", "SEN"]
+    finally
+      _SE_MARKED[] = nothing
+      Main.SQLite.C.sqlite3_commit_hook(writer.handle, C_NULL, C_NULL)
+    end
+  end
+  for open_block in (PormG.atomic, PormG.without_foreign_keys)
+    _se_sqlite() do pool, codes
+      Main.SQLite.register(pool.connections[pool.writer_slot], x -> (_se_pause(0.6); x); nargs = 1, name = "slowly2003")
+      handed = Channel{Any}(1)
+      # Created before the block, so its statement is not the block's: it is not refused, and the COMMIT waits behind it.
+      outside = @async _se_error(() -> PormG.fetch(pool, "SELECT slowly2003(1) AS x;"; conn = take!(handed)))
+      block = @async _se_error(() -> open_block(pool) do
+        PormG.fetch_async(pool, "INSERT OR ROLLBACK INTO driver2003 VALUES ('SEN');")
+        put!(handed, conn_of(pool))
+        yield()
+      end)
+      sleep(0.2)
+      @test !istaskdone(block)
+      schedule(block, InterruptException(); error = true)
+      @test fetch(block) isa InterruptException
+      wait(outside)
+      @test PormG.atomic(() -> (_se_code(pool, "LEC"); "next"), pool) == "next" && codes() == ["LEC", "SEN"]
+    end
+  end
+end
+
+# What: a block that returns without awaiting the statement that ends its transaction.
+# Expected: `TransactionError` with that statement's error, and nothing stored. Why: the mark is set only once the worker reaches
+#   the statement, after the block returned, and the COMMIT behind it failed with "no transaction is active".
+@testset "a statement nobody awaited ends the transaction on SQLite" begin
+  for open_block in (PormG.atomic, (f, p) -> PormG.without_foreign_keys(f, p),
+                     (f, p) -> PormG.without_foreign_keys(f, p; check_on_exit = false))
+    _se_sqlite() do pool, codes
+      Main.SQLite.register(pool.connections[pool.writer_slot], x -> (_se_pause(0.2); x); nargs = 1, name = "slowly2003")
+      e = _se_error(() -> open_block(pool) do
+        _se_code(pool, "PRO")
+        PormG.fetch_async(pool, "SELECT slowly2003(1) AS x;")
+        PormG.fetch_async(pool, "INSERT OR ROLLBACK INTO driver2003 VALUES ('SEN');")
+        yield()
+        "done"
+      end)
+      @test e isa PormG.TransactionError && e.cause isa PormG.IntegrityError
+      @test codes() == ["SEN"] && all(pool.available)
+      @test PormG.atomic(() -> (_se_code(pool, "LEC"); "next"), pool) == "next" && codes() == ["LEC", "SEN"]
+    end
+  end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────

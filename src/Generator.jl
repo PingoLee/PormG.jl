@@ -18,8 +18,8 @@ any file already there. It has three environment blocks, each with its own datab
 On a server engine the databases are not created, and an empty `database` stays empty in every block. On SQLite an empty one
 is `database.sqlite`, and `:memory:` or a `file:` URI is written as it is in the three.
 
-The host, username and password are the exact text given: `load` reads back what was passed, whatever characters it has. The time
-zone is written the same way. A value is quoted in the file only when YAML would read it as something else (`0123`, `a #b`, `null`). Quotes inside a
+The host, username and password are the exact text given: `load` reads back what was passed, whatever characters it has. A
+value is quoted in the file only when YAML would read it as something else (`0123`, `a #b`, `null`). The time zone is always quoted. Quotes inside a
 value are part of it, so pass a password without YAML quotes. Text that is not valid UTF-8 is refused.
 
 `postgres_driver` (#1676) writes `postgres_driver: <value>` into each environment block of a PostgreSQL

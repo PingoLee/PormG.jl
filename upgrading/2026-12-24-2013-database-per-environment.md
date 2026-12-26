@@ -4,6 +4,7 @@
 - **PormG ref**: #2013, `src/Generator.jl` (`create_db_folder_and_yml`), `src/tools.jl` (`setup`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change, for files written from now on. A `connection.yml` you already have is not touched.
+  Quotes typed around a password are part of it now.
 
 ### What changed
 
@@ -18,8 +19,8 @@ wrote only a `dev` block for SQLite. The file `load(…; scaffold = true)` write
 `setup` also:
 
 - asks for the production database name on PostgreSQL and MySQL, after every question it already asked;
-- writes a name in quotes when YAML would read it as something else (`:memory:`, a name with a space or a `#`). Some of those files did not load,
-  or loaded another name;
+- writes a name in quotes when it holds a space, a `#` or a `:`. YAML read some of those as something else: a file with `:memory:` did not
+  load, and `a #b` was read as `a`;
 - adds `.sqlite` to a SQLite file name typed without an extension;
 - raises `InvalidConfigurationError` before its first question when the folder already has a `connection.yml`. It used to replace the
   file. `create_db_folder_and_yml` called directly still replaces it.

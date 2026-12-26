@@ -22,8 +22,8 @@ refusal, and `create`, `update`, `validate_value` and `bulk_copy` the check's. E
 | a `DecimalField`, date, time, duration, UUID, boolean or text field | any | the same | unchanged |
 
 The message follows: `bulk_insert` says "expected Int64 or an integer string, got String (from column grid)" where it said "The value is
-not a valid number (from column grid)". A collection given to a scalar column keeps the bulk writers' own sentence, "a column holds a
-single value". When a row has several bad cells, a bulk write still reports one of them, and it can be another one than before: every
+not a valid number (from column grid)". A collection given to a scalar column is refused as before:
+a text or date field says "a column holds a single value", an integer field "expected Int64, … got Vector{Int64}". When a row has several bad cells, a bulk write still reports one of them, and it can be another one than before: every
 cell's check runs first, then every cell's formatter.
 
 ### How to find the calls to migrate

@@ -36,7 +36,7 @@ The text of both questions changed. A script that waits for a prompt before it a
 ### How to find the calls to migrate
 
 ```
-grep -rnE "PormG\.setup\(|[^_a-z]setup\(" --include=*.jl --include=*.sh .
+grep -rnE "(^|[^_a-z])setup\(" --include=*.jl --include=*.sh .
 ```
 
 ### Migrate your app

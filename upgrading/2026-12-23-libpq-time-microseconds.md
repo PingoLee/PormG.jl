@@ -33,6 +33,7 @@ grep -rnE "trunc\(.*Millisecond|ArgumentError" --include=*.jl .
 Compare whole values, or cut both sides. To read a column that holds `24:00:00`, read it as text:
 
 ```julia
+using PormG.Functions   # Cast
 # before: raised ArgumentError under LibPQ
 M.Race.objects.values("raceid", "time").list()
 # after

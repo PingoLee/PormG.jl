@@ -34,6 +34,7 @@ grep -rnE "typemax\(DateTime\)|DateTime\([0-9]{5,}" --include=*.jl .
 ### Migrate your app
 
 ```julia
+using Dates
 # before
 M.Race.objects.filter("start_at__@lt" => typemax(DateTime))
 # after

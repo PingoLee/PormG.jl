@@ -47,7 +47,8 @@ their range, only that a text was a base-10 number, so a value that is no intege
 | an integer, integer text (`"12"`), an integer-valued `Decimal` | stored | stored | stored | unchanged |
 
 A negative integer and one past the field's end stay `:range`. `get_or_create` checks only the range of its lookup value, before it looks
-the row up: there `-0.5` is `:range`, and `12.0` still finds the row that holds 12.
+the row up: there `-0.5` is `:range`, `12.0` still finds the row that holds 12, and
+text that is no integer, such as `"abc"`, is still `:format`.
 
 "Any writer" is `create`, `update`, `save`, `get_or_create`, `update_or_create`, `bulk_insert`, `bulk_update` and `bulk_copy`. Filters
 are not checked, and rows that already hold a wider value still read. `get_or_create` refuses such a value in its lookup too, even

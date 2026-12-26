@@ -13,7 +13,7 @@ On a database with no pending plan, `migrate` returned `:nothing_pending` and `d
 | call | before | now |
 |---|---|---|
 | `dry_run("db")`, no `pending_migrations.jl` | `InvalidMigrationError`: "No pending migrations found at: …" | an empty `DryRunResult`: no statements, not destructive |
-| `println(dry_run("db"))`, nothing pending | raised, or "Safe" over an empty list for a plan with no statements | `Nothing pending` |
+| `println(dry_run("db"))`, nothing pending | raised, or "Safe" over an empty list for a plan with no statements | `Dry Run Result:`, then `Nothing pending` |
 | `dry_run("db")`, a plan file that does not parse | `InvalidMigrationError` | unchanged |
 
 ### How to find the calls to migrate

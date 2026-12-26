@@ -44,6 +44,7 @@ The calls stay as they are; some stored rows may need rewriting. On SQLite, a ro
 `filter("cost" => 1.1f0)`, which found it, does not any more. Rewrite such rows once, at the column's own scale:
 
 ```julia
+using PormG.Functions   # Round
 M.Part.objects.filter("cost__@isnull" => false).update("cost" => Round("cost", 3))
 ```
 

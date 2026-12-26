@@ -8,7 +8,7 @@
 ### What changed
 
 `setup` and `create_db_folder_and_yml` wrote the name they were given into every PostgreSQL block, so a test run used the `dev` database, and
-wrote only a `dev` block for SQLite. `load(…; scaffold = true)` passes no name, so only its SQLite file changes: it gains the two blocks.
+wrote only a `dev` block for SQLite. The file `load(…; scaffold = true)` writes is a PostgreSQL one with no name in it, and does not change.
 
 | for the name `f1` (`f1.sqlite` on SQLite) | `dev` | `test` before → now | `prod` before → now |
 |---|---|---|---|
@@ -18,7 +18,7 @@ wrote only a `dev` block for SQLite. `load(…; scaffold = true)` passes no name
 `setup` also:
 
 - asks for the production database name on PostgreSQL and MySQL, after every question it already asked;
-- writes a name in quotes when YAML would read it as something else (`:memory:`, a name with a space or a `#`). Such a file did not load,
+- writes a name in quotes when YAML would read it as something else (`:memory:`, a name with a space or a `#`). Some of those files did not load,
   or loaded another name;
 - adds `.sqlite` to a SQLite file name typed without an extension;
 - raises `InvalidConfigurationError` before its first question when the folder already has a `connection.yml`. It used to replace the
@@ -42,7 +42,7 @@ A value YAML already read as itself is written as before. Text that is not valid
 ### How to find the calls to migrate
 
 ```
-grep -rnE "create_db_folder_and_yml|PormG\.setup\(|scaffold *= *true" --include=*.jl .
+grep -rnE "create_db_folder_and_yml|PormG\.setup\(" --include=*.jl .
 ```
 
 ### Migrate your app

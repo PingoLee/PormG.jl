@@ -1,6 +1,6 @@
 ## `setup` accepts the adapter's name, offers MySQL, and asks again for an answer it does not know (#2012, #2026)
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #2012, #2026, `src/tools.jl` (`setup`, `_ask_adapter`, `_ask_postgres_driver`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change, `PormG.setup` only. A script that feeds it prepared answers can be asked one more question,

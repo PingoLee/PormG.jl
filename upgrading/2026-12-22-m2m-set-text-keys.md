@@ -1,6 +1,6 @@
 ## Many-to-many `set` keeps a link whose integer key is given as text
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `src/querybuilder/many_to_many.jl` (`set`)
 - **Recorded**: 2026-12-22
 - **Severity**: behavior change (bug fix). `set` no longer rewrites a link whose key is given as integer text.

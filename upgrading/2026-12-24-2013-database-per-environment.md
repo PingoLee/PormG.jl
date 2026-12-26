@@ -1,6 +1,6 @@
 ## A new `connection.yml` names one database per environment, and `setup` keeps an existing one (#2013)
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #2013, `src/Generator.jl` (`create_db_folder_and_yml`), `src/tools.jl` (`setup`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change, for files written from now on. A `connection.yml` you already have is not touched.

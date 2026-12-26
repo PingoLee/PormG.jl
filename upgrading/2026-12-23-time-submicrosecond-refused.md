@@ -1,6 +1,6 @@
 ## A time finer than a microsecond raises `InvalidValueError` on PostgreSQL and MySQL
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #2005, `src/value_repr.jl` (`_check_time`), `src/querybuilder/select_nodes.jl` (`_check_declared_time`)
 - **Recorded**: 2026-12-23
 - **Severity**: behavior change. A write or a filter that the server rounded now raises before any row is sent. SQLite is unchanged.

@@ -1,6 +1,6 @@
 ## MySQL: a `BigInt`, `Int128` or `UInt128` value binds instead of raising
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `src/querybuilder/parameters.jl` (`_mysql_wide_integer`)
 - **Recorded**: 2026-12-22
 - **Severity**: behavior change (bug fix), MySQL only. A call that raised now runs, or raises another exception type:

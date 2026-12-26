@@ -1,6 +1,6 @@
 ## An integer outside its field's range raises `InvalidValueError` in every writer, and the positive fields take integers only
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `src/querybuilder/value_validation.jl` (`_validate_integer_range`, `_validate_integer_value`), `src/models/fields.jl` (`IntegerField`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change. On SQLite, a write that stored such a value now raises. On PostgreSQL and MySQL the write

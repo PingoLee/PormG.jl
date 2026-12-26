@@ -1,6 +1,6 @@
 ## Many-to-many `add` and `set` refuse a target with no key, and follow a key that is a relation
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `src/querybuilder/many_to_many.jl` (`_m2m_target_ids`, `_m2m_key_field`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change (bug fix). A call that wrote a NULL link, or failed on the server, raises before any SQL.

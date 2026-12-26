@@ -1,6 +1,6 @@
 ## `__@yyyy_mm` takes a one-digit month; a returned bulk key keeps every digit; a refused time states its grammar (#1966)
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #1966 ; `src/Models.jl` (`format_yyyy_mm`, `_TIME_GRAMMAR_TEXT`, `_format_time_text`), `src/models/fields.jl` (`normalize_time_default`), `src/querybuilder/execution_bulk.jl` (`_bulk_returning_key_text`)
 - **Recorded**: 2026-12-19
 - **Severity**: behavior change. `__@yyyy_mm` accepts `"2024-1"` (it raised `InvalidValueError`) and binds `"2024-01"`;

@@ -1,6 +1,6 @@
 ## `dry_run` returns an empty result when nothing is pending (#2014)
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #2014, `src/migrations/runner.jl` (`dry_run`, `DryRunResult`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change. Code that catches the error to mean "the database is up to date" no longer sees one.

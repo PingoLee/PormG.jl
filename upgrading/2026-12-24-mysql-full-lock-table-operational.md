@@ -1,6 +1,6 @@
 ## MySQL error 1206, a full lock table, raises `OperationalError`
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `ext/PormGMySQLExt.jl` (`_OPERATIONAL_ERRNOS`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change, MySQL only. The error's type changes, so a `catch` that names it must too.

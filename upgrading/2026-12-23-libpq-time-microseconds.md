@@ -1,6 +1,6 @@
 ## A PostgreSQL time read through LibPQ keeps its microseconds, and `24:00:00` raises `StatementError`
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #2004, `ext/PormGLibPQExt.jl`, `ext/PormGPostgresExt.jl`, `src/value_repr.jl` (`_pg_time`)
 - **Recorded**: 2026-12-23
 - **Severity**: behavior change. A read under LibPQ returns a different value, and one error changes: its type under LibPQ, its message under Postgres.jl.

@@ -1,6 +1,6 @@
 ## A float compared with, or written to, a `DecimalField` is the decimal it spells
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `src/Models.jl` (`float_decimal_text`), `src/querybuilder/value_validation.jl` (`_written_decimal`),
   `src/querybuilder/filter_nodes.jl` (`_decimal_filter_values`)
 - **Recorded**: 2026-12-22

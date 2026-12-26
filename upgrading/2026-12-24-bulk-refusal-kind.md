@@ -1,6 +1,6 @@
 ## A bulk write refuses a value with the `kind` and the reason `create` gives
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `src/querybuilder/execution_bulk.jl` (`_bulk_row_refusal`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change (bug fix), for code that reads `InvalidValueError.kind` or its message, and in two cases `e.field`. The error

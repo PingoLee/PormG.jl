@@ -1,6 +1,6 @@
 ## A `DecimalField` default the column cannot hold is refused at declaration (#1967)
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #1967 ; `src/Models.jl` (`_decimal_default_bounds`), `src/models/fields.jl` (`DecimalField`), `src/migrations/importers.jl` (`_py_decimal_call_text`)
 - **Recorded**: 2026-12-19
 - **Severity**: behavior change. A `DecimalField` default with more fraction digits than `decimal_places`, or more

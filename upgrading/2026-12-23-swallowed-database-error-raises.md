@@ -1,6 +1,6 @@
 ## A transaction block that swallows a database error raises `TransactionError` when nothing was kept
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #2003, `src/ConnectionPool.jl` (`run_in_transaction`, `atomic`)
 - **Recorded**: 2026-12-23
 - **Severity**: behavior change. A block that returned normally and had lost its writes now raises.

@@ -1,6 +1,6 @@
 ## `@isnull` on an alias of a computed expression builds instead of raising `FilterError` (#1993)
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #1993 ; `src/querybuilder/projection_types.jl` (`_alias_takes_isnull`), `src/querybuilder/filter_nodes.jl`
 - **Recorded**: 2026-12-22
 - **Severity**: behavior change. A query that raised when it was built now runs. No query that ran before changes.

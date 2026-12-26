@@ -40,20 +40,19 @@ function _bv_old_chain(f)
   QB._is_network_field(f) && return :network
   QB._is_binary_field(f) && return :binary
   QB._is_array_field(f) && return :array
-  QB._is_positive_integer_field(f) && return :positive_integer
   return :none
 end
 const _BV_NAMES = Dict(_BV_QB._VC_NONE => :none, _BV_QB._VC_INTEGER => :integer, _BV_QB._VC_DECIMAL => :decimal,
   _BV_QB._VC_FLOAT => :float, _BV_QB._VC_DATE => :date, _BV_QB._VC_TIME => :time, _BV_QB._VC_DURATION => :duration,
   _BV_QB._VC_DATETIME => :datetime, _BV_QB._VC_DECIMAL_LIKE => :decimal_like, _BV_QB._VC_UUID => :uuid,
   _BV_QB._VC_BOOLEAN => :boolean, _BV_QB._VC_JSON => :json, _BV_QB._VC_NETWORK => :network,
-  _BV_QB._VC_BINARY => :binary, _BV_QB._VC_ARRAY => :array, _BV_QB._VC_POSITIVE_INTEGER => :positive_integer)
+  _BV_QB._VC_BINARY => :binary, _BV_QB._VC_ARRAY => :array)
 
 @testset "Bulk-write validation decides each column's value check once (#1859)" begin
 
   # What: `_value_check` for one instance of every field struct `AnyField` names (and the field types an
   #   `ArrayField` takes as its base).
-  # Expected: exactly the arm the old predicate chain chose — `IntegerField`/`IDField` → integer, `DecimalField` →
+  # Expected: exactly the arm the old predicate chain chose — every integer field → integer, `DecimalField` →
   #   decimal, `FloatField` → float, `CharField`/`TextField`/… → none, `BinaryField` → binary, `ArrayField` → array, …
   # Why: the decision replaced the chain per cell; a field that took another arm would be validated differently.
   @testset "the decision is the chain's, for every field struct" begin
@@ -76,6 +75,8 @@ const _BV_NAMES = Dict(_BV_QB._VC_NONE => :none, _BV_QB._VC_INTEGER => :integer,
       push!(seen, got)
       @test (nameof(typeof(f)), got) == (nameof(typeof(f)), want)
     end
+    # The chain above asks the predicate `_value_check` asks, so the positive fields' arm is stated here.
+    @test _BV_QB._value_check(M.PositiveIntegerField()) === _BV_QB._value_check(M.PositiveSmallIntegerField()) === _BV_QB._VC_INTEGER
     # Every arm the chain has is reached by some field above, except `decimal_like` (a FloatField is `float` first).
     @test setdiff(Set(values(_BV_NAMES)), seen) == Set([:decimal_like])
   end

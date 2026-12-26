@@ -349,7 +349,8 @@ end
             PormG              => [:import_models, :install_ai_skills, :precompile_queries, :precompile_workload, :setup],
             # `DataFrame` left the set with #1344: a query is a Tables.jl source and DataFrames' own
             # constructor reads it, so PormG owns no `DataFrame` binding to mark.
-            PormG.QueryBuilder => [:ObjectHandler, :delete, :earliest, :explain_query, :first,
+            # `SQLOrder` and `SQLField` (#2015): the guide's way to say where NULLs land.
+            PormG.QueryBuilder => [:ObjectHandler, :SQLField, :SQLOrder, :delete, :earliest, :explain_query, :first,
                                    :inspect_query, :last, :latest, :list, :save, :show_query],
             # Models: the 27 field constructors #289 declared, plus the three entry points #295
             # added (`Model`, `set_models`, `UniqueConstraint`), `Index` (#347),

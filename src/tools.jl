@@ -244,6 +244,10 @@ The file has a `dev`, a `test` and a `prod` block, each with its own database (#
 type, `test` gets `<name>_test`, which you create before running tests, and `prod` is asked last, with `dev`'s name as the
 default. On SQLite they are `<name>.sqlite`, `<name>_test.sqlite` and `<name>_prod.sqlite`. `setup` ends by printing the three.
 
+The host, user, password and time zone are written so that `load` reads back what you typed. Do not put quotes around a password:
+they would be part of it. Spaces at either end of an answer are dropped; for a password that starts or ends with one, call
+`PormG.Generator.create_db_folder_and_yml`.
+
 A folder that already has a `connection.yml` is refused with `InvalidConfigurationError` before the first question, and
 nothing is written: edit the file, or remove it.
 

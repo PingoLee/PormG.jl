@@ -234,13 +234,13 @@ end
 
 Interactively setup the `connection.yml` file for PormG.
 This will prompt for database adapter, name, and connection details. The adapter is answered with its
-number or its name, in any case (`postgres` is PostgreSQL too), and an answer that is neither is asked again (#2012); for MySQL, copy the
-`connection.yml` in the documentation's *Using MySQL* instead. For PostgreSQL it also asks
-which driver opens the connections, LibPQ (the default) or Postgres. A typed answer is written as
+number or its name, in any case (`postgres` is PostgreSQL too), and an answer that is neither is asked again (#2012). PostgreSQL
+and MySQL are asked the same questions, with their own default port (5432 and 3306). For PostgreSQL it also asks
+which driver opens the connections, LibPQ (the default) or Postgres.jl, by number or name (#2026). A typed answer is written as
 `postgres_driver:` into each environment block; an empty answer writes no key, and the driver is then
 chosen at load time (`PORMG_POSTGRES_DRIVER`, then LibPQ) (#1676).
 
-The file has a `dev`, a `test` and a `prod` block, each with its own database (#2013). On PostgreSQL `dev` gets the name you
+The file has a `dev`, a `test` and a `prod` block, each with its own database (#2013). On PostgreSQL and MySQL `dev` gets the name you
 type, `test` gets `<name>_test`, which you create before running tests, and `prod` is asked last, with `dev`'s name as the
 default. On SQLite they are `<name>.sqlite`, `<name>_test.sqlite` and `<name>_prod.sqlite`. `setup` ends by printing the three.
 
@@ -290,14 +290,12 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     host = ""
     username = ""
     password = ""
-    port = 5432
+    engine = _SETUP_ENGINES[adapter]
+    port::Union{Int, String} = engine.port
     postgres_driver::Union{Nothing, String} = nothing
-    # #1959: the workload line printed at the end, decided in this one branch.
-    workload_adapter::String = ":postgres"
     server = true   # a database on a server: its `prod` name is asked, and its databases are not created here
 
     if adapter == "SQLite"
-        workload_adapter = ":sqlite"
         server = false
         print("Database filename [Default: database.sqlite]: ")
         database = Generator._bare_name(read_input())
@@ -316,12 +314,12 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
         username = read_input()
         print("Password: ")
         password = read_input()
-        print("Port [Default: 5432]: ")
+        print("Port [Default: $(port)]: ")
         p_input = read_input()
         if !isempty(p_input)
             port = p_input
         end
-        postgres_driver = _ask_postgres_driver(read_input)
+        engine.asks_driver && (postgres_driver = _ask_postgres_driver(read_input))
     end
 
     print("Time zone [Default: UTC]: ")
@@ -389,7 +387,7 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     println()
     println("If your application is a package, put this line in its `@compile_workload`, in the package that loads")
     println("its other packages (HTTP, DataFrames, …) itself, so its first query does not compile at run time:")
-    println(_emsg("    \e[36mPormG.precompile_workload(; adapter = $(workload_adapter))\e[0m"))
+    println(_emsg("    \e[36mPormG.precompile_workload(; adapter = $(engine.workload))\e[0m"))
     # #1978: on every engine, with the models bound by typed globals as `generate_models_from_db` writes them.
     println("A typed read (`list(T)`) and `bulk_insert` are compiled for each of your own types: add those calls " *
             "through `PormG.precompile_queries` beside it.")
@@ -422,21 +420,25 @@ function _print_environment_databases(server::Bool, databases::NamedTuple{(:dev,
     return nothing
 end
 
+# What the wizard's questions and closing hint need to know of each adapter it offers (#2026): the port to suggest, which it passes
+# to the writer because the writer's own default is PostgreSQL's; the name `precompile_workload` takes (#1959); and whether the
+# adapter has a choice of drivers.
+const _SETUP_ENGINES = Dict{String, @NamedTuple{port::Int, workload::String, asks_driver::Bool}}(
+    "PostgreSQL" => (port = 5432, workload = ":postgres", asks_driver = true),
+    "SQLite" => (port = 0, workload = ":sqlite", asks_driver = false),   # no server: the port is never written
+    "MySQL" => (port = 3306, workload = ":mysql", asks_driver = false))
+
 # #2012: the adapter `setup` writes: the number or the name, in any case, and PostgreSQL for an empty answer or for
-# `postgres`, the name people type. Anything else is asked again; it used to be taken as PostgreSQL without a word, `sqlite` included. MySQL is an adapter this wizard does not
-# write, so its name gets a pointer to its guide. At end of input `readline` returns "", the default, so a scripted run
-# cannot loop.
+# `postgres`, the name people type. Anything else is asked again; it used to be taken as PostgreSQL without a word, `sqlite` included.
+# At end of input `readline` returns "", the default, so a scripted run cannot loop.
 function _ask_adapter(read_input::F)::String where {F}
     while true
-        print("Choose database adapter (1: PostgreSQL, 2: SQLite) [Default 1]: ")
+        print("Choose database (1: PostgreSQL, 2: SQLite, 3: MySQL) [Default 1]: ")
         answer = lowercase(read_input())
         (isempty(answer) || answer == "1" || answer in ("postgresql", "postgres")) && return "PostgreSQL"
         (answer == "2" || answer == "sqlite") && return "SQLite"
-        if answer == "mysql"
-            println("This wizard does not write a MySQL configuration. The documentation has the connection.yml to copy: " *
-                    "https://pingolee.github.io/PormG.jl/dev/configuration/connection_yml/#Using-MySQL")
-        end
-        println("Type 1 or PostgreSQL, 2 or SQLite, or press Enter for PostgreSQL.")
+        (answer == "3" || answer == "mysql") && return "MySQL"
+        println("Type 1 or PostgreSQL, 2 or SQLite, 3 or MySQL, or press Enter for PostgreSQL.")
     end
 end
 
@@ -445,30 +447,34 @@ end
 # prompt existed, and the driver is decided at load time as for any file that names none
 # (`PORMG_POSTGRES_DRIVER`, then LibPQ). An empty answer is never handed to `_resolve_postgres_driver`,
 # which would read that variable and write the shell's choice into the file; when the variable is set,
-# the prompt says so, since the `[Default: LibPQ]` it shows is then not what an empty answer gets. A
+# the prompt says so, since the `[Default 1]` it shows is then not what an empty answer gets. The numbers and
+# `Postgres.jl`, the name the prompt shows, are this prompt's own (#2026): `connection.yml` takes neither. Any other
 # typed answer goes through the resolver, so the accepted spellings are its own, and its canonical
-# package name is written (`postgres` → `Postgres`) — `LibPQ` included: a typed choice is the user's,
+# package name is written (`postgres` → `Postgres`) — `LibPQ` included, by name or as `1`: a typed choice is the user's,
 # and leaving it out would let the variable override it. A refused answer prints the resolver's text
 # and asks again, as the models-file prompt does (#1486); nothing is written yet, and at end of input
 # `readline` returns "", so a scripted run cannot loop.
 function _ask_postgres_driver(read_input::F)::Union{Nothing, String} where {F}
     println("PostgreSQL driver — LibPQ (the default) is needed for `passfile`, `service`, Unix-socket hosts or the full `sslmode` set;")
-    println("  Postgres (Postgres.jl, pure Julia) gives more throughput under a server.")
+    println("  Postgres.jl (pure Julia) gives more throughput under a server.")
     from_env = get(ENV, Configuration.POSTGRES_DRIVER_ENV, "")
     if !isempty(strip(from_env))
         println("  $(Configuration.POSTGRES_DRIVER_ENV) is set: an empty answer writes no driver, so the " *
-                "variable decides at load time. Type LibPQ to pin LibPQ in the file.")
+                "variable decides at load time. Type 1 to pin LibPQ in the file.")
     end
     while true
-        print("PostgreSQL driver (LibPQ or Postgres) [Default: LibPQ]: ")
+        print("PostgreSQL driver (1: LibPQ, 2: Postgres.jl) [Default 1]: ")
         answer = read_input()
         isempty(answer) && return nothing
+        answer == "1" && (answer = "LibPQ")
+        (answer == "2" || lowercase(answer) == "postgres.jl") && (answer = "Postgres")
         try
             driver = Configuration._resolve_postgres_driver(answer; source = "setup")
             return String(_PG_DRIVER_PACKAGES[driver])
         catch e
             e isa InvalidConfigurationError || rethrow()
             println(error_message(e))
+            println("Type 1 or LibPQ, 2 or Postgres.jl, or press Enter for the default.")
         end
     end
 end

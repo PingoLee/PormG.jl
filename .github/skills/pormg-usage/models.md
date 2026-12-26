@@ -8,7 +8,7 @@ changing models, choosing a field type, or running migrations**. Full detail:
 
 ## Project setup
 
-`PormG.setup()` (first time only, interactive) writes `db/connection.yml` and `db/models.jl`,
+`PormG.setup()` (first time only, interactive; PostgreSQL, SQLite or MySQL) writes `db/connection.yml` and `db/models.jl`,
 with one database per environment (`f1`, `f1_test`, and the `prod` name asked last).
 
 **In a package or a service**, write this bootstrap by default. The module body only `include`s

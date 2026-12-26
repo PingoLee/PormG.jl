@@ -494,7 +494,7 @@ end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # setup: a PostgreSQL adapter is asked for its driver (#1676)
-# What it tests: after the port, a PostgreSQL setup asks `PostgreSQL driver (LibPQ or Postgres)`.
+# What it tests: after the port, a PostgreSQL setup asks `PostgreSQL driver (1: LibPQ, 2: Postgres.jl)`.
 #   A typed answer (any case) writes its package's spelling as `postgres_driver:` into the dev, prod
 #   and test blocks, and the driver `load` reads from that file (`_peek_driver`, what `load` asks
 #   before it builds a pool) is that driver — `LibPQ` included, so `PORMG_POSTGRES_DRIVER` cannot
@@ -519,45 +519,91 @@ function _pg1676_reference()
     end
 end
 
-const _PG1676_PROMPT = "PostgreSQL driver (LibPQ or Postgres) [Default: LibPQ]: "
+const _PG1676_PROMPT = "PostgreSQL driver (1: LibPQ, 2: Postgres.jl) [Default 1]: "
+
+# The database each environment block names, in the file `setup` wrote.
+_env2013(folder) = (d = PormG.YAML.load_file(joinpath(folder, "connection.yml"));
+                    Tuple(d[env]["database"] for env in ("dev", "test", "prod")))
 
 # What: each answer to the adapter question (#2012): the number, the name in any case, an empty answer, and an answer that is
 #   neither, followed by a good one; then end of input right after a refused answer. `postgres` counts as PostgreSQL's name.
-# Expected: the adapter named, in the written `connection.yml`; a refused answer asked again; `mysql` pointed to its guide.
-#   No SQL: `setup` only writes files.
+# Expected: the adapter named, in the written `connection.yml`; a refused answer asked again with the accepted ones. No SQL:
+#   `setup` only writes files. `3` and `mysql` are MySQL since #2026.
 # Why: every answer but `2` was taken as PostgreSQL, `sqlite` included, and the next question fits both engines.
 @testset "setup takes the adapter's number or name and asks again for anything else (#2012)" begin
     adapter_of(project) = match(r"adapter: (\w+)", read(joinpath(project, "db", "connection.yml"), String))[1]
-    prompts(out) = count("Choose database adapter", out)
+    prompts(out) = count("Choose database (1: PostgreSQL, 2: SQLite, 3: MySQL) [Default 1]: ", out)
     sqlite, postgres = "\n\n\nn\n", "f1\n\n\n\n\n\n\n\nn\n"
     for (answer, rest, adapter) in (("2", sqlite, "SQLite"), ("sqlite", sqlite, "SQLite"), ("SQLite", sqlite, "SQLite"),
                                     ("1", postgres, "PostgreSQL"), ("postgresql", postgres, "PostgreSQL"),
                                     ("PostgreSQL", postgres, "PostgreSQL"), ("postgres", postgres, "PostgreSQL"),
-                                    ("Postgres", postgres, "PostgreSQL"), ("POSTGRES", postgres, "PostgreSQL"), ("", postgres, "PostgreSQL"))
+                                    ("Postgres", postgres, "PostgreSQL"), ("POSTGRES", postgres, "PostgreSQL"), ("", postgres, "PostgreSQL"),
+                                    ("3", postgres, "MySQL"), ("mysql", postgres, "MySQL"), ("MySQL", postgres, "MySQL"))
         mktempdir() do project
             _, out = _ai1294_setup(answer * "\n" * rest, "db"; root = project)
             @test (answer, adapter_of(project), prompts(out)) == (answer, adapter, 1)
             # The next answer reached its own question: the name is in the file, not an empty one.
-            adapter == "PostgreSQL" &&
+            adapter != "SQLite" &&
                 @test occursin(r"^  database: f1$"m, read(joinpath(project, "db", "connection.yml"), String))
         end
     end
-    for answer in ("3", "oracle", "12", "pg", "sq lite", "mysql", "MySQL")
+    for answer in ("4", "oracle", "12", "pg", "sq lite", "my sql", "mariadb")
         mktempdir() do project
             _, out = _ai1294_setup(answer * "\nsqlite\n" * sqlite, "db"; root = project)
             @test (answer, adapter_of(project), prompts(out)) == (answer, "SQLite", 2)
-            @test occursin("Type 1 or PostgreSQL, 2 or SQLite", out)
-            @test occursin("connection_yml/#Using-MySQL", out) == (lowercase(answer) == "mysql")
+            @test occursin("Type 1 or PostgreSQL, 2 or SQLite, 3 or MySQL", out)
         end
     end
     mktempdir() do project
         _, out = _ai1294_setup("oracle\n", "db"; root = project)   # end of input: the default, and no loop
         @test adapter_of(project) == "PostgreSQL" && prompts(out) == 2
     end
+    mktempdir() do project
+        _ai1294_setup("2\n", "db"; root = project)   # end of input after SQLite: its own defaults
+        @test adapter_of(project) == "SQLite"
+        @test _env2013(joinpath(project, "db")) == ("database.sqlite", "database_test.sqlite", "database_prod.sqlite")
+    end
 end
 
+# What: MySQL's questions (#2026): every answer typed, the defaults, and an input that ends after the database name.
+# Expected: the file the writer gives for those answers, on port 3306 unless another is typed, with no `postgres_driver:` key and
+#   no driver question; `f1_test` for `test` and the `prod` name asked last; MySQL's own workload line. No SQL.
+# Why: `mysql` printed a link and asked again. The writer's default port is PostgreSQL's 5432, so a file written without the
+#   port would name a server that is not there.
+@testset "setup writes a MySQL connection.yml (#2026)" begin
+    reference(; kw...) = mktempdir() do ref
+        PormG.Generator.create_db_folder_and_yml(; path = ref, adapter = "MySQL", database = "f1", time_zone = "UTC", kw...)
+        read(joinpath(ref, "connection.yml"), String)
+    end
+    # MySQL, f1, host, user, password, port, time zone, models.jl, no skills, production name.
+    for (answers, kw, prod) in (
+            ("3\nf1\n127.0.0.1\nf1_user\nf1_pass\n3307\n\n\nn\nf1_live\n",
+             (host = "127.0.0.1", username = "f1_user", password = "f1_pass", port = 3307, prod_database = "f1_live"), "f1_live"),
+            ("mysql\nf1\n\nf1_user\nf1_pass\n\n\n\nn\n\n",
+             (host = "localhost", username = "f1_user", password = "f1_pass", port = 3306), "f1"),
+            ("3\nf1\n", (host = "localhost", port = 3306), "f1"))   # end of input: every later default
+        mktempdir() do project
+            _, out = withenv(() -> _ai1294_setup(answers, "db"; root = project), "PORMG_POSTGRES_DRIVER" => "Postgres")
+            @test read(joinpath(project, "db", "connection.yml"), String) == reference(; kw...)
+            @test _env2013(joinpath(project, "db")) == ("f1", "f1_test", prod)
+            # The reader `load` uses takes the file: MySQL's driver, and a conninfo it can build, for every block.
+            yml = joinpath(project, "db", "connection.yml")
+            for env in ("dev", "prod", "test")
+                @test PormG.Configuration._peek_driver(yml, env) === :mysql
+                block = PormG.YAML.load_file(yml)[env]
+                @test occursin("port", PormG.Configuration._mysql_conninfo(block))
+            end
+            @test occursin("Port [Default: 3306]: ", out) && !occursin("PostgreSQL driver", out)
+            @test occursin("PormG.precompile_workload(; adapter = :mysql)", out)
+            @test occursin("  test: f1_test   (create this database before running tests", out)
+        end
+    end
+end
+
+# What: `2` and `Postgres.jl`, the name the question shows, beside the package's name (#2026).
+# Expected: the same file for all of them, `postgres_driver: Postgres`.
 @testset "setup writes postgres_driver: Postgres when Postgres is chosen (#1676)" begin
-    for answer in ("Postgres", "postgres", " POSTGRES ")
+    for answer in ("Postgres", "postgres", " POSTGRES ", "2", "Postgres.jl", "postgres.JL")
         mktempdir() do project
             _, out = _ai1294_setup(_pg1676(answer), "db"; root = project)
             yml = joinpath(project, "db", "connection.yml")
@@ -569,7 +615,7 @@ end
             @test count(_PG1676_PROMPT, out) == 1
             # The help line names what each choice costs.
             @test occursin("LibPQ (the default) is needed for `passfile`", out)
-            @test occursin("Postgres (Postgres.jl, pure Julia)", out)
+            @test occursin("Postgres.jl (pure Julia)", out)
             # The only difference from a LibPQ file is the three key lines.
             @test replace(text, "  postgres_driver: Postgres\n" => "") == _pg1676_reference()
         end
@@ -590,12 +636,13 @@ end
                 @test PormG.Configuration._peek_driver(yml, "dev") === (env_value === nothing ? :libpq : :postgres)
             end
             @test occursin("PORMG_POSTGRES_DRIVER is set", out) == (env_value !== nothing)
+            @test occursin("Type 1 to pin LibPQ", out) == (env_value !== nothing)
         end
     end
 end
 
 @testset "setup writes postgres_driver: LibPQ when LibPQ is typed, so the variable cannot override it (#1676)" begin
-    for answer in ("LibPQ", "libpq")
+    for answer in ("LibPQ", "libpq", "1")
         mktempdir() do project
             withenv("PORMG_POSTGRES_DRIVER" => "Postgres") do
                 _ai1294_setup(_pg1676(answer), "db"; root = project)
@@ -626,6 +673,7 @@ end
         _, out = _ai1294_setup("1\nf1\n\nf1_user\nf1_pass\n\npgx\nPostgres\n\n\nn\n", "db"; root = project)
         @test count(_PG1676_PROMPT, out) == 2                          # asked again
         @test occursin(expected, out)                                  # with the resolver's own text
+        @test occursin("Type 1 or LibPQ, 2 or Postgres.jl", out)          # and the numbers, which only this question takes
         @test count("\n  postgres_driver: Postgres\n", read(joinpath(project, "db", "connection.yml"), String)) == 3
         @test occursin("Configuration saved successfully", out)
     end
@@ -684,8 +732,6 @@ end
 # Why: the three PostgreSQL blocks named one database, so a test run could empty `dev`'s, and SQLite had no `prod` or `test`
 #   block to load.
 # ─────────────────────────────────────────────────────────────────────────────
-_env2013(folder) = (d = PormG.YAML.load_file(joinpath(folder, "connection.yml"));
-                    Tuple(d[env]["database"] for env in ("dev", "test", "prod")))
 const _PROD2013 = "Production database name [Default: f1, same as dev]: "
 
 @testset "setup writes one PostgreSQL database per environment (#2013)" begin

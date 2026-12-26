@@ -36,6 +36,10 @@ PormG.setup("db_other")
 - Asks PostgreSQL and MySQL for the database name, host, user, password and port. The port's default is the engine's own, 5432 or
   3306. MySQL needs 8.4 or newer, and its `sslmode` is not asked: see the
   [MySQL section](connection_yml.md#Using-MySQL) to add one.
+- Writes the host, user, password and time zone so that `load` reads back exactly what you typed: a password such as `0123` or
+  `a #b` is quoted in the file for you. Do not type quotes around a password, since they become part of it. `setup` drops the
+  spaces at either end of an answer; for a password that starts or ends with one, call
+  [`create_db_folder_and_yml`](connection_yml.md) or edit the file.
 - For PostgreSQL, asks which driver opens the connections: `1` or LibPQ (the default), `2` or
   Postgres (Postgres.jl). The driver you type is written as `postgres_driver:` into each section.
   An empty answer writes no key, so the file is the same as before the question existed and the

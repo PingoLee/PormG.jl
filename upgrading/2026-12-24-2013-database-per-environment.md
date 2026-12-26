@@ -24,6 +24,21 @@ wrote only a `dev` block for SQLite. `load(…; scaffold = true)` passes no name
 - raises `InvalidConfigurationError` before its first question when the folder already has a `connection.yml`. It used to replace the
   file. `create_db_folder_and_yml` called directly still replaces it.
 
+The host, username, password and time zone are written so that the file reads back as the exact text given, by `setup` and by
+`create_db_folder_and_yml`. They were written as they were, and YAML read some of them as something else:
+
+| password given | read back before | now |
+|---|---|---|
+| `0123` | `83` | `0123` |
+| `1e3` | `1000.0` | `1e3` |
+| `a #b` | `a` | `a #b` |
+| `null` | no password | `null` |
+| `a: b`, `@x` | the file did not load | `a: b`, `@x` |
+| `"0123"`, quotes typed to work around this | `0123` | `"0123"`, quotes included |
+
+A value YAML already read as itself is written as before. Text that is not valid UTF-8 raises `InvalidConfigurationError`.
+`setup` still drops the spaces at either end of an answer.
+
 ### How to find the calls to migrate
 
 ```
@@ -37,6 +52,15 @@ grep -rnE "create_db_folder_and_yml|PormG\.setup\(|scaffold *= *true" --include=
 PormG.setup("db")
 # after: remove the file first, or edit it
 rm(joinpath("db", "connection.yml")); PormG.setup("db")
+```
+
+If a script passes a value with YAML quotes or escapes of its own, pass the value alone:
+
+```julia
+# before: the quotes kept YAML from reading the password as a number
+PormG.Generator.create_db_folder_and_yml(path = "db", database = "f1", username = "f1_user", password = "'0123'")
+# after: they would be part of the password
+PormG.Generator.create_db_folder_and_yml(path = "db", database = "f1", username = "f1_user", password = "0123")
 ```
 
 On PostgreSQL and MySQL, create the `test` database (`f1_test`) before the first test run on a new file. An existing file whose `test` block names the `dev`

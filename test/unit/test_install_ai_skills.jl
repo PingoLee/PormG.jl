@@ -812,6 +812,96 @@ end
     end
 end
 
+# ─────────────────────────────────────────────────────────────────────────────
+# connection.yml keeps the text it is given
+# What: a host, username, password and time zone of every shape YAML reads as something else, through the writer and through
+#   `setup`, on the three engines; ordinary values, byte for byte; text that is not UTF-8.
+# Expected: the reader `load` uses gives back the exact text in every block, and the conninfo of MySQL carries it;
+#   an ordinary value is written without quotes; the refusal names the setting and never the value. No SQL: files only.
+# Why: the values were written as they were. The password `0123` read back as 83, `a #b` as `a`, `null` as none, and `a: b`
+#   left a file that did not load. `{-` and its like are here because YAML.jl never returns from them unquoted, and a leading
+#   `'` because YAML.jl 0.4.7, the floor, does not read it back from single quotes.
+# ─────────────────────────────────────────────────────────────────────────────
+const _YAML_HARD = ["0123", "83", "1e3", "1.5", "0x1F", "0b11", "1_000", "12:30:45", "2024-01-01", "2024-13-45", "-1", "+5", ".5", ".inf",
+    "a #b", "#a", "a: b", "a:", ":a", ": ", "- a", "-", "---", "?", "? a", "'a'", "\"a\"", "it's", "a\"b", "'", "\"", "''", "\"\"", "a\\b", "\\",
+    "a\\", "\\n", "@a", "a@b", "%a", "a%40b", "null", "Null", "~", "true", "False", "yes", "off", "=", "<<", "a b", "a  b", " a", "a ", " ",
+    "[a", "{a", "{-", "[-", "{ -", "!a [-", "a [-", "{a: 1, a: 2}", "'a'b", "'''", "{a: b}", "[a, b]", "]", "}", ",", "&a", "*a", "!a", "!!int 3", "|", ">", "`a", "\$a", "\$(a)", "senha é ção", "ünï", "日本", "🏁",
+    "a\tb", "\t", "a\nb", "\n", "a\r\nb", "a\n  host: evil", "a\u85b", "a\u2028b", "a\u2029b", "\ufeffa", "\u7f", "\e[0m", "a\0b"]
+
+# The block `load` reads for `env`, and the time zone it applied. `load` turns a `config:` value that starts with `:` into a
+# Symbol, which no setting takes and no time zone is, so for one of those the file's own text is compared.
+function _yaml_read(folder, env; colon_zone = false)
+    colon_zone && (block = PormG.YAML.load_file(joinpath(folder, "connection.yml"))[env]; return (block, block["config"]["time_zone"]))
+    settings = PormG.Configuration.Settings(app_env = env)
+    block = PormG.Configuration.read_db_connection_data(folder, settings)
+    return (block, settings.time_zone)
+end
+
+@testset "create_db_folder_and_yml writes each value so that load reads it back" begin
+    mktempdir() do folder
+        for adapter in ("PostgreSQL", "MySQL", "SQLite"), value in _YAML_HARD
+            PormG.Generator.create_db_folder_and_yml(path = folder, adapter = adapter, database = "f1", host = value,
+                                                     username = value, password = value, time_zone = value)
+            for env in ("dev", "test", "prod")
+                block, time_zone = _yaml_read(folder, env; colon_zone = startswith(value, ":"))
+                @test (value, time_zone) == (value, value)
+                adapter == "SQLite" && (@test !haskey(block, "password"); continue)
+                @test (value, block["host"], block["username"], block["password"]) == (value, value, value, value)
+                @test block["port"] == 5432                                     # the value ended where it should
+                occursin('\0', value) && continue                                # no conninfo can carry a NUL
+                adapter == "MySQL" || continue
+                @test occursin("password=" * PormG.Configuration._conninfo_value("password", value),
+                               PormG.Configuration._mysql_conninfo(block))
+            end
+        end
+    end
+end
+
+@testset "create_db_folder_and_yml writes a value that needs no quotes as before" begin
+    mktempdir() do folder
+        for value in ("localhost", "10.0.0.5", "::1", "f1-db.example.com", "/var/run/postgresql", "f1_user", "f1@example.com",
+                      "p4ss-word!", "corr3ct horse", "a#b", "a:b", "x'y", "x\"y", "senha%40", "é", "yes")
+            PormG.Generator.create_db_folder_and_yml(path = folder, adapter = "PostgreSQL", database = "f1", host = value,
+                                                     username = value, password = value)
+            text = read(joinpath(folder, "connection.yml"), String)
+            @test count("  host: $value\n  username: $value\n  password: $value\n  port: 5432\n", text) == 3
+            @test count("    time_zone: 'UTC'\n", text) == 3
+        end
+        PormG.Generator.create_db_folder_and_yml(path = folder, adapter = "PostgreSQL")
+        @test count("  database: \n  host: \n  username: \n  password: \n  port: 5432\n",
+                    read(joinpath(folder, "connection.yml"), String)) == 3      # empty stays empty
+        @test _yaml_read(folder, "dev")[1]["password"] === nothing
+    end
+end
+
+@testset "setup writes the answer typed, without the spaces at its ends" begin
+    for (answer, value) in (("0123" => "0123"), ("a #b" => "a #b"), ("a: b" => "a: b"), ("'0123'" => "'0123'"), ("\"x\"" => "\"x\""),
+                            ("null" => "null"), ("a\\b" => "a\\b"), ("  1e3  " => "1e3")),
+        adapter in ("1", "3")
+        mktempdir() do project
+            driver = adapter == "1" ? "\n" : ""
+            _, out = _ai1294_setup("$adapter\nf1\n$answer\n$answer\n$answer\n\n$(driver)UTC\n\nn\n\n", "db"; root = project)
+            block, _ = _yaml_read(joinpath(project, "db"), "dev")
+            @test (answer, block["host"], block["username"], block["password"]) == (answer, value, value, value)
+        end
+    end
+end
+
+@testset "create_db_folder_and_yml refuses text that is not UTF-8 without printing it" begin
+    for setting in (:database, :prod_database, :host, :username, :password, :time_zone)
+        mktempdir() do dir
+            folder = joinpath(dir, "db")
+            e = try
+                PormG.Generator.create_db_folder_and_yml(; path = folder, setting => "s3cret\xff"); nothing
+            catch err; err end
+            @test e isa PormG.InvalidConfigurationError
+            text = sprint(showerror, e)
+            @test occursin("`$setting` is not valid UTF-8", text) && !occursin("s3cret", text)
+            @test !isdir(folder)
+        end
+    end
+end
+
 @testset "create_db_folder_and_yml refuses postgres_driver for a non-PostgreSQL adapter (#1676)" begin
     for adapter in ("SQLite", "MySQL")
         mktempdir() do dir

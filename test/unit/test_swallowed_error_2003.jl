@@ -306,6 +306,9 @@ function _se_sqlite(f)
   end
 end
 _se_code(pool, code; or = "") = PormG.fetch(pool, "INSERT $(or) INTO driver2003 VALUES ('$(code)');")
+# How long a slow SQLite function takes. SQLite holds the connection's mutex during the call, and the mutex belongs to the thread:
+# with more than one, a `sleep` lets the worker come back on another thread, which then waits for that mutex forever.
+_se_pause(seconds) = Threads.nthreads() == 1 ? sleep(seconds) : Libc.systemsleep(seconds)
 _se_ends(pool) = _se_code(pool, "SEN"; or = "OR ROLLBACK")   # a duplicate that takes the whole transaction with it
 
 # What: a block that writes 'PRO', catches an error that ends the transaction (an `INSERT OR ROLLBACK`, a full database), and
@@ -441,7 +444,7 @@ end
     @testset "$name in $(nameof(open_block))" begin
       _se_sqlite() do pool, codes
         writer = pool.connections[pool.writer_slot]
-        Main.SQLite.register(writer, x -> (sleep(0.2); x); nargs = 1, name = "slowly2003")
+        Main.SQLite.register(writer, x -> (_se_pause(0.2); x); nargs = 1, name = "slowly2003")
         seen = Ref{Any}(nothing)
         e = _se_error(() -> open_block(() -> (_se_code(pool, "PRO"); seen[] = body(pool)), pool))
         @test seen[][1] isa PormG.IntegrityError && seen[][2] isa PormG.TransactionError
@@ -528,7 +531,7 @@ end
   end
   for open_block in (PormG.atomic, PormG.without_foreign_keys)
     _se_sqlite() do pool, codes
-      Main.SQLite.register(pool.connections[pool.writer_slot], x -> (sleep(0.6); x); nargs = 1, name = "slowly2003")
+      Main.SQLite.register(pool.connections[pool.writer_slot], x -> (_se_pause(0.6); x); nargs = 1, name = "slowly2003")
       handed = Channel{Any}(1)
       # Created before the block, so its statement is not the block's: it is not refused, and the COMMIT waits behind it.
       outside = @async _se_error(() -> PormG.fetch(pool, "SELECT slowly2003(1) AS x;"; conn = take!(handed)))
@@ -554,7 +557,7 @@ end
   for open_block in (PormG.atomic, (f, p) -> PormG.without_foreign_keys(f, p),
                      (f, p) -> PormG.without_foreign_keys(f, p; check_on_exit = false))
     _se_sqlite() do pool, codes
-      Main.SQLite.register(pool.connections[pool.writer_slot], x -> (sleep(0.2); x); nargs = 1, name = "slowly2003")
+      Main.SQLite.register(pool.connections[pool.writer_slot], x -> (_se_pause(0.2); x); nargs = 1, name = "slowly2003")
       e = _se_error(() -> open_block(pool) do
         _se_code(pool, "PRO")
         PormG.fetch_async(pool, "SELECT slowly2003(1) AS x;")

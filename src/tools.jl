@@ -463,10 +463,14 @@ function _ask_password(input::IO, read_input::F)::String where {F}
     atexit(() -> hidden[] && _set_terminal(input, saved))
     try
         _set_terminal(input, "-echo") || println("(This terminal shows the password while you type it.)")
-        print("Password: ")
-        answer = read_input()
-        println()   # the line break typed is not echoed either
-        return answer
+        while true
+            print("Password: ")
+            answer = read_input()
+            println()   # the line break typed is not echoed either
+            # A key the terminal does not take as an edit (Backspace on some, an arrow) lands in the answer, and nobody can see it.
+            any(iscntrl, answer) || return answer
+            println("The password holds a control character, which a key such as an arrow types. Type it again.")
+        end
     finally
         _set_terminal(input, saved)
         hidden[] = false
@@ -476,7 +480,7 @@ end
 # `stty` on the terminal itself (POSIX, so Linux and macOS have it): its settings in the form `stty` takes back, or `nothing` where
 # there is no `stty`, as on Windows.
 function _terminal_settings(input::Base.TTY)::Union{Nothing, String}
-    Sys.which("stty") === nothing && return nothing
+    (Sys.iswindows() || Sys.which("stty") === nothing) && return nothing
     out = IOBuffer()
     ok = success(pipeline(`stty -g`; stdin = input, stdout = out, stderr = devnull))
     return ok ? String(strip(String(take!(out)))) : nothing

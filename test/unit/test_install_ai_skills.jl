@@ -947,7 +947,7 @@ end
         # What worked stays: an empty port is the driver's default, and PostgreSQL takes libpq's list, one port per host.
         block(; kw...) = (write_yml(; kw...); PormG.YAML.load_file(joinpath(folder, "connection.yml"))["dev"])
         @test block(port = "")["port"] === nothing
-        @test string(block(host = "f1-a,f1-b", port = "5432,5433")["port"]) == "5432,5433"
+        @test string(block(host = "f1-a,f1-b", port = "5432, 5433")["port"]) == "5432,5433"
         @test refusal(() -> write_yml(adapter = "MySQL", port = "3306,3307")) isa PormG.InvalidConfigurationError
         @test block(port = "05433")["port"] == 5433   # YAML would read `05433` as octal
         # `setup`'s call: a file that appeared after its first check is refused, and left as it is.

@@ -50,7 +50,7 @@ function create_db_folder_and_yml(;
     adapter = _adapter_name(adapter)
     port_text = adapter == "SQLite" ? "" : _port_text(port, adapter)
     port_text === nothing && throw(InvalidConfigurationError(
-        "create_db_folder_and_yml: `port` must be a whole number from 1 to 65535."))
+        "create_db_folder_and_yml: `port` must be a whole number from 1 to 65535 (for PostgreSQL, also a list of them, one per host)."))
     # #1676: the driver key belongs to a PostgreSQL environment block; refused before anything is
     # written rather than dropped, so a caller never gets a file that silently ignores its choice.
     if postgres_driver !== nothing && lowercase(adapter) != "postgresql"
@@ -137,7 +137,7 @@ _port_text(port::Int, ::String)::Union{Nothing, String} = 1 <= port <= 65535 ? s
 function _port_text(port::String, adapter::String)::Union{Nothing, String}
     text = String(strip(port))
     isempty(text) && return ""
-    items = adapter == "PostgreSQL" ? split(text, ',') : [text]
+    items = adapter == "PostgreSQL" ? strip.(split(text, ',')) : [text]
     ports = String[]
     for item in items
         occursin(r"^[0-9]{1,5}\z", item) || return nothing

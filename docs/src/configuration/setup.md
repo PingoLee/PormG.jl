@@ -35,7 +35,7 @@ PormG.setup("db_other")
   other answer.
 - Asks PostgreSQL and MySQL for the database name, host, user, password and port. The port's default is the engine's own, 5432 or
   3306, and an answer that is not a whole number from 1 to 65535 is asked again. On a terminal the password is not shown while
-  you type it; a script that feeds prepared answers through a pipe is read as before. MySQL needs 8.4 or newer, and its `sslmode` is not asked: see the
+  you type it (on Windows it is, and `setup` says so); a script that feeds prepared answers through a pipe is read as before. MySQL needs 8.4 or newer, and its `sslmode` is not asked: see the
   [MySQL section](connection_yml.md#Using-MySQL) to add one.
 - Writes the host, user, password and time zone so that `load` reads back exactly what you typed: a password such as `0123` or
   `a #b` is quoted in the file for you. Do not type quotes around a password, since they become part of it. `setup` drops the

@@ -9,19 +9,20 @@
 
 | | before | now |
 |---|---|---|
-| `setup` or `create_db_folder_and_yml` creates `connection.yml` (Linux, macOS) | readable by every user of the machine, as the umask allows | mode `600`, its owner only; a file already there keeps its mode |
+| `setup`, `create_db_folder_and_yml` or `load(path; scaffold = true)` creates `connection.yml` (Linux, macOS) | readable by every user of the machine, as the umask allows | mode `600`, its owner only; a file already there keeps its mode |
 | `create_db_folder_and_yml(port = "abc")`, or `port = 0` with PostgreSQL or MySQL | written; `load` or the connection failed later | `InvalidConfigurationError`, nothing written |
+| `create_db_folder_and_yml(port = "05433")` | written as `05433`, which YAML reads as 2843 | written as `5433` |
 | `create_db_folder_and_yml(adapter = "oracle")` | written; `load` refused it | `InvalidConfigurationError`, nothing written |
 | `create_db_folder_and_yml(adapter = "mysql")` | written as `mysql`, which `load` refused | written as `MySQL` |
 | `setup`, a port that is not one | written | asked again |
-| `setup`, the password on a terminal | shown while typed | not shown |
+| `setup`, the password on a terminal (Linux, macOS) | shown while typed | not shown |
 | `SQLOrder("number"; nulls = "last")`, `SQLOrder("number"; orientation = :desc)` | `TypeError` | `QueryBuildError` |
-| `order_by(SQLOrder(SQLField(F("points") * 2)))`, no label | `MethodError` | `QueryBuildError` |
+| `order_by(SQLOrder(SQLField(F("points"))))`, no label | `MethodError` | `QueryBuildError` |
 
 ### How to find the calls to migrate
 
 ```
-grep -rnE "create_db_folder_and_yml|PormG\.setup|catch .*(TypeError|MethodError)" --include=*.jl .
+grep -rnE "create_db_folder_and_yml|PormG\.setup|scaffold *= *true|SQLOrder\(|SQLField\(" --include=*.jl .
 ```
 
 ### Migrate your app

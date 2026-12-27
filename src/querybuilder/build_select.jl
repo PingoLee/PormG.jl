@@ -342,7 +342,7 @@ end
 # `order_by(SQLOrder(SQLField(expr)))`: the term has no name to be filed under. It raised a raw `MethodError`.
 @noinline _unlabelled_order_error() = throw(QueryBuildError(
   "Invalid order_by() term: an \e[4m\e[31mSQLField\e[0m without a label. Name it, as in " *
-  "\e[4m\e[32mSQLOrder(SQLField(F(\"points\") * 2, \"sort_key\"))\e[0m; for a plain column write " *
+  "\e[4m\e[32mSQLOrder(SQLField(F(\"points\"), \"sort_key\"))\e[0m; for a plain column write " *
   "\e[4m\e[32mSQLOrder(\"points\")\e[0m."))
 
 # Resolve NULL placement for one ORDER BY term (#75). The canonical default matches PostgreSQL

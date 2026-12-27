@@ -17,7 +17,7 @@ PormG.Generator.create_db_folder_and_yml(path="nitro_server/db", adapter="Postgr
 The file has a `dev`, a `test` and a `prod` block, each with its own database: `my_database`, `my_database_test` and, for `prod`,
 `my_database` unless you pass `prod_database="…"`. With `adapter="SQLite"` they are three files: `database="f1.sqlite"` gives
 `f1.sqlite`, `f1_test.sqlite` and `f1_prod.sqlite`. A name, host, username or password that YAML would read as something else is written in quotes, so pass it as it is: quotes of your own around a password would be part of it. The call replaces a `connection.yml` that is already there; [`PormG.setup`](setup.md) asks the same questions and
-refuses to. On PostgreSQL and MySQL, create the `test` database yourself before you run tests.
+refuses to. A new file is created readable by its owner only (mode `600`) on Linux and macOS, since it holds the password; a replaced one keeps its mode. An adapter or a port that `load` could not use is refused with `InvalidConfigurationError`, and nothing is written. On PostgreSQL and MySQL, create the `test` database yourself before you run tests.
 
 Or you can manually create the `connection.yml` file and populate it using the structures below:
 

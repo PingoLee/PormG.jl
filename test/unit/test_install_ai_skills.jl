@@ -930,7 +930,7 @@ end
     mktempdir() do dir
         folder = joinpath(dir, "db")
         write_yml(; kw...) = PormG.Generator.create_db_folder_and_yml(; path = folder, database = "f1", kw...)
-        for port in (0, -1, 65536, "", "abc", "5432x", "5432\n  password: x", "99999999999999999999", "٣")
+        for port in (0, -1, 65536, "abc", "5432,", "5432,x", "5432x", "5432\n  password: x", "99999999999999999999", "٣")
             e = refusal(() -> write_yml(port = port))
             @test e isa PormG.InvalidConfigurationError && occursin("whole number from 1 to 65535", PormG.error_message(e))
         end
@@ -944,6 +944,16 @@ end
             @test (block["adapter"], get(block, "port", nothing)) == (written, written == "SQLite" ? nothing : 5433)
         end
         write_yml(adapter = "SQLite", port = 0)   # SQLite has no port, so none is checked
+        # What worked stays: an empty port is the driver's default, and PostgreSQL takes libpq's list, one port per host.
+        block(; kw...) = (write_yml(; kw...); PormG.YAML.load_file(joinpath(folder, "connection.yml"))["dev"])
+        @test block(port = "")["port"] === nothing
+        @test string(block(host = "f1-a,f1-b", port = "5432,5433")["port"]) == "5432,5433"
+        @test refusal(() -> write_yml(adapter = "MySQL", port = "3306,3307")) isa PormG.InvalidConfigurationError
+        @test block(port = "05433")["port"] == 5433   # YAML would read `05433` as octal
+        # `setup`'s call: a file that appeared after its first check is refused, and left as it is.
+        write(joinpath(folder, "connection.yml"), "theirs")
+        @test refusal(() -> write_yml(_new_file = true)) isa PormG.InvalidConfigurationError
+        @test read(joinpath(folder, "connection.yml"), String) == "theirs"
     end
 end
 

@@ -919,6 +919,8 @@ end
     end
   end
   @test isdisjoint(raised, PGExt._NEVER_RAN_CODES)
+  # The scan finds what it is for: from 2.9 the timeout's code, before it none.
+  @test raised == (hasfield(Postgres.ConnectionParams, :read_timeout) ? Set(["08006"]) : Set{String}())
   # Postgres.jl refused before writing: `checkconn` found the socket closed.
   for msg in ("postgres connection has been closed or disconnected",
               "postgres connection has been closed or disconnected; reconnect disabled")

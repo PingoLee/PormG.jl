@@ -542,7 +542,9 @@ binary fails at the connect.
 
 Any other parameter (`connect_timeout`, `application_name`, `sslrootcert`, `sslcert`, `sslkey`,
 `statement_timeout`, …) takes Postgres.jl's own connect, which a trimmed binary has no code for. The
-connect then fails with `PoolConnectError`, whose cause is a `MethodError`.
+connect then fails with `PoolConnectError`, whose cause is a `MethodError`. To set the server's `statement_timeout`
+beside a `read_timeout`, pass it in `options`, which stays inside these shapes:
+`?options=-c%20statement_timeout%3D30000&read_timeout=40`.
 
 **SCRAM authentication.** SCRAM-SHA-256, PostgreSQL's default password authentication, runs in SASLAuth
 through Base64's encode and decode pipes, which keep their stream in a field typed `IO`. A trimmed image

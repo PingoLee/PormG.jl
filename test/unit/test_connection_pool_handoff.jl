@@ -399,6 +399,12 @@ end
   park(p) = (W = @async CP.acquire_connection(p; timeout_seconds = 5);
              @test _wait_until(() -> length(CP._waiters_for(p)) == 1); (W, CP._waiters_for(p)[1]))
 
+  # Lease what is free, then park one more caller.
+  function park_when_full(p, held)
+    while any(p.available); CP.acquire_connection(p); end
+    return park(p)
+  end
+
   @testset "the lock is held by another task" begin
     p = MockPGHandoff(1); held = _saturate(p)
     W, w = park(p)
@@ -423,15 +429,34 @@ end
     @test fetch(W) === held[2]                            # never X's
   end
 
-  @testset "a renewal in place" begin
+  @testset "a second release, and the waiter interrupted before it runs" begin
+    p = MockPGHandoff(1); held = _saturate(p)
+    W, w = park(p)
+    CP.release_connection(p, held[1]); CP.release_connection(p, held[1])
+    X = CP.acquire_connection(p)
+    @test X === held[1]
+    schedule(W, InterruptException(); error = true)
+    @test_throws TaskFailedException fetch(W)
+    @test !p.available[1]                                 # X's slot was not given away
+  end
+
+  @testset "another handle in the slot, and the same one renewed in place" begin
     p = MockPGHandoff(1); held = _saturate(p)
     W, w = park(p)
     CP.release_connection(p, held[1])
-    fresh = FakeHandoffConn(99)
-    @test CP._swap_slot!(p, 1, held[1], fresh)
-    @test w.claim == CP._HANDOFF_CHANGED
-    CP.release_connection(p, held[2])                     # the retry parks again, since slot 1 holds another handle now
-    @test fetch(W) === held[2]
+    @test CP._swap_slot!(p, 1, held[1], held[1])          # `LibPQ.reset!` returns the handle it was given
+    @test w.claim == CP._HANDOFF_OPEN
+    CP.release_connection(p, held[1])                     # a second release still withdraws the handoff
+    @test w.claim == CP._HANDOFF_WITHDRAWN
+    CP.release_connection(p, held[2])
+    @test fetch(W) in (held[1], held[2]) && count(!, p.available) == 9
+    W, w = park_when_full(p, held)
+    c = held[3]
+    CP.release_connection(p, c)
+    @test CP._swap_slot!(p, 3, c, FakeHandoffConn(99))
+    @test w.claim == CP._HANDOFF_WITHDRAWN
+    CP.release_connection(p, held[4])
+    @test fetch(W) === held[4]                            # never `c`, which is out of the pool
   end
 
   @testset "a dead handle and an empty slot are replaced" begin
@@ -462,32 +487,36 @@ end
 # What: 40 tasks borrow from a pool of 10, some discard their connection, and another task empties the pool now and then.
 # Expected: no handle is ever held by two tasks, no caller times out, the pool never grows past its ceiling, and every slot is
 #   free at the end. No SQL.
-# Why: a claim that raced a withdrawal would share a connection, a transaction's included. With one thread the tasks still
+# Why: a wrong claim would share a connection, a transaction's included. It does not reach a second release of one lease,
+#   which the testset above drives step by step. With one thread the tasks still
 #   interleave at every `yield`; run the file with `-t auto` for the parallel case.
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "one borrower per connection under handoffs, discards and sweeps (#1992)" begin
   p = MockPGHandoff(1)
   borrowed = Dict{FakeHandoffConn, Int}(); guard = ReentrantLock()
   shared = Threads.Atomic{Int}(0); turns = Threads.Atomic{Int}(0); stop = Threads.Atomic{Bool}(false)
-  sweeper = Threads.@spawn while !stop[]
-    sleep(0.003); CP._close_pool_slots!(p; drain_seconds = 0)
-  end
   Logging.with_logger(Logging.NullLogger()) do
-    @sync for t in 1:40
-      Threads.@spawn for k in 1:150
-        c = CP.acquire_connection(p; timeout_seconds = 30)
-        Base.lock(guard) do
-          haskey(borrowed, c) && Threads.atomic_add!(shared, 1)
-          borrowed[c] = t
+    sweeper = Threads.@spawn while !stop[]
+      sleep(0.003); CP._close_pool_slots!(p; drain_seconds = 0)
+    end
+    try
+      @sync for t in 1:40
+        Threads.@spawn for k in 1:150
+          c = CP.acquire_connection(p; timeout_seconds = 30)
+          Base.lock(guard) do
+            haskey(borrowed, c) && Threads.atomic_add!(shared, 1)
+            borrowed[c] = t
+          end
+          k % 3 == 0 && yield()
+          Base.lock(() -> delete!(borrowed, c), guard)
+          (t + k) % 17 == 0 ? CP._discard_connection!(p, c) : CP.release_connection(p, c)
+          Threads.atomic_add!(turns, 1)
         end
-        k % 3 == 0 && yield()
-        Base.lock(() -> delete!(borrowed, c), guard)
-        (t + k) % 17 == 0 ? CP._discard_connection!(p, c) : CP.release_connection(p, c)
-        Threads.atomic_add!(turns, 1)
       end
+    finally
+      stop[] = true; wait(sweeper)
     end
   end
-  stop[] = true; wait(sweeper)
   @test shared[] == 0
   @test turns[] == 40 * 150
   @test length(p.connections) <= CP._pool_ceiling(p)

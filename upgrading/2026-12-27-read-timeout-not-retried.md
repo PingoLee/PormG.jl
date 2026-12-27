@@ -18,7 +18,7 @@ The server had often finished the first one, so one autocommit write was stored 
 | `read_timeout` without one of the parameters below | ignored in silence, no limit on the wait | the limit applies |
 | the server itself reports `08006` | the statement is sent again | `OperationalError`, sent once |
 
-Before, the limit took effect only when the connection string, or its `PG*` environment variable, also set one of `application_name`,
+Before, the limit took effect only when the connection string, or the `PG*` environment variable of those that have one, also set one of `application_name`,
 `connect_timeout`, `statement_timeout`, `gssencmode`, `krbsrvname`, `sslrootcert`, `sslcert`, `sslkey`, `sslcapath` or
 `sslservername`. Beside `sslmode`, `options` or `statement_cache_maxsize` alone it was ignored too.
 
@@ -49,9 +49,9 @@ nothing until that statement has ended: the row can be committed a moment later.
 nothing, as with a unique column and an upsert:
 
 ```julia
-# before: written again after the error, the driver can be stored twice
+# before: run again after the error, it can store the driver twice
 M.Driver.objects.create("driverref" => "senna", "surname" => "Senna")
-# after: `driverref` is unique, so a second run finds the first one's row
+# after: with `driverref = Models.CharField(unique = true)` in the model, a second run updates the first one's row
 M.Driver.objects.update_or_create("driverref" => "senna"; defaults = Dict("surname" => "Senna"))
 ```
 

@@ -1,5 +1,6 @@
 using Test
 using PormG
+using Logging
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 const CP = PormG.ConnectionPool   # match the sibling pool tests' idiom (avoids a redefinition clash)
 
@@ -381,6 +382,116 @@ end
   # warn "not found", so they are left alone; the two live leases are what must come back.
   CP.release_connection(p, X); CP.release_connection(p, got)
   @test count(!, p.available) == 0
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A waiter takes its handed connection without the pool's lock (#1992)
+# What: a parked caller is handed a live connection while the releasing task keeps `pool.lock`; then the cases that
+#   must still go through the lock: a second release of the same lease before the waiter runs, a handle that died, an
+#   emptied slot, a pool with a monitor.
+# Expected: the caller returns while the lock is held. After a second release the slot may be leased to a newcomer, and
+#   the waiter gets another connection, never that one. A dead or missing handle is replaced. Every slot comes back. No SQL.
+# Why: that second locked section was most of the queue for the lock under saturation (`test/performance/pool_contention.jl`),
+#   and it was also what kept two callers from sharing a connection (#584), so the shortcut must keep each of its answers.
+#   A lease released twice did share one: the newcomer held the same handle, which is all the lock could compare.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a handed connection is taken without the lock, and only while nobody withdrew it (#1992)" begin
+  park(p) = (W = @async CP.acquire_connection(p; timeout_seconds = 5);
+             @test _wait_until(() -> length(CP._waiters_for(p)) == 1); (W, CP._waiters_for(p)[1]))
+
+  @testset "the lock is held by another task" begin
+    p = MockPGHandoff(1); held = _saturate(p)
+    W, w = park(p)
+    Base.lock(p.lock) do
+      CP.release_connection(p, held[1])
+      @test timedwait(() -> istaskdone(W), 5.0) === :ok   # before: it waited for the lock
+    end
+    @test fetch(W) === held[1] && w.claim == CP._HANDOFF_CLAIMED
+    foreach(c -> CP.release_connection(p, c), held)
+    @test all(p.available)
+  end
+
+  @testset "a second release of one lease ($(nameof(typeof(p))))" for p in (MockPGHandoff(1), MockSQLiteHandoff(1))
+    held = _saturate(p)
+    W, w = park(p)
+    CP.release_connection(p, held[1])                     # handed to W, which has not run
+    CP.release_connection(p, held[1])                     # a caller's mistake: the slot is free now
+    @test w.claim == CP._HANDOFF_WITHDRAWN && p.available[1]
+    X = CP.acquire_connection(p)                          # a newcomer leases the same handle
+    @test X === held[1]
+    CP.release_connection(p, held[2])
+    @test fetch(W) === held[2]                            # never X's
+  end
+
+  @testset "a renewal in place" begin
+    p = MockPGHandoff(1); held = _saturate(p)
+    W, w = park(p)
+    CP.release_connection(p, held[1])
+    fresh = FakeHandoffConn(99)
+    @test CP._swap_slot!(p, 1, held[1], fresh)
+    @test w.claim == CP._HANDOFF_CHANGED
+    CP.release_connection(p, held[2])                     # the retry parks again, since slot 1 holds another handle now
+    @test fetch(W) === held[2]
+  end
+
+  @testset "a dead handle and an empty slot are replaced" begin
+    p = MockPGHandoff(1); held = _saturate(p)
+    W, w = park(p)
+    held[1].closed = true
+    CP.release_connection(p, held[1])
+    got = fetch(W)
+    @test got !== held[1] && !got.closed && p.connections[1] === got
+    W, w = park(p)
+    CP._discard_connection!(p, held[2])
+    got = fetch(W)
+    @test p.connections[2] === got
+  end
+
+  @testset "a pool with a monitor keeps its timestamps under the lock" begin
+    p = MockPGHandoff(1); held = _saturate(p)
+    CP.enable_leak_detection!(p; threshold = 60)
+    W, w = park(p)
+    CP.release_connection(p, held[1])
+    st = CP._monitor_state(p); st.last_used[1] = 0.0
+    @test fetch(W) === held[1] && st.last_used[1] > 0.0
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Every connection has one borrower at a time, under handoffs, discards and sweeps (#1992, #584, #37)
+# What: 40 tasks borrow from a pool of 10, some discard their connection, and another task empties the pool now and then.
+# Expected: no handle is ever held by two tasks, no caller times out, the pool never grows past its ceiling, and every slot is
+#   free at the end. No SQL.
+# Why: a claim that raced a withdrawal would share a connection, a transaction's included. With one thread the tasks still
+#   interleave at every `yield`; run the file with `-t auto` for the parallel case.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "one borrower per connection under handoffs, discards and sweeps (#1992)" begin
+  p = MockPGHandoff(1)
+  borrowed = Dict{FakeHandoffConn, Int}(); guard = ReentrantLock()
+  shared = Threads.Atomic{Int}(0); turns = Threads.Atomic{Int}(0); stop = Threads.Atomic{Bool}(false)
+  sweeper = Threads.@spawn while !stop[]
+    sleep(0.003); CP._close_pool_slots!(p; drain_seconds = 0)
+  end
+  Logging.with_logger(Logging.NullLogger()) do
+    @sync for t in 1:40
+      Threads.@spawn for k in 1:150
+        c = CP.acquire_connection(p; timeout_seconds = 30)
+        Base.lock(guard) do
+          haskey(borrowed, c) && Threads.atomic_add!(shared, 1)
+          borrowed[c] = t
+        end
+        k % 3 == 0 && yield()
+        Base.lock(() -> delete!(borrowed, c), guard)
+        (t + k) % 17 == 0 ? CP._discard_connection!(p, c) : CP.release_connection(p, c)
+        Threads.atomic_add!(turns, 1)
+      end
+    end
+  end
+  stop[] = true; wait(sweeper)
+  @test shared[] == 0
+  @test turns[] == 40 * 150
+  @test length(p.connections) <= CP._pool_ceiling(p)
+  @test isempty(CP._waiters_for(p)) && all(p.available)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────

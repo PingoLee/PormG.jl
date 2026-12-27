@@ -17,17 +17,17 @@ dev:
 ```
 
   A misspelled pool key (`pool:`, `poolsize:`, `pool_timout:`) is reported on load with a suggestion instead of silently leaving the default in place — see [Unrecognised keys](connection_yml.md#Unrecognised-keys).
-  **Size the pool to what the database serves well, not to how many callers you expect.** Every caller beyond the ceiling waits its turn, and handing connections to a queue costs time that nobody spends when a connection is free. The table is one indexed `SELECT` per connection borrowed, on Julia 1.13.5 with 8 threads and Postgres.jl, with PostgreSQL 19 on the same 8 cores (`test/performance/pool_contention.jl`, [#1965](https://github.com/PingoLee/PormG.jl/issues/1965)). It shows the shape, not what your application will reach:
+  **Size the pool to what the database serves well, not to how many callers you expect.** Every caller beyond the ceiling waits its turn, first come, first served. The table is one indexed `SELECT` per connection borrowed, on Julia 1.13.5 with 8 threads and Postgres.jl, with PostgreSQL 19 on the same 8 cores (`test/performance/pool_contention.jl`, [#1965](https://github.com/PingoLee/PormG.jl/issues/1965)). It shows the shape, not what your application will reach:
 
   | Callers | Ceiling (`pool_size`) | Statements per second | p99 wait for a connection |
   | ---: | ---: | ---: | ---: |
-  | 20 | 20 (2) | 83,000 | 0.1 ms |
-  | 100 | 100 (10) | 88,000 | 2 ms |
-  | 500 | 20 (2) | 71,000 | 10 ms |
-  | 500 | 100 (10) | 62,000 | 11 ms |
-  | 500 | 320 (32) | 67,000 | 15 ms |
+  | 20 | 20 (2) | 87,000 | 0.1 ms |
+  | 100 | 100 (10) | 87,000 | 2 ms |
+  | 500 | 20 (2) | 98,000 | 8 ms |
+  | 500 | 100 (10) | 89,000 | 9 ms |
+  | 500 | 320 (32) | 73,000 | 14 ms |
 
-  With statements this short, a higher ceiling did not serve 500 callers faster. Bounding the work in flight to about the ceiling did: a server's limit on concurrent requests, or `asyncmap(f, items; ntasks = 20)` in a script. A higher `pool_size` pays off when statements spend their time waiting inside PostgreSQL (on disk, on locks) rather than on its CPU. Keep the ceilings of all your processes together below the server's `max_connections`, and read `pool_stats("db").waiting` under real load: a value that stays above zero means callers are queueing.
+  With statements this short, a higher ceiling did not serve 500 callers faster: 20 connections did the most work, and 320 the least. A queue costs each caller its wait, not the pool its throughput ([#1992](https://github.com/PingoLee/PormG.jl/issues/1992)). To keep that wait short, bound the work in flight to about the ceiling: a server's limit on concurrent requests, or `asyncmap(f, items; ntasks = 20)` in a script. A pool that reaps connections, detects leaks or validates idle ones (`idle_timeout`, `max_lifetime`, `leak_detection_threshold`, and `validate_after_idle`, which MySQL turns on by default) keeps its timestamps under the pool's lock, and a queue still costs it some throughput. A higher `pool_size` pays off when statements spend their time waiting inside PostgreSQL (on disk, on locks) rather than on its CPU. Keep the ceilings of all your processes together below the server's `max_connections`, and read `pool_stats("db").waiting` under real load: a value that stays above zero means callers are queueing.
 - **Acquire timeout (`pool_timeout`):** How long `acquire_connection` waits for a free connection before raising `PoolTimeoutError` — default **30 s**. Set `pool_timeout:` in `connection.yml` (seconds; fractional allowed) to *fail fast* instead of blocking a request while the pool is saturated:
 
   ```yaml

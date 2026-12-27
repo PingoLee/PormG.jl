@@ -495,7 +495,7 @@ function _ask_port(default::Int, adapter::String, read_input::F)::Union{Int, Str
         print("Port [Default: $(default)]: ")
         answer = read_input()
         isempty(answer) && return default
-        Generator._port_text(answer, adapter) === nothing || return answer
+        Generator._port_text(answer, Generator._ADAPTER_PORTS[adapter]) === nothing || return answer
         println("Type a whole number from 1 to 65535, or press Enter for $(default).")
     end
 end

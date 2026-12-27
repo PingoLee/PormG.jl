@@ -48,7 +48,7 @@ function create_db_folder_and_yml(;
 )::Nothing
     # The names `load` reads, whatever the case typed: any other was written as it was, and `load` refused the file.
     adapter = _adapter_name(adapter)
-    port_text = adapter == "SQLite" ? "" : _port_text(port, adapter)
+    port_text = _port_text(port, _ADAPTER_PORTS[adapter])
     port_text === nothing && throw(InvalidConfigurationError(
         "create_db_folder_and_yml: `port` must be a whole number from 1 to 65535 (for PostgreSQL, also a list of them, one per host)."))
     # #1676: the driver key belongs to a PostgreSQL environment block; refused before anything is
@@ -121,9 +121,13 @@ function _write_private(file::String, text::String; new::Bool = false)::Nothing
     return nothing
 end
 
+# The adapters `load` reads, as it spells them, and what each one's `port:` is: `:list`, one port or several, one per host (libpq);
+# `:one`; or `:none`, for an engine with no server, whose port is not written. One row per engine, so a new one decides here.
+const _ADAPTER_PORTS = Dict{String, Symbol}("PostgreSQL" => :list, "MySQL" => :one, "SQLite" => :none)
+
 # The adapter as `load` spells it. The value is not echoed (#1691).
 function _adapter_name(adapter::String)::String
-    for name in ("PostgreSQL", "SQLite", "MySQL")
+    for name in keys(_ADAPTER_PORTS)
         lowercase(adapter) == lowercase(name) && return name
     end
     throw(InvalidConfigurationError(
@@ -133,15 +137,19 @@ end
 # The port as the file holds it, or `nothing` for what is not one. An empty one stays empty: `load` leaves it out, and the driver's
 # default applies. PostgreSQL's may be a list, one port per host (libpq). ASCII digits only (#1898), written without leading zeros:
 # YAML reads `0123` as another number.
-_port_text(port::Int, ::String)::Union{Nothing, String} = 1 <= port <= 65535 ? string(port) : nothing
-function _port_text(port::String, adapter::String)::Union{Nothing, String}
+function _port_text(port::Int, rule::Symbol)::Union{Nothing, String}
+    rule === :none && return ""
+    return 1 <= port <= 65535 ? string(port) : nothing
+end
+function _port_text(port::String, rule::Symbol)::Union{Nothing, String}
+    rule === :none && return ""
     text = String(strip(port))
     isempty(text) && return ""
-    items = adapter == "PostgreSQL" ? strip.(split(text, ',')) : [text]
+    items = rule === :list ? strip.(split(text, ',')) : [text]
     ports = String[]
     for item in items
         occursin(r"^[0-9]{1,5}\z", item) || return nothing
-        checked = _port_text(parse(Int, item), adapter)
+        checked = _port_text(parse(Int, item), rule)
         checked === nothing && return nothing
         push!(ports, checked)
     end

@@ -273,6 +273,8 @@ end
     # Not a gate: `register_offline` checks that a stated `server_version` is positive (#1452), and
     # `_mysql_url_block` checks that a `mysql://` URL's port is from 1 to 65535 (#1614).
     "src/Configuration.jl" => 2,
+    # Not a gate: a `connection.yml` port is from 1 to 65535 (`_port_text`).
+    "src/Generator.jl" => 1,
     # A driver package's version, not a server's: `_check_driver_floor` warns at load when the
     # loaded Postgres.jl / MySQL.jl is below the `[compat]` floor Julia does not enforce (#1719).
     "ext/PormGPostgresExt.jl" => 1,

@@ -355,7 +355,7 @@ end
 # handled reactively by `ConnectionPool._sweep_stale_idle!` once any one slot has actually failed.
 #
 # `LibPQ.lock(conn)` mirrors `_drain_postgres_connection!` below. It cannot wedge the pool even
-# though all four call sites run under `pool.lock`: that semaphore is held for a query's whole life
+# though most call sites run under `pool.lock` (a handed connection's does not, #1992): that semaphore is held for a query's whole life
 # by the result task, and a connection with a statement in flight is LEASED — the probe only ever
 # runs on a slot the acquirer owns or one whose `available[i]` is true. The abandoned-recovery
 # timeout branch is safe from the other side for the same reason: it nils the slot

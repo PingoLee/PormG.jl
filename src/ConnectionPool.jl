@@ -950,7 +950,7 @@ _handle_renew(pool, conn, read_only::Bool) = backend_renew_connection(pool, conn
 # pool's wait clock — ever put!s to it, decided by read-modify-writing `done` under the pool lock
 # (that lock IS the compare-and-set). `mode` types the waiter for SQLite split pools (:any on PG).
 # A handoff delivers `(slot, handle)` — the handle the slot held at handoff time, or `nothing`
-# for a slot emptied first — and acquire branch A re-checks that pair under the lock before it
+# for a slot emptied first — and acquire branch A re-checks that pair under the lock, unless the claim below already settled it, before it
 # trusts the slot (#584); the clock delivers `sentinel` once `wake_at` (seconds on `time_ns`'s clock)
 # has passed: `_POOL_WAIT_TIMEOUT`, or `_POOL_WAIT_RETRY` for a waiter that parked after a failed
 # connect (#1518). `retry` records that last case: such a waiter paces its own connect attempts, so a

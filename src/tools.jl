@@ -244,6 +244,9 @@ The file has a `dev`, a `test` and a `prod` block, each with its own database (#
 type, `test` gets `<name>_test`, which you create before running tests, and `prod` is asked last, with `dev`'s name as the
 default. On SQLite they are `<name>.sqlite`, `<name>_test.sqlite` and `<name>_prod.sqlite`. `setup` ends by printing the three.
 
+On a terminal the password is not shown while you type it. A port that is not a whole number from 1 to 65535 is asked again. The file is
+created readable by its owner only (mode `600`), where the system has file modes.
+
 The host, user, password and time zone are written so that `load` reads back what you typed. Do not put quotes around a password:
 they would be part of it. Spaces at either end of an answer are dropped; for a password that starts or ends with one, call
 `PormG.Generator.create_db_folder_and_yml`.
@@ -295,7 +298,7 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
     username = ""
     password = ""
     engine = _SETUP_ENGINES[adapter]
-    port::Union{Int, String} = engine.port
+    port = engine.port
     postgres_driver::Union{Nothing, String} = nothing
     server = true   # a database on a server: its `prod` name is asked, and its databases are not created here
 
@@ -316,13 +319,8 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
         if isempty(host); host = "localhost"; end
         print("Username: ")
         username = read_input()
-        print("Password: ")
-        password = read_input()
-        print("Port [Default: $(port)]: ")
-        p_input = read_input()
-        if !isempty(p_input)
-            port = p_input
-        end
+        password = _ask_password(stdin, read_input)
+        port = _ask_port(engine.port, read_input)
         engine.asks_driver && (postgres_driver = _ask_postgres_driver(read_input))
     end
 
@@ -443,6 +441,35 @@ function _ask_adapter(read_input::F)::String where {F}
         (answer == "2" || answer == "sqlite") && return "SQLite"
         (answer == "3" || answer == "mysql") && return "MySQL"
         println("Type 1 or PostgreSQL, 2 or SQLite, 3 or MySQL, or press Enter for PostgreSQL.")
+    end
+end
+
+# The password, not shown while it is typed on a terminal. Only there: a script that feeds prepared answers has a pipe or a file as
+# its input, which `getpass` does not read, so it is asked as every other question. `Base.getpass` prints `: ` after the prompt.
+function _ask_password(input::IO, read_input::F)::String where {F}
+    if input isa Base.TTY
+        secret = Base.getpass("Password")
+        println()   # the line break typed is not echoed either
+        try
+            return String(strip(read(secret, String)))
+        finally
+            Base.shred!(secret)
+        end
+    end
+    print("Password: ")
+    return read_input()
+end
+
+# The port, asked again until it is one. An empty answer is the default, and so is the end of input, where `readline` returns "":
+# a scripted run cannot loop.
+function _ask_port(default::Int, read_input::F)::Int where {F}
+    while true
+        print("Port [Default: $(default)]: ")
+        answer = read_input()
+        isempty(answer) && return default
+        port = Generator._port_number(answer)
+        port === nothing || return port
+        println("Type a whole number from 1 to 65535, or press Enter for $(default).")
     end
 end
 

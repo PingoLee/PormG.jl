@@ -902,6 +902,66 @@ end
     end
 end
 
+# ─────────────────────────────────────────────────────────────────────────────
+# The port, the adapter and the mode of the file, in `setup` and in the writer
+# What it tests: `setup` asks again for a port that is not one, and takes the default at the end of input; the writer refuses
+#   such a port and an adapter `load` does not read, before it writes, and writes the adapter as `load` spells it; the password of
+#   a script that feeds its answers is read as before; the file is created with mode 600, and an existing one keeps its mode.
+# Why: both were written as given, so `load` refused the file later; and the file, with its password, was readable by every user.
+#   No SQL: these functions only write files.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "setup asks again for a port that is not one" begin
+    mktempdir() do project
+        # MySQL, f1, host, user, password, two bad ports and a good one, then the rest of the prepared answers.
+        _, out = _ai1294_setup("3\nf1\n\nf1_user\nf1_pass\nabc\n70000\n3307\n\n\nn\n\n", "db"; root = project)
+        block = PormG.YAML.load_file(joinpath(project, "db", "connection.yml"))["dev"]
+        @test (block["port"], block["password"], block["username"]) == (3307, "f1_pass", "f1_user")
+        @test count("Type a whole number from 1 to 65535, or press Enter for 3306.", out) == 2
+        @test count("Password: ", out) == 1
+    end
+    mktempdir() do project
+        _ai1294_setup("3\nf1\n\nf1_user\nf1_pass\nabc\n", "db"; root = project)   # end of input: the default, and no loop
+        @test PormG.YAML.load_file(joinpath(project, "db", "connection.yml"))["dev"]["port"] == 3306
+    end
+end
+
+@testset "create_db_folder_and_yml refuses a port or an adapter load cannot read" begin
+    refusal(f) = try f(); nothing catch e; e end
+    mktempdir() do dir
+        folder = joinpath(dir, "db")
+        write_yml(; kw...) = PormG.Generator.create_db_folder_and_yml(; path = folder, database = "f1", kw...)
+        for port in (0, -1, 65536, "", "abc", "5432x", "5432\n  password: x", "99999999999999999999", "٣")
+            e = refusal(() -> write_yml(port = port))
+            @test e isa PormG.InvalidConfigurationError && occursin("whole number from 1 to 65535", PormG.error_message(e))
+        end
+        e = refusal(() -> write_yml(adapter = "s3cret"))
+        @test e isa PormG.InvalidConfigurationError && occursin("unsupported `adapter`", PormG.error_message(e))
+        @test !occursin("s3cret", PormG.error_message(e))
+        @test !isdir(folder)
+        for (given, written) in ("postgresql" => "PostgreSQL", "mysql" => "MySQL", "SQLITE" => "SQLite")
+            write_yml(adapter = given, port = "5433")
+            block = PormG.YAML.load_file(joinpath(folder, "connection.yml"))["dev"]
+            @test (block["adapter"], get(block, "port", nothing)) == (written, written == "SQLite" ? nothing : 5433)
+        end
+        write_yml(adapter = "SQLite", port = 0)   # SQLite has no port, so none is checked
+    end
+end
+
+if !Sys.iswindows()   # Windows has no owner, group and other bits
+    @testset "connection.yml is created with mode 600, and an existing file keeps its mode" begin
+        mktempdir() do dir
+            yml = joinpath(dir, "connection.yml")
+            PormG.Generator.create_db_folder_and_yml(path = dir, database = "f1", password = "f1_pass")
+            @test filemode(yml) & 0o777 == 0o600
+            chmod(yml, 0o640)
+            PormG.Generator.create_db_folder_and_yml(path = dir, database = "f2")
+            @test filemode(yml) & 0o777 == 0o640
+            text = read(yml, String)
+            @test occursin("database: f2", text) && !occursin("f1", text)   # replaced whole, no old tail left
+        end
+    end
+end
+
 @testset "create_db_folder_and_yml refuses postgres_driver for a non-PostgreSQL adapter (#1676)" begin
     for adapter in ("SQLite", "MySQL")
         mktempdir() do dir

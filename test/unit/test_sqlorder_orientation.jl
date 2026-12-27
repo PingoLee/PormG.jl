@@ -118,6 +118,50 @@ PormG.config["orientation_guard_pg"] = PormG.Configuration.Settings(
   end
 
   # ───────────────────────────────────────────────────────────────────────────
+  # What: a keyword value of the wrong type, on the keyword and the positional constructor and over a CTE handle.
+  # Expected: `QueryBuildError` that names what the keyword accepts, and the type it got. No SQL. `nulls = :last` and the
+  #   text directions still build.
+  # Why: the annotations raised a raw `TypeError` (a `MethodError` positionally), which no `PormGError` handler catches.
+  # ───────────────────────────────────────────────────────────────────────────
+  @testset "orientation and nulls of another type are refused by name" begin
+    refusal(f) = try f(); nothing catch e; e end
+    for bad in (:desc, nothing, 1), build in (() -> SQLOrder("surname"; orientation = bad),
+                                              () -> SQLOrder(PormG.CTE("c", "surname"); orientation = bad),
+                                              () -> SQLOrder("surname", nothing, bad, nothing, nothing))
+      e = refusal(build)
+      @test e isa PormG.QueryBuildError
+      @test occursin("\"ASC\" or \"DESC\"; got a value of type $(typeof(bad))", PormG.error_message(e))
+    end
+    for bad in ("last", 1, true), build in (() -> SQLOrder("surname"; nulls = bad),
+                                            () -> SQLOrder(PormG.CTE("c", "surname"); nulls = bad),
+                                            () -> SQLOrder("surname", nothing, "ASC", nothing, bad))
+      e = refusal(build)
+      @test e isa PormG.QueryBuildError
+      @test occursin("`nulls` must be :first, :last or nothing; got a value of type $(typeof(bad))", PormG.error_message(e))
+    end
+    @test SQLOrder("surname"; orientation = "desc", nulls = :last).nulls === :last
+  end
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # What: `SQLField(x)` with no label, as an `order_by` term and as a window's.
+  # Expected: `order_by` raises `QueryBuildError` that shows the labelled spelling; with a label the same term builds. A
+  #   window needs no name for its terms and still builds: `RANK() OVER (ORDER BY "Tb"."surname" ASC)`.
+  # Why: the top-level term is filed under its label, so without one it raised a raw `MethodError` on an internal function.
+  # ───────────────────────────────────────────────────────────────────────────
+  @testset "an SQLField without a label is refused in order_by, not in a window" begin
+    build(term) = DriverOrientModel.objects.values("surname").order_by(SQLOrder(term)).list(show_query = :sql)
+    for x in ("surname", Count("id"))
+      e = try build(SQLField(x)); nothing catch e; e end
+      @test e isa PormG.QueryBuildError
+      @test occursin("without a label", PormG.error_message(e)) && occursin("sort_key", PormG.error_message(e))
+    end
+    @test occursin("ORDER BY COUNT(\"Tb\".\"id\") ASC", build(SQLField(Count("id"), "n")))
+    windowed = DriverOrientModel.objects.values("surname",
+      "r" => Rank(over = WindowOver(order_by = [SQLOrder(SQLField("surname"))]))).list(show_query = :sql)
+    @test occursin("OVER (ORDER BY \"Tb\".\"surname\" ASC)", windowed)
+  end
+
+  # ───────────────────────────────────────────────────────────────────────────
   # deepcopy goes through Base's generic path since #540 — the hand-written method that re-ran
   # the whitelist is gone, because a frozen struct cannot hold an invalid orientation in the
   # first place. A valid order must survive the round-trip with every slot intact, and the copy

@@ -26,6 +26,11 @@ value are part of it, so pass a password without YAML quotes. Text that is not v
 file; left `nothing`, no key is written and the driver is chosen at load time (`PORMG_POSTGRES_DRIVER`,
 then LibPQ). It is refused for any other adapter, and a value `load` would refuse is refused here;
 the package's own spelling is written (`"postgres"` → `Postgres`).
+
+`adapter` is `"PostgreSQL"`, `"SQLite"` or `"MySQL"`, in any case, and is written in that spelling. `port` is a whole number from 1 to
+65535, or the same as text (SQLite's is not written, and not checked). Anything else raises `InvalidConfigurationError` before
+anything is written. A new file is readable by its owner only (mode `600`) where the system has file modes; the mode of a file
+already there is left as it is.
 """
 function create_db_folder_and_yml(;
     path::String = DB_PATH, 
@@ -39,6 +44,11 @@ function create_db_folder_and_yml(;
     postgres_driver::Union{Nothing, String} = nothing,
     prod_database::Union{Nothing, String} = nothing
 )::Nothing
+    # The names `load` reads, whatever the case typed: any other was written as it was, and `load` refused the file.
+    adapter = _adapter_name(adapter)
+    port_number = adapter == "SQLite" ? 0 : _port_number(port)
+    port_number === nothing && throw(InvalidConfigurationError(
+        "create_db_folder_and_yml: `port` must be a whole number from 1 to 65535."))
     # #1676: the driver key belongs to a PostgreSQL environment block; refused before anything is
     # written rather than dropped, so a caller never gets a file that silently ignores its choice.
     if postgres_driver !== nothing && lowercase(adapter) != "postgresql"
@@ -72,11 +82,10 @@ function create_db_folder_and_yml(;
     databases = _environment_databases(adapter, database, prod_database)
     server_lines = lowercase(adapter) == "sqlite" ? "" :
                    string("  host: ", _yaml_text(host), "\n  username: ", _yaml_text(username), "\n  password: ", _yaml_text(password),
-                          "\n  port: ", port, "\n", driver_line)
-    adapter_name = lowercase(adapter) == "sqlite" ? "SQLite" : adapter
+                          "\n  port: ", port_number, "\n", driver_line)
     block(env::String, name::String) = """
 $env:
-  adapter: $adapter_name
+  adapter: $adapter
   database: $(_yaml_name(name))
 $(server_lines)  config:
     change_db: true
@@ -85,9 +94,40 @@ $(server_lines)  config:
 """
     # We overwrite if we are specifically calling this with details,
     # but the fail-forward in Configuration.jl checks if it exists first, and `setup` refuses an existing file.
-    write(yml_file, string("default_env: dev\n\n", block("dev", databases.dev), "\n", block("prod", databases.prod), "\n",
-                           block("test", databases.test)))
+    _write_private(yml_file, string("default_env: dev\n\n", block("dev", databases.dev), "\n", block("prod", databases.prod), "\n",
+                                    block("test", databases.test)))
     nothing
+end
+
+# The file holds a password, so a new one is created with mode 600: the mode is given to the `open` that creates it, so there is
+# no moment at which others can read it. An existing file keeps its own mode (the system ignores the argument then). Windows has
+# no such mode; libuv maps it to "writable".
+function _write_private(file::String, text::String)::Nothing
+    fs = Base.Filesystem
+    io = fs.open(file, fs.JL_O_WRONLY | fs.JL_O_CREAT | fs.JL_O_TRUNC, 0o600)
+    try
+        write(io, text)
+    finally
+        close(io)
+    end
+    return nothing
+end
+
+# The adapter as `load` spells it. The value is not echoed (#1691).
+function _adapter_name(adapter::String)::String
+    for name in ("PostgreSQL", "SQLite", "MySQL")
+        lowercase(adapter) == lowercase(name) && return name
+    end
+    throw(InvalidConfigurationError(
+        "create_db_folder_and_yml: unsupported `adapter`; expected \"PostgreSQL\", \"SQLite\" or \"MySQL\"."))
+end
+
+# A TCP port, or `nothing` for what is not one. ASCII digits only (#1898); spaces around them are dropped.
+_port_number(port::Int)::Union{Nothing, Int} = 1 <= port <= 65535 ? port : nothing
+function _port_number(port::String)::Union{Nothing, Int}
+    digits = strip(port)
+    occursin(r"^[0-9]{1,5}\z", digits) || return nothing
+    return _port_number(parse(Int, digits))
 end
 
 # The database each environment block names (#2013), from the one `dev` gets. They were one database on a server engine, so a

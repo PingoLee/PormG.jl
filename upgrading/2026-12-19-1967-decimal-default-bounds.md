@@ -1,6 +1,6 @@
 ## A `DecimalField` default the column cannot hold is refused at declaration (#1967)
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #1967 ; `src/Models.jl` (`_decimal_default_bounds`), `src/models/fields.jl` (`DecimalField`), `src/migrations/importers.jl` (`_py_decimal_call_text`)
 - **Recorded**: 2026-12-19
 - **Severity**: behavior change. A `DecimalField` default with more fraction digits than `decimal_places`, or more
@@ -38,7 +38,8 @@ call (`Decimal(0.1)`, `Decimal(x)`, a keyword argument) is reported and dropped 
 
 ### How to find the calls to migrate
 
-Load the models: a default past the bounds now raises at declaration and names the field. To list candidates by hand
+Load the models: a default past the bounds now raises at declaration. The message gives the value and both bounds, not the column's name;
+the stack trace points at the declaration. To list candidates by hand
 (it misses a declaration spread over several lines, and matches `db_default=` too):
 
 ```

@@ -1,6 +1,6 @@
 ## `run_once` on SQLite raises for a step whose transaction SQLite rolled back
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `src/migrations/runner.jl` (`run_once`), `ext/PormGSQLiteExt.jl` (`backend_transaction_gone`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change (bug fix), SQLite only, and only for a step that catches a database

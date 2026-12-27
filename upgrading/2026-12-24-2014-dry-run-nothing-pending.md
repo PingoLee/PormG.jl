@@ -1,6 +1,6 @@
 ## `dry_run` returns an empty result when nothing is pending (#2014)
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #2014, `src/migrations/runner.jl` (`dry_run`, `DryRunResult`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change. Code that catches the error to mean "the database is up to date" no longer sees one.
@@ -13,7 +13,7 @@ On a database with no pending plan, `migrate` returned `:nothing_pending` and `d
 | call | before | now |
 |---|---|---|
 | `dry_run("db")`, no `pending_migrations.jl` | `InvalidMigrationError`: "No pending migrations found at: …" | an empty `DryRunResult`: no statements, not destructive |
-| `println(dry_run("db"))`, nothing pending | raised, or "Safe" over an empty list for a plan with no statements | `Nothing pending` |
+| `println(dry_run("db"))`, nothing pending | raised, or "Safe" over an empty list for a plan with no statements | `Dry Run Result:`, then `Nothing pending` |
 | `dry_run("db")`, a plan file that does not parse | `InvalidMigrationError` | unchanged |
 
 ### How to find the calls to migrate

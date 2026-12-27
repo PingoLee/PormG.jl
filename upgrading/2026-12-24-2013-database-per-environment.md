@@ -1,14 +1,15 @@
 ## A new `connection.yml` names one database per environment, and `setup` keeps an existing one (#2013)
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: #2013, `src/Generator.jl` (`create_db_folder_and_yml`), `src/tools.jl` (`setup`)
 - **Recorded**: 2026-12-24
 - **Severity**: behavior change, for files written from now on. A `connection.yml` you already have is not touched.
+  Quotes typed around a password are part of it now.
 
 ### What changed
 
 `setup` and `create_db_folder_and_yml` wrote the name they were given into every PostgreSQL block, so a test run used the `dev` database, and
-wrote only a `dev` block for SQLite. `load(…; scaffold = true)` passes no name, so only its SQLite file changes: it gains the two blocks.
+wrote only a `dev` block for SQLite. The file `load(…; scaffold = true)` writes is a PostgreSQL one with no name in it, and does not change.
 
 | for the name `f1` (`f1.sqlite` on SQLite) | `dev` | `test` before → now | `prod` before → now |
 |---|---|---|---|
@@ -18,8 +19,8 @@ wrote only a `dev` block for SQLite. `load(…; scaffold = true)` passes no name
 `setup` also:
 
 - asks for the production database name on PostgreSQL and MySQL, after every question it already asked;
-- writes a name in quotes when YAML would read it as something else (`:memory:`, a name with a space or a `#`). Such a file did not load,
-  or loaded another name;
+- writes a name in quotes when it holds a space, a `#` or a `:`. YAML read some of those as something else: a file with `:memory:` did not
+  load, and `a #b` was read as `a`;
 - adds `.sqlite` to a SQLite file name typed without an extension;
 - raises `InvalidConfigurationError` before its first question when the folder already has a `connection.yml`. It used to replace the
   file. `create_db_folder_and_yml` called directly still replaces it.
@@ -42,7 +43,7 @@ A value YAML already read as itself is written as before. Text that is not valid
 ### How to find the calls to migrate
 
 ```
-grep -rnE "create_db_folder_and_yml|PormG\.setup\(|scaffold *= *true" --include=*.jl .
+grep -rnE "create_db_folder_and_yml|PormG\.setup\(" --include=*.jl .
 ```
 
 ### Migrate your app

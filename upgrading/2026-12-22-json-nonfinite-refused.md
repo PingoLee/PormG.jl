@@ -1,6 +1,6 @@
 ## A `JSONField` value holding NaN or an infinity raises `InvalidValueError`
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `src/Models.jl` (`format_json_sql`)
 - **Recorded**: 2026-12-22
 - **Severity**: behavior change. The type of the exception changes; the same values are refused.

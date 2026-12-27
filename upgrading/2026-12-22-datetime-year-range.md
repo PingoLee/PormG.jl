@@ -1,6 +1,6 @@
 ## A `DateTimeField` value outside years 0 to 9999 raises instead of being stored as another year
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `src/Models.jl` (`_canonicalize_datetime_utc`), `src/models/pg_array.jl`
 - **Recorded**: 2026-12-22
 - **Severity**: behavior change (bug fix). A write or a filter that went through with the wrong year now raises
@@ -34,6 +34,7 @@ grep -rnE "typemax\(DateTime\)|DateTime\([0-9]{5,}" --include=*.jl .
 ### Migrate your app
 
 ```julia
+using Dates
 # before
 M.Race.objects.filter("start_at__@lt" => typemax(DateTime))
 # after

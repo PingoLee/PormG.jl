@@ -306,9 +306,41 @@ function _se_sqlite(f)
   end
 end
 _se_code(pool, code; or = "") = PormG.fetch(pool, "INSERT $(or) INTO driver2003 VALUES ('$(code)');")
-# How long a slow SQLite function takes. SQLite holds the connection's mutex during the call, and the mutex belongs to the thread:
-# with more than one, a `sleep` lets the worker come back on another thread, which then waits for that mutex forever.
-_se_pause(seconds) = Threads.nthreads() == 1 ? sleep(seconds) : Libc.systemsleep(seconds)
+# Two pauses for a SQLite function. SQLite holds the connection's mutex during the call, and the mutex belongs to the thread, so the worker
+# must come back on the thread it left: elsewhere it waits for that mutex forever.
+# `_se_slow`: how long a slow function takes. With more than one thread it blocks its own and needs no other one: a `sleep` ends only while
+#   the first thread is free, and that one may be waiting for the mutex, which would turn the failure this file looks for into a hang.
+# `_se_gate_pause`: between two looks at a gate. A gate has no end of its own, so it must not block a thread, which may be the test's:
+#   the task sleeps, and is sticky meanwhile.
+_se_slow(seconds) = Threads.nthreads() == 1 && Threads.nthreads(:interactive) == 0 ? sleep(seconds) : Libc.systemsleep(seconds)
+function _se_gate_pause(seconds)
+  task = current_task()
+  sticky, task.sticky = task.sticky, true
+  try sleep(seconds) finally task.sticky = sticky end
+end
+# A gate the worker stops at until the test opens it: `SELECT stops_at2003(k)` sets `at[k]` and returns once `open[k]` is set. A test
+# waits for what it needs to be true and never gives it a fixed time, which a busy machine outlasts.
+struct SEGates2003
+  at::NTuple{2, Threads.Atomic{Bool}}
+  open::NTuple{2, Threads.Atomic{Bool}}
+end
+SEGates2003() = SEGates2003(ntuple(_ -> Threads.Atomic{Bool}(false), 2), ntuple(_ -> Threads.Atomic{Bool}(false), 2))
+function _se_gates!(conn)
+  gates = SEGates2003()
+  Main.SQLite.register(conn, k -> (gates.at[k][] = true; while !gates.open[k][]; _se_gate_pause(0.01); end; k); nargs = 1, name = "stops_at2003")
+  return gates
+end
+# Waits for `pred`, or until one of `tasks` is done, since nothing changes after that; the limit only turns a hang into a failure.
+_se_until(pred, tasks::Task...) = (timedwait(() -> pred() || any(istaskdone, tasks), 60; pollint = 0.01); pred())
+# Holds the worker at the first gate. What is sent from then on is queued in the order it is sent: a statement reaches the queue from a
+# task of its own, and while the worker takes from the queue another one can overtake it.
+function _se_hold(pool, gates)
+  PormG.fetch_async(pool, "SELECT stops_at2003(1) AS x;")
+  _se_until(() -> gates.at[1][]) || error("the worker did not reach the first gate")
+end
+_se_queued(n) = Base.n_avail(_SE_CP._sqlite_async_work_queue) == n   # `n` statements wait behind the one the worker runs
+# Opens the first gate once `n` statements wait behind it; `true` when they did.
+_se_opens(gates, n) = @async (held = _se_until(() -> gates.at[1][] && _se_queued(n)); gates.open[1][] = true; held)
 _se_ends(pool) = _se_code(pool, "SEN"; or = "OR ROLLBACK")   # a duplicate that takes the whole transaction with it
 
 # What: a block that writes 'PRO', catches an error that ends the transaction (an `INSERT OR ROLLBACK`, a full database), and
@@ -408,7 +440,8 @@ end
 end
 
 # What: several statements of one block in the worker's queue when one of them ends the transaction: an INSERT behind it, a nested
-#   `atomic` in another task (with a slow read between them), and a nested `atomic` that awaits the failing statement itself.
+#   `atomic` in another task (with a slow read between them), and a nested `atomic` that awaits the failing statement itself. A gate
+#   holds the worker until all of them are in the queue.
 # Expected: everything behind the failure is refused, so only 'SEN' is stored; `cause` is the statement that ended the
 #   transaction, not the one awaited first; the writer goes back with no transaction open, and the next block commits.
 # Why: the awaiting task asked too late. A queued `SAVEPOINT` had opened a new transaction by then: 'HAM' was stored, or the
@@ -417,11 +450,11 @@ end
   ends = "INSERT OR ROLLBACK INTO driver2003 VALUES ('SEN');"
   ham(pool) = PormG.atomic(() -> _se_code(pool, "HAM"), pool)
   bodies = (
-    insert = pool -> begin
+    insert = (2, pool -> begin
       a, b = PormG.fetch_async(pool, ends), PormG.fetch_async(pool, "INSERT INTO driver2003 VALUES ('HAM');")
       (_se_error(() -> PormG.await_result(a)), _se_error(() -> PormG.await_result(b)))
-    end,
-    other_task = pool -> begin
+    end),
+    other_task = (3, pool -> begin
       caught, other = Ref{Any}(nothing), Ref{Any}(nothing)
       @sync begin
         @async caught[] = _se_error(() -> PormG.fetch(pool, ends))
@@ -429,24 +462,26 @@ end
         @async other[] = _se_error(() -> ham(pool))
       end
       (caught[], other[])
-    end,
-    awaited_inside = pool -> begin
+    end),
+    awaited_inside = (2, pool -> begin
       t = PormG.fetch_async(pool, ends)   # the nested block is refused at its SAVEPOINT, before it awaits `t`
       other = _se_error(() -> PormG.atomic(() -> (_se_error(() -> PormG.await_result(t)); _se_code(pool, "HAM")), pool))
       (_se_error(() -> PormG.await_result(t)), other)
-    end,
-    awaited_last = pool -> begin
+    end),
+    awaited_last = (2, pool -> begin
       a, b = PormG.fetch_async(pool, ends), PormG.fetch_async(pool, "SELECT * FROM no_such_table;")
       other = _se_error(() -> PormG.await_result(b))
       (_se_error(() -> PormG.await_result(a)), other)
-    end)
-  for (name, body) in pairs(bodies), open_block in (PormG.atomic, PormG.without_foreign_keys)
+    end))
+  for (name, (sent, body)) in pairs(bodies), open_block in (PormG.atomic, PormG.without_foreign_keys)
     @testset "$name in $(nameof(open_block))" begin
       _se_sqlite() do pool, codes
         writer = pool.connections[pool.writer_slot]
-        Main.SQLite.register(writer, x -> (_se_pause(0.2); x); nargs = 1, name = "slowly2003")
-        seen = Ref{Any}(nothing)
-        e = _se_error(() -> open_block(() -> (_se_code(pool, "PRO"); seen[] = body(pool)), pool))
+        Main.SQLite.register(writer, x -> (_se_slow(0.2); x); nargs = 1, name = "slowly2003")
+        gates, seen = _se_gates!(writer), Ref{Any}(nothing)
+        opener = _se_opens(gates, sent)
+        e = _se_error(() -> open_block(() -> (_se_code(pool, "PRO"); _se_hold(pool, gates); seen[] = body(pool)), pool))
+        @test fetch(opener)
         @test seen[][1] isa PormG.IntegrityError && seen[][2] isa PormG.TransactionError
         @test e isa PormG.TransactionError && e.cause === seen[][1]
         @test codes() == ["SEN"]
@@ -503,7 +538,8 @@ PormG.backend_transaction_gone(p::SESlPool2003, @nospecialize(conn)) = (p.asked 
 end
 
 # What: a COMMIT that succeeds while the mark is set, as a leaked task's failing statement right behind it can leave it; SQLite's
-#   commit hook sets it here, during the COMMIT. Then a Ctrl-C while the COMMIT waits, in a block already marked.
+#   commit hook sets it here, during the COMMIT. Then a Ctrl-C while the block's last statement waits, in a block already marked: the
+#   COMMIT, or the foreign-key check `without_foreign_keys` runs before it.
 # Expected: the block's value, since that COMMIT proves the transaction was open; the bare `InterruptException` (#1723).
 # Why: the block's rows are stored, and an error that says to run the block again would write them twice.
 const _SE_MARKED = Ref{Any}(nothing)
@@ -531,21 +567,39 @@ end
   end
   for open_block in (PormG.atomic, PormG.without_foreign_keys)
     _se_sqlite() do pool, codes
-      Main.SQLite.register(pool.connections[pool.writer_slot], x -> (_se_pause(0.6); x); nargs = 1, name = "slowly2003")
-      handed = Channel{Any}(1)
+      gates, failure = _se_gates!(pool.connections[pool.writer_slot]), Ref{Any}(nothing)
+      marked() = failure[] !== nothing && PormG.Configuration._has_ended(failure[])
+      handed, sent = Channel{Any}(1), Channel{Any}(1)
       # Created before the block, so its statement is not the block's: it is not refused, and the COMMIT waits behind it.
-      outside = @async _se_error(() -> PormG.fetch(pool, "SELECT slowly2003(1) AS x;"; conn = take!(handed)))
+      outside = @async _se_error(() -> begin
+        statement = PormG.fetch_async(pool, "SELECT stops_at2003(2) AS x;"; conn = take!(handed))
+        put!(sent, nothing)
+        PormG.await_result(statement)
+      end)
       block = @async _se_error(() -> open_block(pool) do
+        failure[] = PormG.Configuration._transaction_failure(pool, conn_of(pool))
+        _se_hold(pool, gates)
         PormG.fetch_async(pool, "INSERT OR ROLLBACK INTO driver2003 VALUES ('SEN');")
         put!(handed, conn_of(pool))
-        yield()
+        take!(sent)
       end)
-      sleep(0.2)
-      @test !istaskdone(block)
-      schedule(block, InterruptException(); error = true)
-      @test fetch(block) isa InterruptException
-      wait(outside)
-      @test PormG.atomic(() -> (_se_code(pool, "LEC"); "next"), pool) == "next" && codes() == ["LEC", "SEN"]
+      try
+        # The INSERT, the outside statement and the block's last one are queued, and the block is not marked yet. The first gate lets
+        # the INSERT fail and mark it; the second holds the worker, so the block is still waiting when it is interrupted.
+        @test _se_until(() -> _se_queued(3), block, outside) && !marked()
+        gates.open[1][] = true
+        @test _se_until(() -> gates.at[2][], block, outside) && marked()
+        @test !istaskdone(block)
+        istaskdone(block) || schedule(block, InterruptException(); error = true)
+      finally
+        foreach(gate -> gate[] = true, gates.open)
+        foreach(close, (handed, sent))   # neither task waits for one that failed
+      end
+      @test _se_until(() -> istaskdone(block) && istaskdone(outside))
+      @test istaskdone(block) && fetch(block) isa InterruptException
+      @test istaskdone(outside) && fetch(outside) === nothing
+      # Not run behind a block that is stuck: it holds the write lock, and that wait has no limit.
+      @test istaskdone(block) && PormG.atomic(() -> (_se_code(pool, "LEC"); "next"), pool) == "next" && codes() == ["LEC", "SEN"]
     end
   end
 end
@@ -557,14 +611,15 @@ end
   for open_block in (PormG.atomic, (f, p) -> PormG.without_foreign_keys(f, p),
                      (f, p) -> PormG.without_foreign_keys(f, p; check_on_exit = false))
     _se_sqlite() do pool, codes
-      Main.SQLite.register(pool.connections[pool.writer_slot], x -> (_se_pause(0.2); x); nargs = 1, name = "slowly2003")
+      gates = _se_gates!(pool.connections[pool.writer_slot])
+      opener = _se_opens(gates, 2)   # the INSERT, and what the block sends at its end: it had returned by then
       e = _se_error(() -> open_block(pool) do
         _se_code(pool, "PRO")
-        PormG.fetch_async(pool, "SELECT slowly2003(1) AS x;")
+        _se_hold(pool, gates)
         PormG.fetch_async(pool, "INSERT OR ROLLBACK INTO driver2003 VALUES ('SEN');")
-        yield()
         "done"
       end)
+      @test fetch(opener)
       @test e isa PormG.TransactionError && e.cause isa PormG.IntegrityError
       @test codes() == ["SEN"] && all(pool.available)
       @test PormG.atomic(() -> (_se_code(pool, "LEC"); "next"), pool) == "next" && codes() == ["LEC", "SEN"]

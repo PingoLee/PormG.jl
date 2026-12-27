@@ -1,6 +1,6 @@
 ## MySQL: `bulk_update` writes values longer than 64 KiB, and timestamps before 1970, as every other write does
 
-- **Version**: Unreleased
+- **Version**: 0.13.0
 - **PormG ref**: `src/querybuilder/execution_bulk.jl` (`bulk_update`), `src/querybuilder/engine_facts.jl`
   (`_bulk_source_type`, `_bulk_source_cell`)
 - **Recorded**: 2026-12-22

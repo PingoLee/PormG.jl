@@ -126,9 +126,10 @@ function shape_url(s::TrimServer, user::String, password::Union{Nothing, String}
     return string("postgresql://", auth, "@", s.host, ":", s.port, "/", trim_urlencode(s.database), query)
 end
 
-# The three Postgres.jl connection shapes beyond the fixture's own (a password, no `sslmode`), each a connection of its
+# The Postgres.jl connection shapes beyond the fixture's own (a password, no `sslmode`), each a connection of its
 # own, registered under its own key, read through it (`db(key)`), and closed (#1599 layer 2, #1614): `_dial`'s typed
-# arms for a password with an `sslmode`, and no password with an `sslmode` or none. `sslmode = disable` needs no TLS on
+# arms for a password with an `sslmode`, no password with an `sslmode` or none and, from Postgres.jl 2.9, a password with a
+# `read_timeout`, with an `sslmode` or none. `sslmode = disable` needs no TLS on
 # the server. The two shapes without a password log in as the role `PORMG_TRIM_TRUST_USER` names, which the server
 # trusts on this database, with `SELECT` on its tables (the CI job grants it after `prep.jl`); unset, the step says so
 # and skips them, never passing them silently. Postgres.jl fills a URL's missing password and `sslmode` from

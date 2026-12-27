@@ -15,8 +15,12 @@ The server had often finished the first one, so one autocommit write was stored 
 | | before | now |
 |---|---|---|
 | `read_timeout` runs out on a statement outside a transaction | the statement is sent again: an `INSERT` could store its rows twice | `OperationalError` with `sqlstate == "08006"`, sent once |
-| `read_timeout` is the only optional parameter in the connection string | ignored in silence, no limit on the wait | the limit applies |
+| `read_timeout` without one of the parameters below | ignored in silence, no limit on the wait | the limit applies |
 | the server itself reports `08006` | the statement is sent again | `OperationalError`, sent once |
+
+Before, the limit took effect only when the connection string, or the `PG*` environment variable of those that have one, also set one of `application_name`,
+`connect_timeout`, `statement_timeout`, `gssencmode`, `krbsrvname`, `sslrootcert`, `sslcert`, `sslkey`, `sslcapath` or
+`sslservername`. Beside `sslmode`, `options` or `statement_cache_maxsize` alone it was ignored too.
 
 The pool still renews the lost connection. The LibPQ driver is unchanged.
 
@@ -40,15 +44,15 @@ url: "postgresql://app:secret@db.example.com/formula1?read_timeout=5"
 url: "postgresql://app:secret@db.example.com/formula1?statement_timeout=30000&read_timeout=40"
 ```
 
-After an `OperationalError` with `08006` the server may still finish the statement, so check before writing again:
+After an `OperationalError` with `08006` the server may still be running the statement. A read that does not find the row proves
+nothing until that statement has ended: the row can be committed a moment later. Repeat a write only when a second run changes
+nothing, as with a unique column and an upsert:
 
 ```julia
-try
-  M.Driver.objects.create("driverref" => "senna", "surname" => "Senna")
-catch e
-  (e isa PormG.OperationalError && e.sqlstate == "08006") || rethrow()
-  M.Driver.objects.filter("driverref" => "senna").exists() || rethrow()
-end
+# before: run again after the error, it can store the driver twice
+M.Driver.objects.create("driverref" => "senna", "surname" => "Senna")
+# after: with `driverref = Models.CharField(unique = true)` in the model, a second run updates the first one's row
+M.Driver.objects.update_or_create("driverref" => "senna"; defaults = Dict("surname" => "Senna"))
 ```
 
-If an application ran with `read_timeout` beside another optional parameter on Postgres.jl 2.9.0, look for rows stored twice.
+If an application ran on Postgres.jl 2.9.0 with `read_timeout` beside one of the parameters listed above, look for rows stored twice.

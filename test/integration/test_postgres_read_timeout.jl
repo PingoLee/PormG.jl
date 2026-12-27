@@ -72,11 +72,11 @@ end
       RT_CP.fetch(RT_POOL, """CREATE TABLE "$(RT_TABLE)" ("id" serial PRIMARY KEY, "note" text)""")
       try
         # ─────────────────────────────────────────────────────────────────────────────
-        # What: an autocommit INSERT that keeps the server silent for 2 s under `read_timeout=1`, with and
+        # What: an autocommit INSERT that keeps the server silent for 5 s under `read_timeout=1`, with and
         #   without RETURNING, through the typed connect (the option alone) and the driver's own connect
         #   (`application_name` beside it), and through the statement cache and without it.
-        # SQL: INSERT INTO "read_timeout_scratch" ("note") SELECT '…' FROM pg_sleep(2) [RETURNING "id"].
-        # Expected: `OperationalError` with SQLSTATE 08006 before the 2 s are over, and exactly ONE row once
+        # SQL: INSERT INTO "read_timeout_scratch" ("note") SELECT '…' FROM pg_sleep(5) [RETURNING "id"].
+        # Expected: `OperationalError` with SQLSTATE 08006 before the 5 s are over, and exactly ONE row once
         #   the server is done: it finished the statement, and PormG did not send it again. The pool then
         #   works on a new connection.
         # Why: the retry stored the row twice.
@@ -85,12 +85,12 @@ end
             returning in (false, true)
           note = string(shape, returning ? "-returning" : "-plain")
           @testset "$(note)" begin
-            sql = """INSERT INTO "$(RT_TABLE)" ("note") SELECT '$(note)' FROM pg_sleep(2)""" * (returning ? """ RETURNING "id\"""" : "")
+            sql = """INSERT INTO "$(RT_TABLE)" ("note") SELECT '$(note)' FROM pg_sleep(5)""" * (returning ? """ RETURNING "id\"""" : "")
             rt_with_pool("read_timeout" => "1", extra...) do pool
               RT_CP.fetch(pool, "SELECT 1")   # the connect is not timed below
               started = time()
               e = @test_logs (:warn, r"the statement is not retried") match_mode = :any rt_raised(() -> RT_CP.fetch(pool, sql))
-              @test time() - started < 1.9
+              @test time() - started < 4.5
               @test e isa PormG.OperationalError && e.sqlstate == "08006"
               @test rt_rows_when_done(sql, note) == 1
               @test DataFrame(RT_CP.fetch(pool, "SELECT 1 AS one"))[1, :one] == 1

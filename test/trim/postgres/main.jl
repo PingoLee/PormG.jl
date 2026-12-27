@@ -23,6 +23,7 @@ include(joinpath(@__DIR__, "..", "tools", "server.jl"))
 include(joinpath(@__DIR__, "..", "tools", "failing.jl"))
 
 const KEY = "f1"
+const HAS_READ_TIMEOUT = hasfield(Postgres.ConnectionParams, :read_timeout)
 
 "Register the PostgreSQL connection (Postgres.jl) under `KEY` and bind the models to it (#1606, #1776)."
 function boot!(server::TrimServer)
@@ -145,6 +146,11 @@ function shapes_step(server::TrimServer)::Bool
         if !isempty(trust)
             push!(names, "no password"); push!(urls, shape_url(server, trust, nothing, nothing))
             push!(names, "no password, sslmode"); push!(urls, shape_url(server, trust, nothing, "disable"))
+        end
+        # The arms with a `read_timeout`, which Postgres.jl has from 2.9.0.
+        if HAS_READ_TIMEOUT
+            push!(names, "password, read_timeout"); push!(urls, string(shape_url(server, server.user, server.password, nothing), "?read_timeout=30"))
+            push!(names, "password, sslmode, read_timeout"); push!(urls, string(shape_url(server, server.user, server.password, "disable"), "&read_timeout=30"))
         end
         ok = true
         for i in eachindex(urls)

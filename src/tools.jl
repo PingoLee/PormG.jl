@@ -244,6 +244,9 @@ The file has a `dev`, a `test` and a `prod` block, each with its own database (#
 type, `test` gets `<name>_test`, which you create before running tests, and `prod` is asked last, with `dev`'s name as the
 default. On SQLite they are `<name>.sqlite`, `<name>_test.sqlite` and `<name>_prod.sqlite`. `setup` ends by printing the three.
 
+On a terminal the password is not shown while you type it. A port that is not a whole number from 1 to 65535 is asked again. The file is
+created readable by its owner only (mode `600`), where the system has file modes.
+
 The host, user, password and time zone are written so that `load` reads back what you typed. Do not put quotes around a password:
 they would be part of it. Spaces at either end of an answer are dropped; for a password that starts or ends with one, call
 `PormG.Generator.create_db_folder_and_yml`.
@@ -316,13 +319,8 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
         if isempty(host); host = "localhost"; end
         print("Username: ")
         username = read_input()
-        print("Password: ")
-        password = read_input()
-        print("Port [Default: $(port)]: ")
-        p_input = read_input()
-        if !isempty(p_input)
-            port = p_input
-        end
+        password = _ask_password(stdin, read_input)
+        port = _ask_port(engine.port, adapter, read_input)
         engine.asks_driver && (postgres_driver = _ask_postgres_driver(read_input))
     end
 
@@ -376,7 +374,8 @@ function setup(path::String = DB_PATH; root::Union{Nothing, AbstractString} = no
         port = port,
         time_zone = time_zone,
         postgres_driver = postgres_driver,
-        prod_database = prod_database
+        prod_database = prod_database,
+        _new_file = true
     )
 
     # `repr`, not `"…"` around the raw text: a Windows path (`C:\Users`) is an invalid escape in a
@@ -443,6 +442,61 @@ function _ask_adapter(read_input::F)::String where {F}
         (answer == "2" || answer == "sqlite") && return "SQLite"
         (answer == "3" || answer == "mysql") && return "MySQL"
         println("Type 1 or PostgreSQL, 2 or SQLite, 3 or MySQL, or press Enter for PostgreSQL.")
+    end
+end
+
+# The password, not shown while it is typed on a terminal. Only there: a script that feeds prepared answers has a pipe or a file as
+# its input, so it is asked as every other question.
+#
+# Only the terminal's echo is turned off. The line is read as the other answers are, so Backspace, accents and Ctrl-C work as they do
+# there. Not `Base.getpass`: on Linux and macOS it reads raw bytes, keeps a character erased with Backspace, drops bytes of `É`,
+# and ignores Ctrl-C, and the person typing cannot see any of it.
+function _ask_password(input::IO, read_input::F)::String where {F}
+    saved = input isa Base.TTY ? _terminal_settings(input) : nothing
+    if saved === nothing
+        input isa Base.TTY && println("(This terminal shows the password while you type it.)")
+        print("Password: ")
+        return read_input()
+    end
+    # A Ctrl-C in a script ends the process without unwinding, so the `finally` alone would leave the shell without echo.
+    hidden = Ref(true)
+    atexit(() -> hidden[] && _set_terminal(input, saved))
+    try
+        _set_terminal(input, "-echo") || println("(This terminal shows the password while you type it.)")
+        while true
+            print("Password: ")
+            answer = read_input()
+            println()   # the line break typed is not echoed either
+            # A key the terminal does not take as an edit (Backspace on some, an arrow) lands in the answer, and nobody can see it.
+            any(iscntrl, answer) || return answer
+            println("The password holds a control character, which a key such as an arrow types. Type it again.")
+        end
+    finally
+        _set_terminal(input, saved)
+        hidden[] = false
+    end
+end
+
+# `stty` on the terminal itself (POSIX, so Linux and macOS have it): its settings in the form `stty` takes back, or `nothing` where
+# there is no `stty`, as on Windows.
+function _terminal_settings(input::Base.TTY)::Union{Nothing, String}
+    (Sys.iswindows() || Sys.which("stty") === nothing) && return nothing
+    out = IOBuffer()
+    ok = success(pipeline(`stty -g`; stdin = input, stdout = out, stderr = devnull))
+    return ok ? String(strip(String(take!(out)))) : nothing
+end
+_set_terminal(input::Base.TTY, setting::String)::Bool =
+    success(pipeline(`stty $setting`; stdin = input, stdout = devnull, stderr = devnull))
+
+# The port, asked again until it is one. An empty answer is the default, and so is the end of input, where `readline` returns "":
+# a scripted run cannot loop.
+function _ask_port(default::Int, adapter::String, read_input::F)::Union{Int, String} where {F}
+    while true
+        print("Port [Default: $(default)]: ")
+        answer = read_input()
+        isempty(answer) && return default
+        Generator._port_text(answer, Generator._ADAPTER_PORTS[adapter]) === nothing || return answer
+        println("Type a whole number from 1 to 65535, or press Enter for $(default).")
     end
 end
 

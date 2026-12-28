@@ -230,7 +230,7 @@ end
 #          so the extension calls `cancel_query!` alone; below 2.6 the statement would run on with
 #          its locks held. Measured before narrowing: this PormG resolves with Postgres 2.6.0,
 #          LibPQ 1.18.0 and PrecompileTools 1.2.0, and an add pinned to Postgres 2.5.0 no longer
-#          resolves.
+#          resolves. Its range also has a ceiling, `"2.6 - 2.9"`: the testset after this one says why.
 #   MySQL  raised "2" -> "2.2" (#1502). The extension retries a statement that failed with error
 #          2006 ("MySQL server has gone away"), because MySQL.jl 2.2.0 is the first release where
 #          2006 means the command was never sent: its write failed, or the session was already
@@ -266,12 +266,13 @@ end
 # MySQL below 2.2.2 or YAML below 0.4.7 fails the matching assertion here.
 # ─────────────────────────────────────────────────────────────────────────────
 # Lower bound of a range's FIRST comma-separated arm, as a VersionNumber. `"0.10.13"` and
-# `"0.10.13, 1"` both give v"0.10.13"; a bare major `"1"` gives v"1.0.0". File-level since #1719, which
+# `"0.10.13, 1"` both give v"0.10.13"; a bare major `"1"` gives v"1.0.0"; a hyphen range
+# `"2.6 - 2.9"` gives v"2.6.0". File-level since #1719, which
 # reads it from the driver-floor testset below too.
 function _compat_floor(name::AbstractString)
   entry = _compat_entry(name)
   entry === nothing && return nothing
-  first_arm = strip(first(split(entry, ",")))
+  first_arm = strip(first(split(first(split(entry, ",")), " - ")))
   parts = split(first_arm, ".")
   while length(parts) < 3
     push!(parts, "0")
@@ -286,9 +287,9 @@ end
   # `entry !== nothing` and the shape check come FIRST for each name, so a deleted or
   # oddly-spelled bound fails as itself rather than as a downstream `MethodError` on
   # `nothing >= v"..."` or an `ArgumentError` out of `VersionNumber`. The shape regex is the
-  # same one the two testsets above use: it admits `"1.5"` and `"0.4, 0.5"` and rejects the
-  # prefixed and hyphenated forms (`"^1.2"`, `"0.10 - 0.11"`) that `_compat_floor` cannot parse.
-  # PormG uses none of those today and CompatHelper writes bare forms, so this is a latent guard.
+  # one the two testsets above use plus a hyphen range (`"2.6 - 2.9"`, the Postgres entry): it
+  # admits `"1.5"` and `"0.4, 0.5"` and rejects the prefixed forms (`"^1.2"`) that `_compat_floor`
+  # cannot parse. CompatHelper writes bare forms, so this is a latent guard.
   for (name, floor) in (
     ("CSV", v"0.10.13"),
     ("SQLite", v"1.6.1"),
@@ -301,9 +302,30 @@ end
   )
     entry = _compat_entry(name)
     @test entry !== nothing
-    @test entry !== nothing && occursin(r"^[0-9][0-9.,\s]*$", entry)
+    @test entry !== nothing && occursin(r"^[0-9][0-9.,\s]*( - [0-9.]+)?$", entry)
     @test _compat_floor(name) >= floor
   end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Postgres.jl has a ceiling too: only the minors PormG was tested with
+# What: the `[compat]` entry of `Postgres` is one hyphen range, `"<floor> - <major>.<minor>"`.
+# Expected: `"2.6 - 2.9"`, which admits 2.6.0 up to any 2.9.x and refuses 2.10.0. No SQL.
+# Why: the extension reads driver internals (a result row's `data`, `conn.type_registry`,
+#   `conn.server_in_transaction`), which a minor release may change. 2.7 reworded the `sslmode`
+#   refusal (#1744), and 2.9 made `read_timeout` raise the SQLSTATE that PormG re-sent on, so an
+#   autocommit INSERT was stored twice (#2036). With `"2.6"`, each reached apps before PormG was tested on it.
+#
+# WHEN COMPATHELPER OPENS A PR, DO NOT MERGE IT AS WRITTEN. For 2.10 it proposes `"2.6 - 2.9, 2"`,
+# because it writes only the major; that arm admits every 2.x, so it removes the ceiling and the 2.6
+# floor. This testset fails on it. Test the new minor (the unit suite, and the `db_2` integration
+# suite through Postgres.jl), then edit the second number by hand: `"2.6 - 2.10"`.
+# Mutation gate: `"2.6"`, `"2.6 - 2"` and `"2.6 - 2.9, 2"` each fail here.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "Postgres.jl is capped at a tested minor" begin
+  entry = _compat_entry("Postgres")
+  @test entry !== nothing
+  @test entry !== nothing && occursin(r"^2\.[0-9]+(\.[0-9]+)? - 2\.[0-9]+$", entry)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────

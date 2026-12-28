@@ -217,6 +217,10 @@ release, `test/performance/app_workload_check.jl` (its header says how to run it
 whose workload calls `PormG.precompile_queries` still gets its first query under a second with HTTP and DataFrames
 loaded (#1958).
 
+**Share of the build in a request.** A change to the query build reports, base against branch, what the build costs beside
+the whole call for eight calls a web application makes, from `test/performance/web_shapes.jl` (#2039; its header lists the
+calls and options). It needs a scratch PostgreSQL database whose name contains `perf` or `trim`.
+
 **Pool throughput.** A change to how the pool hands out connections reports statements per second and
 the wait for a connection, base against branch, from `test/performance/pool_contention.jl` (#1965; its
 header lists the cells and options). It needs a scratch PostgreSQL database whose name contains `perf` or

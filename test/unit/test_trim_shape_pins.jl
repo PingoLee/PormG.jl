@@ -2321,6 +2321,7 @@ else
     @test isempty(Base.kwarg_decl(only(methods(QB._pattern_operand))))
     # Wall 1: the aliases a join row takes, read at the row's kind, in element-typed vectors.
     @test isempty(_dynamic_calls(QB._get_alias_name, (Vector{QB.JoinRow}, String, Vector{String})))
+    @test isempty(_dynamic_calls(QB._get_alias_name, (Vector{QB.JoinRow}, String, fieldtype(QB.SQLObjectQuery, :alias_join))))   # the build's (#2042)
     if has(:_join_alias_a)
       rows = QB.JoinRow[QB.ModelJoin(a = "t", alias_a = "Tb", key_a = "k", b = "u", alias_b = "Tb_1", key_b = "id", how = "INNER"),
                         QB.CteJoin(a = "t", alias_a = "Tb", key_a = "k", b = "c", alias_b = "c_1", key_b = "v", how = "LEFT"),

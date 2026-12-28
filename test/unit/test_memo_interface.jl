@@ -1,15 +1,15 @@
 """
 Memo-access interface guard (#478).
 
-`InstructionObject` carries three per-build memos — `cache`, `tab_field_cache`, `json_lookup_paths`
-— all keyed by `MemoKey` (`src/querybuilder/types.jl`). #474 gave them a typed key; #478 gave them a
+`InstructionObject` carries four per-build memos — `cache`, `tab_field_cache`, `json_lookup_paths`
+and `relation_joins` (#2042) — all keyed by `MemoKey` (`src/querybuilder/types.jl`). #474 gave them a typed key; #478 gave them a
 single accessor (`src/querybuilder/memos.jl`) and made a bare-`String` lookup impossible.
 
 This file is the mechanical form of a hand audit. PR #477's third review pass had to enumerate ~30
 direct `Dict` accesses by eye to prove the #474 fix was complete — that enumeration is the symptom
 this guard removes. Three invariants:
 
-1. **No `src/` or `ext/` file outside `memos.jl` may touch the three fields directly**, by dot
+1. **No `src/` or `ext/` file outside `memos.jl` may touch the four fields directly**, by dot
    access or by `getfield`/`getproperty`/`hasproperty`.
 2. **No call site outside `memos.jl` may CONSTRUCT a key.** This is the issue's actual subject and
    the one most easily mistaken for invariant 1: `memo_field(instruc, (:base, name))` passes
@@ -93,9 +93,9 @@ function _memo_code_lines(path)
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Invariant 1a: the two uniquely-named memos
+# Invariant 1a: the three uniquely-named memos
 #
-# Neither name exists anywhere else in the package, so any occurrence outside the interface is a
+# None of the names exists anywhere else in the package, so any occurrence outside the interface is a
 # bypass — including one spelled `getfield(i, :tab_field_cache)`, which a plain substring match
 # catches for free. `json_lookup_cache` is scanned too: it is the RETIRED name (#478 collapsed that
 # `Dict` to a `Set`, because both halves of its value were dead), and a stale reference to it would
@@ -109,7 +109,7 @@ end
         (path == MEMO_INTERFACE_FILE || path == MEMO_DECLARATION_FILE) && continue
         for (lineno, line) in _memo_code_lines(path)
             if occursin("tab_field_cache", line) || occursin("json_lookup_paths", line) ||
-               occursin("json_lookup_cache", line)
+               occursin("json_lookup_cache", line) || occursin("relation_joins", line)
                 push!(offenders, (_memo_rel(path), lineno, strip(line)))
             end
         end
@@ -148,7 +148,7 @@ end
     allowed = r"\bm\.cache\.many_to_many\b"
     named_receiver = r"\b(instruc|instruct)\.cache\b"
     bare_dot = r"\.cache\b"
-    indirect = r"(getfield|getproperty|hasproperty)\([^)]*:(cache|tab_field_cache|json_lookup_paths)\b"
+    indirect = r"(getfield|getproperty|hasproperty)\([^)]*:(cache|tab_field_cache|json_lookup_paths|relation_joins)\b"
 
     for path in vcat(_memo_files(MEMO_SRC_DIR), _memo_files(MEMO_EXT_DIR))
         (path == MEMO_INTERFACE_FILE || path == MEMO_DECLARATION_FILE) && continue
@@ -358,6 +358,7 @@ const MI = MemoIfaceModels
     @test_throws MethodError memo_projection(instruc, "points")
     @test_throws MethodError memo_field(instruc, "points")
     @test_throws MethodError memo_json_lookup(instruc, "points")
+    @test_throws MethodError PormG.QueryBuilder.memo_relation(instruc, "driverid")   # #2042
 
     # Writers: a String has no method either — and neither does `nothing`, deliberately.
     @test_throws MethodError memo_field!(instruc, "points", some_field)

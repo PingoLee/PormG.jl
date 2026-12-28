@@ -13,27 +13,52 @@
 # engine did resolve it, the projection and the ON clause named different relations. The declared
 # aliases all sit in `object.alias_join` before `build()` starts, which is early enough.
 function _get_alias_name(instruct::SQLInstruction)::String
-  return _get_alias_name(instruct.row_join, instruct.alias, _declared_join_aliases(instruct.object))
+  return _get_alias_name(instruct.row_join, instruct.alias, instruct.object.alias_join)
 end
-function _get_alias_name(row_join::Vector{JoinRow}, alias::String,
-                         reserved::Vector{String}=String[])::String
-  # #1599 layer 5: element-typed comprehensions over the closed alias reads. An untyped one takes its
-  # element type from inference at run time, which a trimmed image does not have: it built two
-  # `Vector{Any}`, and `vcat(::Vector{Any}, ::Vector{Any}, ::Vector{String})` had no compiled method.
-  taken = vcat(String[_join_alias_a(r) for r in row_join], String[_join_alias_b(r) for r in row_join], reserved)
-  count = 1
-  while true
-    alias_name = alias * string("_", count)
-    in(alias_name, taken) || return alias_name
-    count += 1
-  end
-end
-
+# #2042: the lowest `n` whose `<alias>_<n>` nobody holds, asked of the aliases as they are: a list of the taken ones and a
+# string for every `n` tried were 10% of a build with joins.
+#
 # #480 — every `cjoin_on` alias declared on the query, materialized or not. Since #484 that is
 # exactly `alias_join`'s key set: `cjoin` and `on()` entries live in `custom_join`, keyed by PATH
 # rather than by an alias they introduce, and their joins get generated aliases like any ForeignKey
 # hop.
-_declared_join_aliases(object::SQLObject)::Vector{String} = collect(keys(object.alias_join))
+function _get_alias_name(row_join::Vector{JoinRow}, alias::String,
+                         reserved::Union{Vector{String}, OrderedCollections.OrderedDict{String,AliasJoin}}=String[])::String
+  n = 1
+  while _alias_number_taken(row_join, reserved, alias, n)
+    n += 1
+  end
+  return string(alias, "_", n)
+end
+function _alias_number_taken(row_join::Vector{JoinRow}, reserved, alias::String, n::Int)::Bool
+  for r in row_join
+    (_is_numbered(_join_alias_b(r), alias, n) || _is_numbered(_join_alias_a(r), alias, n)) && return true
+  end
+  return _any_numbered(reserved, alias, n)
+end
+_any_numbered(names::Vector{String}, alias::String, n::Int)::Bool = any(name -> _is_numbered(name, alias, n), names)
+function _any_numbered(declared::OrderedCollections.OrderedDict{String,AliasJoin}, alias::String, n::Int)::Bool
+  isempty(declared) && return false
+  for (name, _) in declared
+    _is_numbered(name, alias, n) && return true
+  end
+  return false
+end
+# `name == string(alias, "_", n)`, without the string.
+function _is_numbered(name::String, alias::String, n::Int)::Bool
+  first_digit = ncodeunits(alias) + 2
+  last_digit = ncodeunits(name)
+  # No alias holds 10 digits of joins, and a longer number could wrap round to `n`.
+  (first_digit <= last_digit < first_digit + 9 && startswith(name, alias) &&
+   codeunit(name, first_digit - 1) == UInt8('_') && codeunit(name, first_digit) != UInt8('0')) || return false
+  value = 0
+  for i in first_digit:last_digit
+    b = codeunit(name, i)
+    UInt8('0') <= b <= UInt8('9') || return false
+    value = 10value + Int(b - UInt8('0'))
+  end
+  return value == n
+end
 
 # `track_path = false` (#474) records the join WITHOUT claiming its name in `row_path`. A CTE hop
 # uses it: `row_path` exists so `build()`'s PATH materialization loop can skip a `custom_join` entry

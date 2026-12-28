@@ -221,6 +221,27 @@ function time_step(key::String)::Bool
     end
 end
 
+# `numeric`, `timestamp` and `timestamptz` read through PormG's parsers for them (#2041), run-time entries of the driver's
+# registry as `time`'s is: for each, a value the byte reader takes and one it gives to the regex reader (a number of more than
+# 18 digits, a year of more than four), so the binary shows that both are in the image. Exit code 62.
+function server_text_step(key::String)::Bool
+    try
+        r = fetch(PormG.Configuration.get_settings(key), "SELECT '-12.3400'::numeric AS a, '12345678901234567890.5'::numeric AS b, " *
+            "'2008-05-25 14:00:00.25'::timestamp AS c, '12008-05-25 14:00:00'::timestamp AS d, " *
+            "'2008-05-25 14:00:00.25+02'::timestamptz AS e, '12008-05-25 14:00:00+02'::timestamptz AS f")::Postgres.Result
+        row = getfield(r.rows[1], :data)::Vector{Any}   # a row's own properties are its columns
+        a, b = row[1]::PormG.Decimals.Decimal, row[2]::PormG.Decimals.Decimal
+        c, d = row[3]::DateTime, row[4]::DateTime
+        e, f = row[5]::PormG.Models.ZonedDateTime, row[6]::PormG.Models.ZonedDateTime
+        say("server_text", string("numeric ", a, " ", b, "; timestamp ", c, " ", d, "; timestamptz ", DateTime(e), " ", DateTime(f)))
+        return a.s == 1 && a.c == 1234 && a.q == -2 && b.c == big"123456789012345678905" && b.q == -1 &&
+               c == DateTime(2008, 5, 25, 14, 0, 0, 250) && d == DateTime(12008, 5, 25, 14) &&
+               DateTime(e) == DateTime(2008, 5, 25, 12, 0, 0, 250) && DateTime(f) == DateTime(12008, 5, 25, 12)
+    catch err
+        failed("server_text", err); return false
+    end
+end
+
 function (@main)(args::Vector{String})::Cint
     t0 = time_ns()
     say("main", "entered")
@@ -268,6 +289,7 @@ function (@main)(args::Vector{String})::Cint
     raw_fetch_step(KEY) || return Cint(45)
     tables_step() || return Cint(46)
     time_step(KEY) || return Cint(61)   # PostgreSQL's `time`, read by PormG's parser in the driver's decode (#2004)
+    server_text_step(KEY) || return Cint(62)   # its `numeric` and timestamps, each by bytes and by the regex (#2041)
     # The single-row write (#1614, `../tools/writes.jl`): create with the auto-filled fields, read back, update,
     # delete, each checked by a typed read. Monaco's id is read first: the server's sequence is not reset.
     circuitid = monaco_circuitid_step()

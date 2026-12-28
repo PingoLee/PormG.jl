@@ -664,6 +664,43 @@ end
 @noinline _refuse_pg_time_text() = throw(StatementError("PostgreSQL",
   "the result holds a time in a form PormG does not read. Read it as text: `Cast(\"<column>\", \"text\")`."))
 
+# #2041: the text a server sends for a decimal (an optional sign, digits, an optional fraction), read by its bytes, for the
+# Postgres.jl extension's `numeric` and the MySQL one's `DECIMAL`. Each matched a regex, copied its parts and parsed a
+# `BigInt` from their concatenation: 10 to 30 allocations a value, most of what a decimal column cost a read. `nothing` for
+# anything else (over 18 digits, which an `Int64` may not hold, or a text that is not a number): the extension's own reader
+# then reads it or refuses it. The canonical form of those readers: no trailing fractional zeros, never a positive
+# exponent, one zero.
+function _decimal_by_bytes(s::Union{String, SubString{String}})::Union{Nothing, Decimals.Decimal}
+  n = ncodeunits(s)
+  i = 1
+  negative = n > 0 && codeunit(s, 1) == UInt8('-')
+  negative && (i = 2)
+  c, digits, fraction = 0, 0, -1   # `fraction`: digits after the point, -1 before it
+  while i <= n
+    b = codeunit(s, i)
+    if UInt8('0') <= b <= UInt8('9')
+      digits += 1
+      digits > 18 && return nothing
+      c = 10c + Int(b - UInt8('0'))
+      fraction >= 0 && (fraction += 1)
+    elseif b == UInt8('.') && fraction < 0 && digits > 0
+      fraction = 0
+    else
+      return nothing
+    end
+    i += 1
+  end
+  (digits == 0 || fraction == 0) && return nothing
+  c == 0 && return Decimals.Decimal(0, BigInt(0), 0)
+  q = -max(fraction, 0)
+  while q < 0 && c % 10 == 0
+    c = div(c, 10)
+    q += 1
+  end
+  return Decimals.Decimal(negative ? 1 : 0, BigInt(c), q)
+end
+_decimal_by_bytes(::AbstractString) = nothing
+
 # PostgreSQL needs few: the drivers deliver typed values.
 function read_parser(@nospecialize(k::CanonicalType), ::PormGPostgres, label = nothing)::ReadParser
   # #581: `Dates.CompoundPeriod` on every engine and driver — a type pin, not a re-decomposition.

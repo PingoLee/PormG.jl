@@ -630,7 +630,15 @@ const _UTC = TimeZones.TimeZone("UTC")
 # Unicode digit, and every reader of text, the server's included, keeps the one rule #1898 set for a caller's value.
 const _NUMERIC_TEXT = r"^(-)?([0-9]+)(?:\.([0-9]+))?$"
 
+# #2041: nearly every value is read by its bytes (`PormG._decimal_by_bytes`), and any text that reader does not expect goes
+# to the regex above, which reads or refuses it as it did every value before: a text means the same on both paths, and a
+# refusal has one message. `test_postgres_byte_readers_2041.jl` compares the two.
 function _pg_numeric(s::AbstractString, _registry = nothing)::Decimals.Decimal
+  v = PormG._decimal_by_bytes(s)
+  return v === nothing ? _numeric_by_regex(s) : v
+end
+
+function _numeric_by_regex(s::AbstractString)::Decimals.Decimal
   m = match(_NUMERIC_TEXT, s)
   m === nothing && throw(ArgumentError(
     "PostgreSQL numeric value $(repr(s)) has no Decimals.Decimal representation; cast it to text in the query"))
@@ -667,7 +675,81 @@ _datetime(m) = DateTime(parse(Int, m[1]), parse(Int, m[2]), parse(Int, m[3]),
 # `±infinity` maps to `typemax`/`typemin(DateTime)`, as LibPQ.jl maps it.
 _pg_infinity(s::AbstractString) = s == "infinity" ? typemax(DateTime) : s == "-infinity" ? typemin(DateTime) : nothing
 
+# #2041: the same for the two timestamps. Two digits at `i`, or -1.
+function _two_digits(s::Union{String, SubString{String}}, i::Int)::Int
+  a, b = codeunit(s, i) - UInt8('0'), codeunit(s, i + 1) - UInt8('0')   # a byte below '0' wraps past 9
+  return (a <= 0x09 && b <= 0x09) ? 10 * Int(a) + Int(b) : -1
+end
+
+# `YYYY-MM-DD HH:MM:SS` and an optional fraction of 1 to 6 digits, from the start of `s`: the index after it, then the
+# `DateTime` arguments, not yet checked as a date (that is `DateTime`'s to refuse, once the whole text is read). The index
+# is 0 for any other text, a year of more than four digits included.
+function _timestamp_parts(s::Union{String, SubString{String}})::NTuple{8, Int}
+  none = (0, 0, 0, 0, 0, 0, 0, 0)
+  n = ncodeunits(s)
+  n >= 19 || return none
+  (codeunit(s, 5) == UInt8('-') && codeunit(s, 8) == UInt8('-') && codeunit(s, 11) == UInt8(' ') &&
+   codeunit(s, 14) == UInt8(':') && codeunit(s, 17) == UInt8(':')) || return none
+  century, year = _two_digits(s, 1), _two_digits(s, 3)
+  month, day = _two_digits(s, 6), _two_digits(s, 9)
+  hour, minute, second = _two_digits(s, 12), _two_digits(s, 15), _two_digits(s, 18)
+  min(century, year, month, day, hour, minute, second) < 0 && return none
+  i, ms = 20, 0
+  if n >= 20 && codeunit(s, 20) == UInt8('.')
+    i = 21
+    while i <= n && UInt8('0') <= codeunit(s, i) <= UInt8('9')
+      i <= 23 && (ms = 10ms + Int(codeunit(s, i) - UInt8('0')))   # truncated to milliseconds
+      i += 1
+    end
+    given = i - 21
+    1 <= given <= 6 || return none
+    given == 1 ? (ms *= 100) : given == 2 && (ms *= 10)
+  end
+  return (i, 100century + year, month, day, hour, minute, second, ms)
+end
+
+function _timestamp_by_bytes(s::Union{String, SubString{String}})::Union{Nothing, DateTime}
+  i, y, mo, d, h, mi, sec, ms = _timestamp_parts(s)
+  i == ncodeunits(s) + 1 || return nothing
+  return DateTime(y, mo, d, h, mi, sec, ms)
+end
+_timestamp_by_bytes(::AbstractString) = nothing
+
+function _timestamptz_by_bytes(s::Union{String, SubString{String}})::Union{Nothing, TimeZones.ZonedDateTime}
+  i, y, mo, d, h, mi, sec, ms = _timestamp_parts(s)
+  n = ncodeunits(s)
+  (i > 0 && i + 2 <= n) || return nothing   # a sign and two digits at least
+  sign = codeunit(s, i)
+  (sign == UInt8('+') || sign == UInt8('-')) || return nothing
+  offset = _two_digits(s, i + 1)
+  offset < 0 && return nothing
+  offset *= 3600
+  i += 3
+  for unit in (60, 1)   # `:MM`, then `:SS`
+    i > n && break
+    (i + 2 <= n && codeunit(s, i) == UInt8(':')) || return nothing
+    part = _two_digits(s, i + 1)
+    part < 0 && return nothing
+    offset += part * unit
+    i += 3
+  end
+  i == n + 1 || return nothing
+  sign == UInt8('-') && (offset = -offset)
+  return TimeZones.ZonedDateTime(DateTime(y, mo, d, h, mi, sec, ms) - Second(offset), _UTC)
+end
+_timestamptz_by_bytes(::AbstractString) = nothing
+
 function _pg_timestamp(s::AbstractString, _registry = nothing)::DateTime
+  v = _timestamp_by_bytes(s)
+  return v === nothing ? _timestamp_by_regex(s) : v
+end
+
+function _pg_timestamptz(s::AbstractString, _registry = nothing)::TimeZones.ZonedDateTime
+  v = _timestamptz_by_bytes(s)
+  return v === nothing ? _timestamptz_by_regex(s) : v
+end
+
+function _timestamp_by_regex(s::AbstractString)::DateTime
   inf = _pg_infinity(s)
   inf === nothing || return inf
   m = match(_TIMESTAMP_TEXT, s)
@@ -676,7 +758,7 @@ function _pg_timestamp(s::AbstractString, _registry = nothing)::DateTime
   return _datetime(m)
 end
 
-function _pg_timestamptz(s::AbstractString, _registry = nothing)::TimeZones.ZonedDateTime
+function _timestamptz_by_regex(s::AbstractString)::TimeZones.ZonedDateTime
   inf = _pg_infinity(s)
   inf === nothing || return TimeZones.ZonedDateTime(inf, _UTC)
   m = match(_TIMESTAMPTZ_TEXT, s)

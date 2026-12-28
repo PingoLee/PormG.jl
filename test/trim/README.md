@@ -379,6 +379,8 @@ The steps of #1694 (#1599 layer 7), in the write entries, after `bulk_conflict` 
   `RETURNING`.
 - `time` (exit code 61, the Postgres.jl entry only, #2004): a raw `fetch` of three `time` values, read whole by the parser
   PormG registers with Postgres.jl, and of `24:00:00`, refused with `StatementError`.
+- `server_text` (exit code 62, the Postgres.jl entry only, #2041): a raw `fetch` of two values each of `numeric`, `timestamp`
+  and `timestamptz`: one PormG reads by its bytes, and one it gives to the regex reader.
 - `delete_rules` (exit code 49): `prep.jl` seeds a `Result` of the Monaco race by its driver. Deleting the race
   (`Result.raceid`, `PROTECT`) and the driver (`Result.driverid`, `RESTRICT`) is refused with `ProtectedError` before
   any row is deleted, and both stay; deleting a season clears the next season's reference to it (`Season.previousid`,

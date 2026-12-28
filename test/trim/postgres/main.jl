@@ -233,10 +233,11 @@ function server_text_step(key::String)::Bool
         a, b = row[1]::PormG.Decimals.Decimal, row[2]::PormG.Decimals.Decimal
         c, d = row[3]::DateTime, row[4]::DateTime
         e, f = row[5]::PormG.Models.ZonedDateTime, row[6]::PormG.Models.ZonedDateTime
-        say("server_text", string("numeric ", a, " ", b, "; timestamp ", c, " ", d, "; timestamptz ", DateTime(e), " ", DateTime(f)))
-        return a.s == 1 && a.c == 1234 && a.q == -2 && b.c == big"123456789012345678905" && b.q == -1 &&
+        ok = a.s == 1 && a.c == 1234 && a.q == -2 && b.c == big"123456789012345678905" && b.q == -1 &&
                c == DateTime(2008, 5, 25, 14, 0, 0, 250) && d == DateTime(12008, 5, 25, 14) &&
                DateTime(e) == DateTime(2008, 5, 25, 12, 0, 0, 250) && DateTime(f) == DateTime(12008, 5, 25, 12)
+        say("server_text", ok ? "numeric, timestamp and timestamptz: six values read right" : "read wrong")
+        return ok
     catch err
         failed("server_text", err); return false
     end

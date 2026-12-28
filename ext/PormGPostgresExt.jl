@@ -630,44 +630,11 @@ const _UTC = TimeZones.TimeZone("UTC")
 # Unicode digit, and every reader of text, the server's included, keeps the one rule #1898 set for a caller's value.
 const _NUMERIC_TEXT = r"^(-)?([0-9]+)(?:\.([0-9]+))?$"
 
-# #2041: the text the server sends for almost every value, read by its bytes. The regex above matched each one, copied its
-# parts and parsed a `BigInt` from their concatenation: 10 to 30 allocations a value. `nothing` for anything else (over 18
-# digits, which an `Int64` may not hold, or a text that is not a number), and `_numeric_by_regex` then reads or refuses it,
-# as it did every value before, so a text means the same on both paths and a refusal has one message.
-# `test_postgres_byte_readers_2041.jl` compares the two.
-function _numeric_by_bytes(s::Union{String, SubString{String}})::Union{Nothing, Decimals.Decimal}
-  n = ncodeunits(s)
-  i = 1
-  negative = n > 0 && codeunit(s, 1) == UInt8('-')
-  negative && (i = 2)
-  c, digits, fraction = 0, 0, -1   # `fraction`: digits after the point, -1 before it
-  while i <= n
-    b = codeunit(s, i)
-    if UInt8('0') <= b <= UInt8('9')
-      digits += 1
-      digits > 18 && return nothing
-      c = 10c + Int(b - UInt8('0'))
-      fraction >= 0 && (fraction += 1)
-    elseif b == UInt8('.') && fraction < 0 && digits > 0
-      fraction = 0
-    else
-      return nothing
-    end
-    i += 1
-  end
-  (digits == 0 || fraction == 0) && return nothing
-  c == 0 && return Decimals.Decimal(0, BigInt(0), 0)
-  q = -max(fraction, 0)
-  while q < 0 && c % 10 == 0
-    c = div(c, 10)
-    q += 1
-  end
-  return Decimals.Decimal(negative ? 1 : 0, BigInt(c), q)
-end
-_numeric_by_bytes(::AbstractString) = nothing
-
+# #2041: nearly every value is read by its bytes (`PormG._decimal_by_bytes`), and any text that reader does not expect goes
+# to the regex above, which reads or refuses it as it did every value before: a text means the same on both paths, and a
+# refusal has one message. `test_postgres_byte_readers_2041.jl` compares the two.
 function _pg_numeric(s::AbstractString, _registry = nothing)::Decimals.Decimal
-  v = _numeric_by_bytes(s)
+  v = PormG._decimal_by_bytes(s)
   return v === nothing ? _numeric_by_regex(s) : v
 end
 

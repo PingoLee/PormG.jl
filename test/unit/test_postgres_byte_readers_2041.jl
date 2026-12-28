@@ -2,7 +2,8 @@
 test/unit/test_postgres_byte_readers_2041.jl
 
 The Postgres.jl extension reads `numeric`, `timestamp` and `timestamptz` text by its bytes, and gives any text the byte
-reader does not expect to the regex reader it replaced (#2041). Hermetic: the parsers are called on texts, with no server.
+reader does not expect to the regex reader it replaced (#2041). The MySQL extension shares the decimal one. Hermetic: the
+parsers are called on texts, with no server.
 """
 
 using Test
@@ -12,6 +13,7 @@ using Random: Xoshiro
 include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
 const _PBR_PG = Base.get_extension(PormG, :PormGPostgresExt)
+const _PBR_MY = Base.get_extension(PormG, :PormGMySQLExt)
 
 # What a reader answers, in a form two readers can be compared by: the value with its type and its stored fields (a
 # `Decimal`'s `==` ignores the exponent it is stored with), or the exception's type and text.
@@ -24,7 +26,8 @@ _pbr_outcome(f, s) = try; _pbr_shown(f(s)); catch e; (typeof(e), sprint(showerro
 
 # (the registered parser, the byte reader, the regex reader)
 const _PBR_READERS = (
-  numeric = (_PBR_PG._pg_numeric, _PBR_PG._numeric_by_bytes, _PBR_PG._numeric_by_regex),
+  numeric = (_PBR_PG._pg_numeric, PormG._decimal_by_bytes, _PBR_PG._numeric_by_regex),
+  mysql_decimal = (_PBR_MY._mysql_decimal, PormG._decimal_by_bytes, _PBR_MY._mysql_decimal_by_regex),
   timestamp = (_PBR_PG._pg_timestamp, _PBR_PG._timestamp_by_bytes, _PBR_PG._timestamp_by_regex),
   timestamptz = (_PBR_PG._pg_timestamptz, _PBR_PG._timestamptz_by_bytes, _PBR_PG._timestamptz_by_regex),
 )
@@ -98,15 +101,16 @@ const _PBR_EDGES = (
 #   the truncation to milliseconds and every refusal are the regex reader's rules, and the byte reader repeats them (#2041).
 @testset "the byte readers answer as the regex readers do (#2041)" begin
   rng = Xoshiro(2041)
-  makers = (numeric = _pbr_numeric, timestamp = _pbr_timestamp, timestamptz = _pbr_timestamptz)
+  makers = (numeric = _pbr_numeric, mysql_decimal = _pbr_numeric, timestamp = _pbr_timestamp, timestamptz = _pbr_timestamptz)
   @testset "$kind" for kind in keys(makers)
     valid = [makers[kind](rng) for _ in 1:20_000]
     edited = [_pbr_mutated(rng, s) for s in valid]
-    @test _pbr_differences(kind, _PBR_EDGES[kind]) == []
+    edges = _PBR_EDGES[kind === :mysql_decimal ? :numeric : kind]
+    @test _pbr_differences(kind, edges) == []
     @test _pbr_differences(kind, valid) == []
     @test _pbr_differences(kind, edited) == []
     # As a view into a longer text: the last character's index is not the last byte when it is not ASCII.
-    views = [(t = string('<', s, '>'); SubString(t, 2, prevind(t, lastindex(t)))) for s in vcat(_PBR_EDGES[kind], valid[1:2000], edited[1:2000])]
+    views = [(t = string('<', s, '>'); SubString(t, 2, prevind(t, lastindex(t)))) for s in vcat(edges, valid[1:2000], edited[1:2000])]
     @test _pbr_differences(kind, views) == []
     taken = count(s -> (try; _PBR_READERS[kind][2](s) !== nothing; catch; true; end), valid)   # a `DateTime` refusal is an answer
     @test taken > 12_000
@@ -120,6 +124,7 @@ end
 @testset "an ordinary value does not reach the regex (#2041)" begin
   allocs(f, s) = (f(s); f(s); minimum(Base.gc_alloc_count((@timed f(s)).gcstats) for _ in 1:5))
   @test allocs(_PBR_PG._pg_numeric, "123.4567") <= 4
+  @test allocs(_PBR_MY._mysql_decimal, "123.4567") <= 4
   @test allocs(_PBR_PG._pg_timestamp, "1988-05-15 14:30:00.25") <= 2
   @test allocs(_PBR_PG._pg_timestamptz, "1988-05-15 14:30:00.25+00") <= 2
 end

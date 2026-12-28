@@ -384,7 +384,12 @@ end
 # input is the driver's own ASCII text, so this keeps the one rule rather than fixing a reachable case.
 const _DECIMAL_TEXT = r"^(-)?([0-9]+)(?:\.([0-9]+))?$"
 
+# #2041: by its bytes first, as the Postgres.jl extension reads `numeric`; the regex takes what that reader does not.
 function _mysql_decimal(s::AbstractString)::Decimals.Decimal
+  v = PormG._decimal_by_bytes(s)
+  return v === nothing ? _mysql_decimal_by_regex(s) : v
+end
+function _mysql_decimal_by_regex(s::AbstractString)::Decimals.Decimal
   m = match(_DECIMAL_TEXT, s)
   m === nothing && throw(ArgumentError("a MySQL DECIMAL value has no Decimals.Decimal representation"))
   fraction = something(m[3], "")

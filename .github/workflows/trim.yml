@@ -34,6 +34,7 @@ on:
       - 'ext/PormGPostgresExt.jl'
       - 'ext/PormGSQLiteExt.jl'
       - 'src/querybuilder/deletion.jl'
+      - 'src/ConnectionPool.jl'
 
 permissions:
   contents: read

@@ -388,7 +388,7 @@ end
 # A waiter takes its handed connection without the pool's lock (#1992)
 # What: a parked caller is handed a live connection while the releasing task keeps `pool.lock`; then the cases that
 #   must still go through the lock: a second release of the same lease before the waiter runs, a handle that died, an
-#   emptied slot, a pool with a monitor.
+#   emptied slot. (A pool with a monitor: the next testset.)
 # Expected: the caller returns while the lock is held. After a second release the slot may be leased to a newcomer, and
 #   the waiter gets another connection, never that one. A dead or missing handle is replaced. Every slot comes back. No SQL.
 # Why: that second locked section was most of the queue for the lock under saturation (`test/performance/pool_contention.jl`),
@@ -472,13 +472,82 @@ end
     @test p.connections[2] === got
   end
 
-  @testset "a pool with a monitor keeps its timestamps under the lock" begin
-    p = MockPGHandoff(1); held = _saturate(p)
-    CP.enable_leak_detection!(p; threshold = 60)
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A pool with a monitor hands a connection on without the second lock too (#2043)
+# What: the same handoff on a pool with `idle_timeout`, `max_lifetime` or leak detection, and what the locked section used to
+#   do for such a pool: the new lease's start, the leak scan, the "returned" line, the retirement of an old connection, and the
+#   order of the waiters. Then a connection that comes from an interrupted waiter instead of a release.
+# Expected: the caller returns while another task holds the lock, its lease starts at the handoff, and the scan, the line, the
+#   retirement and the order are as before. Only a release
+#   marks a connection ready: it has just written the slot's timestamps, under the lock. No SQL.
+# Why: these are a production pool's settings, and #1992 left them on the slow path: 500 callers on 20 connections did a third
+#   fewer statements with `idle_timeout` set. A lease with a wrong start would warn of a leak that is none, or hide one.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a monitored pool's handed connection is taken without the lock (#2043)" begin
+  park(p) = (n = length(CP._waiters_for(p)); W = @async CP.acquire_connection(p; timeout_seconds = 5);
+             @test _wait_until(() -> length(CP._waiters_for(p)) == n + 1); (W, CP._waiters_for(p)[n + 1]))
+
+  @testset "$name" for (name, enable!) in (
+      "leak detection" => p -> CP.enable_leak_detection!(p; threshold = 60),
+      "idle_timeout" => p -> CP.enable_reaping!(p; idle_timeout = 300),
+      "max_lifetime" => p -> CP.enable_reaping!(p; max_lifetime = 1800))
+    p = MockPGHandoff(1); enable!(p); held = _saturate(p)
+    st = CP._monitor_state(p)
     W, w = park(p)
-    CP.release_connection(p, held[1])
-    st = CP._monitor_state(p); st.last_used[1] = 0.0
-    @test fetch(W) === held[1] && st.last_used[1] > 0.0
+    st.last_used[1] = 0.0; st.statement_started[1] = 5.0
+    before = time()
+    Base.lock(p.lock) do
+      CP.release_connection(p, held[1])
+      @test timedwait(() -> istaskdone(W), 5.0) === :ok
+    end
+    @test fetch(W) === held[1] && w.ready_until == Inf
+    @test before <= st.last_used[1] <= time() && !st.leak_warned[1]   # the lease starts at the handoff
+    name == "leak detection" && @test st.statement_started[1] == 0.0
+    foreach(c -> CP.release_connection(p, c), held)
+    @test all(p.available)
+  end
+
+  @testset "the leak scan reports the new lease, not the old one" begin
+    p = MockPGHandoff(1); CP.enable_leak_detection!(p; threshold = 60); held = _saturate(p)
+    st = CP._monitor_state(p)
+    st.last_used[1] = time() - 100
+    @test_logs (:warn, r"held past leak_detection_threshold") CP._leak_check!(p)
+    W, _ = park(p)
+    @test_logs (:info, r"was returned to the pool") CP.release_connection(p, held[1])   # the old lease ended
+    @test fetch(W) === held[1] && !st.leak_warned[1]
+    @test_logs CP._leak_check!(p)                          # a lease that began now is no leak
+    st.last_used[1] -= 100
+    @test_logs (:warn, r"held past leak_detection_threshold") CP._leak_check!(p)
+    @test_logs (:info, r"was returned to the pool") CP.release_connection(p, held[1])
+  end
+
+  @testset "a connection past max_lifetime is retired, not handed on" begin
+    p = MockPGHandoff(1); CP.enable_reaping!(p; max_lifetime = 1800); held = _saturate(p)
+    CP._monitor_state(p).created_at[3] -= 3600             # an overflow slot; the base slot is never retired
+    W, _ = park(p)
+    CP.release_connection(p, held[3])
+    got = fetch(W)
+    @test held[3].closed && got !== held[3] && !got.closed && p.connections[3] === got
+  end
+
+  @testset "first come, first served" begin
+    p = MockPGHandoff(1); CP.enable_reaping!(p; idle_timeout = 300); held = _saturate(p)
+    (A, _), (B, _) = park(p), park(p)
+    CP.release_connection(p, held[4]); CP.release_connection(p, held[2])
+    @test fetch(A) === held[4] && fetch(B) === held[2]
+  end
+
+  @testset "a connection an interrupted waiter gives back goes through the lock" begin
+    p = MockPGHandoff(1); CP.enable_leak_detection!(p; threshold = 60); held = _saturate(p)
+    st = CP._monitor_state(p)
+    (A, a), (B, b) = park(p), park(p)
+    CP.release_connection(p, held[1])                      # handed to A, which has not run
+    st.last_used[1] = 0.0
+    schedule(A, InterruptException(); error = true)
+    @test_throws TaskFailedException fetch(A)
+    @test fetch(B) === held[1] && b.ready_until == -Inf && st.last_used[1] > 0.0
   end
 end
 
@@ -491,8 +560,9 @@ end
 #   which the testset above drives step by step. With one thread the tasks still
 #   interleave at every `yield`; run the file with `-t auto` for the parallel case.
 # ─────────────────────────────────────────────────────────────────────────────
-@testset "one borrower per connection under handoffs, discards and sweeps (#1992)" begin
+@testset "one borrower per connection under handoffs, discards and sweeps (#1992), $kind pool" for kind in ("a plain", "a monitored")
   p = MockPGHandoff(1)
+  kind == "a monitored" && (CP.enable_reaping!(p; idle_timeout = 300); CP.enable_leak_detection!(p; threshold = 60))   # #2043
   borrowed = Dict{FakeHandoffConn, Int}(); guard = ReentrantLock()
   shared = Threads.Atomic{Int}(0); turns = Threads.Atomic{Int}(0); stop = Threads.Atomic{Bool}(false)
   Logging.with_logger(Logging.NullLogger()) do

@@ -961,6 +961,9 @@ _handle_renew(pool, conn, read_only::Bool) = backend_renew_connection(pool, conn
 # waiter takes it with a compare-and-set, without `pool.lock` (`_claim_handoff!`), or whoever frees the
 # slot, or replaces its handle, withdraws it first under the lock (`_withdraw_handoff!`). One of the two
 # wins, never both.
+#
+# `ready_until` (seconds on `time`'s clock) is until when a live handed connection goes to the caller as it is, without
+# the locked section. It is written with the handoff (`_ready_until`, #2043).
 mutable struct PoolWaiter
   mode::Symbol
   chan::Channel{Any}
@@ -969,12 +972,13 @@ mutable struct PoolWaiter
   sentinel::Symbol
   wake_at::Float64
   @atomic claim::UInt8
+  ready_until::Float64
 end
 const _HANDOFF_OPEN = 0x00
 const _HANDOFF_CLAIMED = 0x01
 const _HANDOFF_WITHDRAWN = 0x02
 PoolWaiter(mode::Symbol, retry::Bool = false, sentinel::Symbol = _POOL_WAIT_TIMEOUT, wake_at::Float64 = Inf) =
-  PoolWaiter(mode, Channel{Any}(1), false, retry, sentinel, wake_at, _HANDOFF_OPEN)
+  PoolWaiter(mode, Channel{Any}(1), false, retry, sentinel, wake_at, _HANDOFF_OPEN, -Inf)
 
 # Delivered to a waiter's channel when its timeout budget elapses (vs. a slot index on handoff).
 const _POOL_WAIT_TIMEOUT = :__pormg_pool_wait_timeout__
@@ -1145,10 +1149,10 @@ end
 
 # May a claimed slot's handle go to the caller without the locked section, branch (A) of the acquire loop?
 # Under saturation every statement ends in a handoff, and that section was most of the queue for the lock.
-# Only for what it would have returned at once: a live handle, on a pool with no monitor, whose timestamps
-# are kept under the lock (#125, #1548). An empty or dead slot is opened there.
-_handed_is_ready(pool, @nospecialize(conn))::Bool =
-  conn !== nothing && _monitor_state(pool) === nothing && _with_handle(backend_is_alive, pool, conn) === true
+# Only for what it would have returned at once: a live handle with nothing left to record or to check (`_ready_until`).
+# An empty or dead slot is opened there.
+_handed_is_ready(pool, w::PoolWaiter, @nospecialize(conn))::Bool =
+  conn !== nothing && (w.ready_until == Inf || time() <= w.ready_until) && _with_handle(backend_is_alive, pool, conn) === true
 
 # Can a waiter of `mode` use slot `i`? Mirrors `_sqlite_candidate_slots!` so a freed slot wakes
 # exactly the waiters a scan would have let use it (never strands free capacity behind a
@@ -1180,7 +1184,10 @@ end
 # two callers against a server that refuses fast would trade the slot at the refusal's speed instead
 # of the #1518 backoff. A saturation waiter still needs it: the failed connect's reservation may be
 # the reason it parked, and no release may ever come.
-function _handoff_or_free!(pool, i::Int; skip_retry::Bool = false)
+#
+# `ready_until`: see `_ready_until`, which only a release passes. Any other origin has not written the slot's timestamps, so
+# on a pool with a monitor its waiter takes the locked section, which does.
+function _handoff_or_free!(pool, i::Int; skip_retry::Bool = false, ready_until::Float64 = _monitor_state(pool) === nothing ? Inf : -Inf)
   ws, handoffs = _queue_for(pool)
   _withdraw_handoff!(handoffs, i)   # freed again before its waiter ran: a second release of one lease
   idx = findfirst(w -> !w.done && !(skip_retry && w.retry) && _slot_fits_mode(pool, i, w.mode), ws)
@@ -1191,6 +1198,7 @@ function _handoff_or_free!(pool, i::Int; skip_retry::Bool = false)
     w.done = true                 # win the race against the wait clock
     deleteat!(ws, idx)
     _record_handoff!(handoffs, i, w)
+    w.ready_until = ready_until
     put!(w.chan, _Handed((i, pool.connections[i])))   # cap-1 + empty → never blocks; slot stays leased (available[i]=false)
   end
   return nothing
@@ -1365,7 +1373,7 @@ end
 # #124's `_POOL_WAITERS`. Mutated only inside the pool's own lock (keeps it aligned with connections),
 # except `statement_started`, which has its own leaf lock (see the field).
 # Shared by reaping (#125) and leak detection (#127): `last_used[i]` is written on checkout and again on
-# return, so for a LEASED slot it is that slot's checkout instant — exactly what leak detection needs, so
+# return (one write is both, when a release hands a slot to a waiter that skips the lock, #2043), so for a LEASED slot it is that slot's checkout instant — exactly what leak detection needs, so
 # leak detection reuses it (no separate timestamp store, no parallel checkout hooks).
 mutable struct PoolMonitorState
   config::ReapConfig            # idle_timeout / max_lifetime (#125)
@@ -1473,6 +1481,16 @@ function _monitor_note_touch!(st::Union{PoolMonitorState, Nothing}, i::Int)
   st.leak_threshold > 0 && _monitor_clear_stamp!(st, i)
   return nothing
 end
+
+# Until when the connection a release puts back in slot `i` may be handed on without the locked section (#2043). On a pool
+# with a monitor that section writes the new lease's start and clears what the last one left (its leak warning, its
+# statement's stamp), and a release has just written the same, under the same lock: the lease that follows it at once starts
+# at the handoff, not when the waiter resumes. What time can still change is `validate_after_idle`'s ping (#1548), due once the
+# connection has sat unused for that long, so a waiter that runs later than that goes through the lock. The setting is read
+# here: one lowered between the handoff and the moment the waiter runs counts from the next checkout.
+# Call UNDER pool.lock, after `_monitor_note_touch!`.
+_ready_until(st::Union{PoolMonitorState, Nothing}, i::Int)::Float64 =
+  (st === nothing || st.validate_after_idle <= 0) ? Inf : i <= length(st.last_used) ? st.last_used[i] + st.validate_after_idle : -Inf
 
 # Empty slot i's statement stamp (#1637). Takes only the leaf `stamp_lock`.
 function _monitor_clear_stamp!(pool, i::Int)
@@ -1633,8 +1651,8 @@ _default_validate_after_idle(pool::_SQLEngine)::Float64 =
 
 Ping a pooled connection that sat idle longer than `after` seconds before handing it out (#1548), and
 renew it **before** the caller's statement is sent if the ping fails. `after <= 0` turns it off. The
-idle time is the pool's own clock (`PoolMonitorState.last_used`, written at every checkout and
-return), so a busy slot is never pinged. The ping runs without the pool's lock (#1540).
+idle time is the pool's own clock (`PoolMonitorState.last_used`, written when a slot is leased and
+when it is returned), so a busy slot is never pinged. The ping runs without the pool's lock (#1540).
 
 Only a backend with the `idle_validation` capability takes a threshold above 0 (MySQL, whose checkout
 probe is local and cannot see a connection the server closed past its `wait_timeout`); any other
@@ -2452,7 +2470,7 @@ function _acquire_connection!(pool::Union{PormGPostgres, PormGMySQL}, owned::_Ow
       end
       h = handed::_Handed
       # Withdrawn before this call ran: not ours, so scan again (#1992).
-      if _settle_handoff!(w, h, owned) && _handed_is_ready(pool, h.handle)
+      if _settle_handoff!(w, h, owned) && _handed_is_ready(pool, w, h.handle)
         owned[] = nothing                                # the caller has it now (#1535)
         return h.handle
       end
@@ -2687,7 +2705,7 @@ function release_connection(pool::Union{PormGPostgres, PormGMySQL}, @nospecializ
         else
           _monitor_note_touch!(st, i)         # last_used = now (#125)
         end
-        _handoff_or_free!(pool, i)         # hand the slot to a waiter (leased) or mark it available (#124)
+        _handoff_or_free!(pool, i; ready_until = _ready_until(st, i))   # hand the slot to a waiter (leased) or mark it available (#124)
         return (true, held >= 0.0 ? i : 0, held, threshold, out)
       end
     end
@@ -2719,7 +2737,7 @@ function release_connection(pool::PormGSQLite, @nospecialize(conn))
         else
           _monitor_note_touch!(st, i)         # last_used = now (#125)
         end
-        _handoff_or_free!(pool, i)         # hand the slot to a waiter (leased) or mark it available (#124)
+        _handoff_or_free!(pool, i; ready_until = _ready_until(st, i))   # hand the slot to a waiter (leased) or mark it available (#124)
         return (true, held >= 0.0 ? i : 0, held, threshold, out)
       end
     end

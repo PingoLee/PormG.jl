@@ -177,6 +177,30 @@ end
   CP.release_connection(p, c)
 end
 
+# What: a connection released to a parked caller, who runs at once, and one who runs only after the connection has sat longer
+# than `validate_after_idle`. SQL: none. Expected: the first gets it without a ping and without the pool's lock; the second
+# has it pinged first. Why: #2043 lets a monitored pool skip the lock, and MySQL's pools have this setting by default, so
+# the shortcut must still end where the ping is due: a thread busy for a minute leaves the server time to close it.
+@testset "#2043: a released connection skips the lock until its ping is due" begin
+  park(p) = (W = @async(CP.acquire_connection(p; timeout_seconds = 5)); while isempty(CP._waiters_for(p)); yield(); end; (W, CP._waiters_for(p)[1]))
+  for late in (false, true)
+    p = _idle_pool_1548(1; after = 60, idle = 0)
+    held = [CP.acquire_connection(p; timeout_seconds = 5) for _ in 1:CP._pool_ceiling(p)]
+    st = CP._monitor_state(p)
+    W, w = park(p)
+    Base.lock(p.lock) do
+      CP.release_connection(p, held[1])
+      @test 55 < w.ready_until - time() <= 60
+      late && (st.last_used[1] -= 120; w.ready_until -= 120)
+      @test timedwait(() -> istaskdone(W), late ? 0.2 : 5.0) === (late ? :timed_out : :ok)
+    end
+    @test fetch(W) === held[1]
+    @test p.pings == (late ? [held[1].id] : Int[])
+    foreach(c -> CP.release_connection(p, c), held)
+    @test all(p.available)
+  end
+end
+
 # What: a failed ping followed by a failed connect gives the slot back empty and raises the pool's
 # connect error at the deadline. SQL: none. Why: the slot was reserved for the renewal, and a connect
 # failure must not leave it leased to nobody (#1535). Before #1548 the same outage raised

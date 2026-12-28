@@ -6,7 +6,8 @@
 ##       --conninfo "host=127.0.0.1 port=5432 dbname=pormg_perf user=me" [options]
 ##
 ##   --cells  <list>   what to run: `pool:<ceiling>:<N>`, `own:<N>` (each task keeps its own connection, no
-##                     pool in the loop), or `load:<ceiling>:<N>` (`pool`, plus 16 tasks that burn CPU).
+##                     pool in the loop), `load:<ceiling>:<N>` (`pool`, plus 16 tasks that burn CPU), or
+##                     `mon:<ceiling>:<N>` (`pool` with `idle_timeout` and `max_lifetime` set, #2043).
 ##                     Default: pool:20:20,pool:20:500,pool:100:100,own:20
 ##   --rounds <n>      interleaved rounds, each starting one cell later than the last (default 5)
 ##   --first  <k>      number of the first round, so separate processes can continue one rotation (default 1)
@@ -42,7 +43,7 @@ function option(name::String, default::String)::String
 end
 
 struct Cell
-  kind::Symbol      # :pool, :own or :load
+  kind::Symbol      # :pool, :own, :load or :mon
   ceiling::Int
   n::Int
   label::String
@@ -52,7 +53,7 @@ function Cell(text::AbstractString)
   if length(parts) == 2 && parts[1] == "own"
     n = parse(Int, parts[2])
     return Cell(:own, 10 * cld(n, 10), n, String(text))
-  elseif length(parts) == 3 && parts[1] in ("pool", "load")
+  elseif length(parts) == 3 && parts[1] in ("pool", "load", "mon")
     ceiling = parse(Int, parts[2])
     ceiling % 10 == 0 || error("a ceiling is pool_size x 10, so a multiple of 10: $text")
     return Cell(Symbol(parts[1]), ceiling, parse(Int, parts[3]), String(text))
@@ -114,6 +115,7 @@ quantile_ms(sorted::Vector{Int64}, q::Float64)::Float64 =
 
 function run_cell(cell::Cell, conninfo::String, warmup::Float64, seconds::Float64)
   pool = CP.PostgresConnectionPool(conninfo; pool_size = cell.ceiling ÷ 10, pool_timeout = 60, driver = :postgres)
+  cell.kind === :mon && CP.enable_reaping!(pool; idle_timeout = 300, max_lifetime = 1800)   # neither comes due in a run
   try
     # Open every connection the cell can use: borrow them all at once.
     conns = [CP.acquire_connection(pool) for _ in 1:min(cell.n, cell.ceiling)]

@@ -950,12 +950,17 @@ _handle_renew(pool, conn, read_only::Bool) = backend_renew_connection(pool, conn
 # pool's wait clock — ever put!s to it, decided by read-modify-writing `done` under the pool lock
 # (that lock IS the compare-and-set). `mode` types the waiter for SQLite split pools (:any on PG).
 # A handoff delivers `(slot, handle)` — the handle the slot held at handoff time, or `nothing`
-# for a slot emptied first — and acquire branch A re-checks that pair under the lock before it
+# for a slot emptied first — and acquire branch A re-checks that pair under the lock, unless the claim below already settled it, before it
 # trusts the slot (#584); the clock delivers `sentinel` once `wake_at` (seconds on `time_ns`'s clock)
 # has passed: `_POOL_WAIT_TIMEOUT`, or `_POOL_WAIT_RETRY` for a waiter that parked after a failed
 # connect (#1518). `retry` records that last case: such a waiter paces its own connect attempts, so a
 # slot freed by ANOTHER caller's failed connect is not handed to it
 # (`_handoff_or_free!(…; skip_retry = true)`, #1540).
+#
+# `claim` settles who has a handed slot between the handoff and the moment the waiter runs (#1992): the
+# waiter takes it with a compare-and-set, without `pool.lock` (`_claim_handoff!`), or whoever frees the
+# slot, or replaces its handle, withdraws it first under the lock (`_withdraw_handoff!`). One of the two
+# wins, never both.
 mutable struct PoolWaiter
   mode::Symbol
   chan::Channel{Any}
@@ -963,9 +968,13 @@ mutable struct PoolWaiter
   retry::Bool
   sentinel::Symbol
   wake_at::Float64
+  @atomic claim::UInt8
 end
+const _HANDOFF_OPEN = 0x00
+const _HANDOFF_CLAIMED = 0x01
+const _HANDOFF_WITHDRAWN = 0x02
 PoolWaiter(mode::Symbol, retry::Bool = false, sentinel::Symbol = _POOL_WAIT_TIMEOUT, wake_at::Float64 = Inf) =
-  PoolWaiter(mode, Channel{Any}(1), false, retry, sentinel, wake_at)
+  PoolWaiter(mode, Channel{Any}(1), false, retry, sentinel, wake_at, _HANDOFF_OPEN)
 
 # Delivered to a waiter's channel when its timeout budget elapses (vs. a slot index on handoff).
 const _POOL_WAIT_TIMEOUT = :__pormg_pool_wait_timeout__
@@ -1083,6 +1092,64 @@ const _POOL_WAITERS_LOCK = ReentrantLock()
 _waiters_for(pool)::Vector{PoolWaiter} =
   Base.lock(() -> get!(() -> PoolWaiter[], _POOL_WAITERS, pool), _POOL_WAITERS_LOCK)
 
+# The waiter each slot was last handed to, by slot index, until the slot is freed again (#1992). Read and
+# written only under the pool's own `lock`; the registry is guarded by `_POOL_WAITERS_LOCK`, as the queues are.
+const _Handoffs = Vector{Union{Nothing, PoolWaiter}}
+const _POOL_HANDOFFS = _PoolRegistry{_Handoffs}()
+
+# A pool's queue and its handoffs, under one lock of the registries: every release reads both.
+_queue_for(pool)::Tuple{Vector{PoolWaiter}, _Handoffs} = Base.lock(_POOL_WAITERS_LOCK) do
+  (get!(() -> PoolWaiter[], _POOL_WAITERS, pool), get!(() -> _Handoffs(), _POOL_HANDOFFS, pool))
+end
+
+function _record_handoff!(handoffs::_Handoffs, i::Int, w::PoolWaiter)
+  while length(handoffs) < i
+    push!(handoffs, nothing)
+  end
+  handoffs[i] = w
+  return nothing
+end
+
+# Called UNDER pool.lock by everything that frees a leased slot, or puts another handle in it, from outside
+# its lease. Nothing happens when the waiter already has the slot (it is then a borrower like any other) or
+# when the slot was not handed over.
+function _withdraw_handoff!(handoffs::_Handoffs, i::Int)
+  i <= length(handoffs) || return nothing
+  w = handoffs[i]
+  w === nothing && return nothing
+  handoffs[i] = nothing
+  @atomicreplace w.claim _HANDOFF_OPEN => _HANDOFF_WITHDRAWN
+  return nothing
+end
+
+# A leased slot that an `acquire_connection` call holds but has not yet given to its caller (#1535):
+# a slot a release handed it, as the `(slot, handle)` pair the handoff carried. It is set and cleared
+# at the exact points the slot changes hands (under `pool.lock`, or by the claim of a handoff, #1992), so that when the call exits by an
+# exception (a Ctrl-C, a hook that refuses the connection) `_drop_owned!` knows what to give back.
+const _OwnedSlot = Base.RefValue{Union{Nothing, Tuple{Int, Any}}}
+
+# The waiter takes the slot it was handed, WITHOUT `pool.lock` (#1992): `true` when it is now this call's
+# lease, `false` when it was withdrawn meanwhile and is someone else's to take.
+# The handle's identity (#584) cannot tell the second case when a newcomer leased the same handle: a lease
+# released twice then gave one connection to two callers.
+_claim_handoff!(w::PoolWaiter)::Bool = (@atomicreplace w.claim _HANDOFF_OPEN => _HANDOFF_CLAIMED).success
+
+# Settle a delivered handoff: record the slot in `owned` when this call got it. One step for a Ctrl-C, which
+# would otherwise leave either a claimed slot nobody gives back, or a withdrawn one in `owned`, and
+# `_drop_owned!` would then free the slot of whoever leases it now.
+_settle_handoff!(w::PoolWaiter, h::_Handed, owned::_OwnedSlot)::Bool = disable_sigint() do
+  _claim_handoff!(w) || return false
+  owned[] = (h.slot, h.handle)
+  return true
+end
+
+# May a claimed slot's handle go to the caller without the locked section, branch (A) of the acquire loop?
+# Under saturation every statement ends in a handoff, and that section was most of the queue for the lock.
+# Only for what it would have returned at once: a live handle, on a pool with no monitor, whose timestamps
+# are kept under the lock (#125, #1548). An empty or dead slot is opened there.
+_handed_is_ready(pool, @nospecialize(conn))::Bool =
+  conn !== nothing && _monitor_state(pool) === nothing && _with_handle(backend_is_alive, pool, conn) === true
+
 # Can a waiter of `mode` use slot `i`? Mirrors `_sqlite_candidate_slots!` so a freed slot wakes
 # exactly the waiters a scan would have let use it (never strands free capacity behind a
 # compatible waiter). PostgreSQL is homogeneous; SQLite typed only when split_read_write.
@@ -1102,7 +1169,9 @@ end
 # lease, so a sweep (`_close_pool_slots!`) may take that handle out and re-open the slot before
 # the waiter wakes — and a fresh acquirer can then materialize a NEW handle into it. Carrying the
 # identity lets the waiter tell, under the lock, whether the slot is still the one it was handed;
-# a mismatch retries instead of sharing the newcomer's handle. Discard-origin, retire-on-release
+# a mismatch retries instead of sharing the newcomer's handle. The same question without the lock is the
+# waiter's `claim` (#1992): the handoff is recorded in `_POOL_HANDOFFS`, so that whoever changes the slot
+# before the waiter runs can withdraw it. Discard-origin, retire-on-release
 # and failed-materialize handoffs all empty the slot first, so they carry `nothing`.
 #
 # `skip_retry = true` is for a slot emptied by a FAILED connect (#1540). It is handed only to a waiter
@@ -1112,7 +1181,8 @@ end
 # of the #1518 backoff. A saturation waiter still needs it: the failed connect's reservation may be
 # the reason it parked, and no release may ever come.
 function _handoff_or_free!(pool, i::Int; skip_retry::Bool = false)
-  ws = _waiters_for(pool)
+  ws, handoffs = _queue_for(pool)
+  _withdraw_handoff!(handoffs, i)   # freed again before its waiter ran: a second release of one lease
   idx = findfirst(w -> !w.done && !(skip_retry && w.retry) && _slot_fits_mode(pool, i, w.mode), ws)
   if idx === nothing
     pool.available[i] = true
@@ -1120,6 +1190,7 @@ function _handoff_or_free!(pool, i::Int; skip_retry::Bool = false)
     w = ws[idx]
     w.done = true                 # win the race against the wait clock
     deleteat!(ws, idx)
+    _record_handoff!(handoffs, i, w)
     put!(w.chan, _Handed((i, pool.connections[i])))   # cap-1 + empty → never blocks; slot stays leased (available[i]=false)
   end
   return nothing
@@ -1217,12 +1288,6 @@ function _stop_idle_wait_clock!(pool)
   return nothing
 end
 
-# A leased slot that an `acquire_connection` call holds but has not yet given to its caller (#1535):
-# a slot a release handed it, as the `(slot, handle)` pair the handoff carried. It is set and cleared
-# under `pool.lock` at the exact points the slot changes hands, so that when the call exits by an
-# exception (a Ctrl-C, a hook that refuses the connection) `_drop_owned!` knows what to give back.
-const _OwnedSlot = Base.RefValue{Union{Nothing, Tuple{Int, Any}}}
-
 # The acquire body is compiled once, for a `Float64` deadline, whatever number the caller passed.
 _timeout_arg(t::Nothing)::Nothing = nothing
 _timeout_arg(t::Real)::Float64 = Float64(t)
@@ -1243,7 +1308,7 @@ function _abandon_wait!(pool, w::PoolWaiter, owned::_OwnedSlot)
         k === nothing || deleteat!(ws, k)
       elseif isready(w.chan)
         handed = take!(w.chan)
-        handed isa _Handed && (owned[] = (handed.slot, handed.handle))
+        handed isa _Handed && _settle_handoff!(w, handed, owned)   # a withdrawn one is not ours to give back (#1992)
       end
     end
   end
@@ -1900,10 +1965,12 @@ function _close_pool_slots!(pool::_SQLEngine; drain_seconds::Real)
   handles, in_use = Base.lock(pool.lock) do
     taken = Any[]
     leased = 0
+    handoffs = last(_queue_for(pool))
     for i in 1:length(pool.connections)
       pool.available[i] || (leased += 1)
       conn = pool.connections[i]
       conn === nothing && continue
+      _withdraw_handoff!(handoffs, i)      # a waiter that has not run yet retries (#584, #1992)
       push!(taken, conn)
       pool.connections[i] = nothing
       pool.available[i] = true
@@ -2384,8 +2451,12 @@ function _acquire_connection!(pool::Union{PormGPostgres, PormGMySQL}, owned::_Ow
         continue                                         # scan and connect again (#1518)
       end
       h = handed::_Handed
-      owned[] = (h.slot, h.handle)                       # loop back to materialize the handed slot
-      continue
+      # Withdrawn before this call ran: not ours, so scan again (#1992).
+      if _settle_handoff!(w, h, owned) && _handed_is_ready(pool, h.handle)
+        owned[] = nothing                                # the caller has it now (#1535)
+        return h.handle
+      end
+      continue                                           # materialize it under the lock, or scan again
     end
   end
 end
@@ -2567,7 +2638,9 @@ function _acquire_connection!(pool::PormGSQLite, owned::_OwnedSlot,
         continue
       end
       h = handed::_Handed
-      owned[] = (h.slot, h.handle)
+      # Loop back to materialize the handed slot, unless it was freed before this call ran (#1992). Always
+      # under the lock here: SQLite's statements queue on one worker, not on the pool.
+      _settle_handoff!(w, h, owned)
       continue
     end
   end
@@ -2684,6 +2757,7 @@ would clobber a slot that is no longer ours and strand whatever now occupies it.
 """
 _swap_slot!(pool, i::Int, @nospecialize(conn), @nospecialize(new_conn))::Bool = Base.lock(pool.lock) do
   pool.connections[i] === conn || return false
+  new_conn === conn || _withdraw_handoff!(last(_queue_for(pool)), i)   # renewed in place: nothing changed
   pool.connections[i] = new_conn
   # The renewed handle runs nothing yet. A statement still stuck on the old handle no longer stands
   # for this slot, so its stamp goes, and its late end then finds no match (#1637).
@@ -5109,7 +5183,7 @@ function _reset_image_latches!()::Nothing
   end
   Base.@lock _sqlite_pending_lock empty!(_sqlite_pending)
   Base.@lock _POOL_MONITOR_LOCK empty!(_POOL_MONITOR)
-  Base.@lock _POOL_WAITERS_LOCK (empty!(_POOL_WAITERS); empty!(_POOL_WAIT_CLOCKS))
+  Base.@lock _POOL_WAITERS_LOCK (empty!(_POOL_WAITERS); empty!(_POOL_HANDOFFS); empty!(_POOL_WAIT_CLOCKS))
   _MONITOR_ANY[] = false
   _LEAK_ANY[] = false
   return nothing

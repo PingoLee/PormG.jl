@@ -339,6 +339,12 @@ function get_select_query(values::Vector{ProjectionNode}, instruc::SQLInstructio
   # legitimate query would be refused. See the guard's own comment.
 end
 
+# `order_by(SQLOrder(SQLField(expr)))`: the term has no name to be filed under. It raised a raw `MethodError`.
+@noinline _unlabelled_order_error() = throw(QueryBuildError(
+  "Invalid order_by() term: an \e[4m\e[31mSQLField\e[0m without a label. Name it, as in " *
+  "\e[4m\e[32mSQLOrder(SQLField(F(\"points\"), \"sort_key\"))\e[0m; for a plain column write " *
+  "\e[4m\e[32mSQLOrder(\"points\")\e[0m."))
+
 # Resolve NULL placement for one ORDER BY term (#75). The canonical default matches PostgreSQL
 # (NULL sorts as the largest value): ASC → :last, DESC → :first — so ordering a nullable column
 # returns the same rows on both backends. An explicit SQLOrder(...; nulls=:first|:last) overrides it.
@@ -815,18 +821,19 @@ function _render_order_terms(terms::AbstractVector, object::SQLObject, instruc::
     # branch is stale by now, and reusing one would clobber a fresh entry with the possibly-degraded
     # `v_field_copy`. That is exactly the poisoned-entry class the #404 and #423 clauses above exist
     # to prevent. One extra lookup on a path already doing several.
-    # A `nothing` key reaching the write is a MethodError, deliberately: see the writer note in
-    # `memos.jl`.
+    # A `nothing` key never reaches the write (a MethodError there, deliberately: see the writer note in
+    # `memos.jl`). Its one source is a term with no name, `SQLField(x)`, which is refused just before it.
     #
     # #1138: a labelled term is not cached either. Its key is its LABEL, so the write filed this term's
     # render under a name it does not resolve to, and a later String term of that name read it back:
     # `order_by(SQLOrder(SQLField(F("points") * 2, "grid")), "grid")` sorted twice by `points * 2`
     # (and on SQLite printed two `?` for one bound value). Gated on a key being present, so a term with
-    # no name at all (`SQLField(x, nothing)`, which classifies as labelled) still reaches the tracked
-    # `nothing` leak above unchanged.
-    (found_in_select || (labelled && order_cache_key !== nothing) ||
-     memo_projection(instruc, order_cache_key) !== nothing) ||
+    # no name at all (`SQLField(x)`, which classifies as labelled) reaches the refusal.
+    if !(found_in_select || (labelled && order_cache_key !== nothing) ||
+         memo_projection(instruc, order_cache_key) !== nothing)
+      order_cache_key === nothing && _unlabelled_order_error()
       memo_projection!(instruc, order_cache_key, v_field_copy)
+    end
 
     if !found_in_select
       # #76: Under DISTINCT, an ORDER BY term that is not part of the projection is rejected by

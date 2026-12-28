@@ -26,6 +26,12 @@ value are part of it, so pass a password without YAML quotes. Text that is not v
 file; left `nothing`, no key is written and the driver is chosen at load time (`PORMG_POSTGRES_DRIVER`,
 then LibPQ). It is refused for any other adapter, and a value `load` would refuse is refused here;
 the package's own spelling is written (`"postgres"` → `Postgres`).
+
+`adapter` is `"PostgreSQL"`, `"SQLite"` or `"MySQL"`, in any case, and is written in that spelling. `port` is a whole number from 1 to
+65535, or the same as text; `""` leaves the driver's default, and PostgreSQL also takes the list libpq reads with several hosts
+(`"5432,5433"`). SQLite's is not written, and not checked. Anything else raises `InvalidConfigurationError` before
+anything is written. A new file is readable by its owner only (mode `600`) where the system has file modes; the mode of a file
+already there is left as it is.
 """
 function create_db_folder_and_yml(;
     path::String = DB_PATH, 
@@ -37,8 +43,14 @@ function create_db_folder_and_yml(;
     port::Union{Int, String} = 5432,
     time_zone::String = "UTC",
     postgres_driver::Union{Nothing, String} = nothing,
-    prod_database::Union{Nothing, String} = nothing
+    prod_database::Union{Nothing, String} = nothing,
+    _new_file::Bool = false   # `setup`'s: a file that appeared since its first check is refused, not replaced
 )::Nothing
+    # The names `load` reads, whatever the case typed: any other was written as it was, and `load` refused the file.
+    adapter = _adapter_name(adapter)
+    port_text = _port_text(port, _ADAPTER_PORTS[adapter])
+    port_text === nothing && throw(InvalidConfigurationError(
+        "create_db_folder_and_yml: `port` must be a whole number from 1 to 65535 (for PostgreSQL, also a list of them, one per host)."))
     # #1676: the driver key belongs to a PostgreSQL environment block; refused before anything is
     # written rather than dropped, so a caller never gets a file that silently ignores its choice.
     if postgres_driver !== nothing && lowercase(adapter) != "postgresql"
@@ -72,11 +84,10 @@ function create_db_folder_and_yml(;
     databases = _environment_databases(adapter, database, prod_database)
     server_lines = lowercase(adapter) == "sqlite" ? "" :
                    string("  host: ", _yaml_text(host), "\n  username: ", _yaml_text(username), "\n  password: ", _yaml_text(password),
-                          "\n  port: ", port, "\n", driver_line)
-    adapter_name = lowercase(adapter) == "sqlite" ? "SQLite" : adapter
+                          "\n  port: ", port_text, "\n", driver_line)
     block(env::String, name::String) = """
 $env:
-  adapter: $adapter_name
+  adapter: $adapter
   database: $(_yaml_name(name))
 $(server_lines)  config:
     change_db: true
@@ -85,9 +96,64 @@ $(server_lines)  config:
 """
     # We overwrite if we are specifically calling this with details,
     # but the fail-forward in Configuration.jl checks if it exists first, and `setup` refuses an existing file.
-    write(yml_file, string("default_env: dev\n\n", block("dev", databases.dev), "\n", block("prod", databases.prod), "\n",
-                           block("test", databases.test)))
+    _write_private(yml_file, string("default_env: dev\n\n", block("dev", databases.dev), "\n", block("prod", databases.prod), "\n",
+                                    block("test", databases.test)); new = _new_file)
     nothing
+end
+
+# The file holds a password, so a new one is created with mode 600: the mode is given to the `open` that creates it, so there is
+# no moment at which others can read it. An existing file keeps its own mode (the system ignores the argument then). Windows has
+# no such mode; libuv maps it to "writable".
+# `new` refuses a file that exists, in the same step that creates it.
+function _write_private(file::String, text::String; new::Bool = false)::Nothing
+    fs = Base.Filesystem
+    io = try
+        fs.open(file, fs.JL_O_WRONLY | fs.JL_O_CREAT | (new ? fs.JL_O_EXCL : fs.JL_O_TRUNC), 0o600)
+    catch e
+        (new && e isa Base.IOError && e.code == Base.UV_EEXIST) || rethrow()
+        throw(InvalidConfigurationError("$(file) already exists, and `setup` does not change it."))
+    end
+    try
+        write(io, text)
+    finally
+        close(io)
+    end
+    return nothing
+end
+
+# The adapters `load` reads, as it spells them, and what each one's `port:` is: `:list`, one port or several, one per host (libpq);
+# `:one`; or `:none`, for an engine with no server, whose port is not written. One row per engine, so a new one decides here.
+const _ADAPTER_PORTS = Dict{String, Symbol}("PostgreSQL" => :list, "MySQL" => :one, "SQLite" => :none)
+
+# The adapter as `load` spells it. The value is not echoed (#1691).
+function _adapter_name(adapter::String)::String
+    for name in keys(_ADAPTER_PORTS)
+        lowercase(adapter) == lowercase(name) && return name
+    end
+    throw(InvalidConfigurationError(
+        "create_db_folder_and_yml: unsupported `adapter`; expected \"PostgreSQL\", \"SQLite\" or \"MySQL\"."))
+end
+
+# The port as the file holds it, or `nothing` for what is not one. An empty one stays empty: `load` leaves it out, and the driver's
+# default applies. PostgreSQL's may be a list, one port per host (libpq). ASCII digits only (#1898), written without leading zeros:
+# YAML reads `0123` as another number.
+function _port_text(port::Int, rule::Symbol)::Union{Nothing, String}
+    rule === :none && return ""
+    return 1 <= port <= 65535 ? string(port) : nothing
+end
+function _port_text(port::String, rule::Symbol)::Union{Nothing, String}
+    rule === :none && return ""
+    text = String(strip(port))
+    isempty(text) && return ""
+    items = rule === :list ? strip.(split(text, ',')) : [text]
+    ports = String[]
+    for item in items
+        occursin(r"^[0-9]{1,5}\z", item) || return nothing
+        checked = _port_text(parse(Int, item), rule)
+        checked === nothing && return nothing
+        push!(ports, checked)
+    end
+    return join(ports, ',')
 end
 
 # The database each environment block names (#2013), from the one `dev` gets. They were one database on a server engine, so a

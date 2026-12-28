@@ -87,8 +87,13 @@ const _CONNINFO_KEYWORDS = (
   "service", "target_session_attrs", "load_balance_hosts", "sslnegotiation",
 )
 
+# Whether this Postgres.jl has `read_timeout` (2.9.0 and later). Asked of the driver's own type, not of its
+# version number, and decided when this file is compiled, which another driver version always redoes (see
+# *Driver floor* below), so a trimmed image holds only the arms its driver has.
+const _HAS_READ_TIMEOUT = hasfield(Postgres.ConnectionParams, :read_timeout)
+
 # The keywords Postgres.jl accepts — its `KNOWN_PARAMS`, then the libpq keywords it accepts and ignores
-# (`IGNORED_PARAMS`), the same in Postgres.jl 2.6.0 and 2.7.0. PormG's own
+# (`IGNORED_PARAMS`), the same from Postgres.jl 2.6.0 to 2.8.1; 2.9.0 added `read_timeout`. PormG's own
 # copy, because the WORDING of a refusal is PormG's: a libpq keyword missing here is named as one this
 # driver does not support. A release that accepts more still connects, because the table is read
 # only after the driver refused (#1247); the new keyword is a row to add, never a refusal.
@@ -101,13 +106,15 @@ const _DRIVER_KEYWORDS = (
   "sslcrldir", "sslpassword", "requiressl", "requirepeer", "hostaddr", "client_encoding", "passfile",
   "service", "fallback_application_name", "keepalives", "keepalives_idle", "keepalives_interval",
   "keepalives_count", "tcp_user_timeout", "load_balance_hosts", "replication",
+  # Only where the driver has it: on an older one `_check_dsn_params` names the release that does.
+  (_HAS_READ_TIMEOUT ? ("read_timeout",) : ())...,
 )
 
 # A refusal names a key only when it is one of these, because a keyword is never a secret. Any other
 # word in a key position may be a password fragment — `password=my secret=x` makes `secret` a key — so
 # it is referred to by its position instead (Postgres.jl's own refusal of an unknown key names none, for
 # the same reason).
-const _NAMEABLE_KEYWORDS = Set((_CONNINFO_KEYWORDS..., _DRIVER_KEYWORDS...))
+const _NAMEABLE_KEYWORDS = Set((_CONNINFO_KEYWORDS..., _DRIVER_KEYWORDS..., "read_timeout"))
 
 # Ignored keywords Postgres.jl refuses unless set to a no-op value (its `SECURITY_SENSITIVE_IGNORED`):
 # dropping `channel_binding=require` silently would leave the caller believing a protection is in place.
@@ -132,7 +139,7 @@ const _INERT_VALUES = Dict(
 
 # Values Postgres.jl parses when it builds its parameters. An empty integer or boolean means "unset";
 # `numeric_overflow` has no empty form.
-const _INT_KEYWORDS = ("port", "connect_timeout", "statement_timeout", "statement_cache_maxsize")
+const _INT_KEYWORDS = ("port", "connect_timeout", "statement_timeout", "read_timeout", "statement_cache_maxsize")
 const _BOOL_KEYWORDS = ("gssdelegation", "debug", "reconnect")
 const _BOOL_WORDS = ("1", "on", "true", "yes", "0", "off", "false", "no")
 const _NUMERIC_OVERFLOW_VALUES = ("warn", "error")
@@ -342,6 +349,9 @@ function _check_dsn_params(params::Vector{_DsnParam})
     p.key in _CONNINFO_KEYWORDS && throw(InvalidConfigurationError(
       "the PostgreSQL connection string sets `$(p.key)`, a libpq parameter the Postgres.jl driver " *
       "does not support; leave it out, or use `postgres_driver: LibPQ`"))
+    p.key == "read_timeout" && throw(InvalidConfigurationError(
+      "the PostgreSQL connection string sets `read_timeout`, which Postgres.jl has from version 2.9.0; " *
+      "update the driver with `Pkg.update()`, or leave it out"))
     case_hint = _lowercasable(p.key) && lowercase(p.key) in _NAMEABLE_KEYWORDS ?
                 " (parameter names are lower-case)" : ""
     throw(InvalidConfigurationError(
@@ -725,25 +735,30 @@ end
 # `Union{Nothing, …}`, so the keyword call's type is known only at run time. A trimmed build had no code
 # for it: every connect raised `MethodError` on `kwcall`, which `PoolConnectError` wrapped like a refused
 # port. `_dial` makes the same call itself, at concrete types, for the shapes PormG's connections take:
-# `options` is always set (`_with_session_options`), the password and `sslmode` are set or not, and the
-# other optional parameters (`_DIAL_UNSET`) are unset. Each arm passes the values the driver's connect
+# `options` is always set (`_with_session_options`), the password, `sslmode` and `read_timeout` are set or
+# not, and the other optional parameters (`_DIAL_UNSET`) are unset. Each arm passes the values the driver's connect
 # passes (`_dial_keywords`, pinned against `ConnectionParams` in `test_postgres_ext.jl`); any other shape
 # takes the driver's connect, one dynamic call behind `@noinline`.
 const _DIAL_UNSET = (:application_name, :connect_timeout, :sslrootcert, :sslcert, :sslkey, :sslcapath,
                      :sslservername, :gssencmode, :krbsrvname, :statement_timeout)
 
+# `read_timeout` (Postgres.jl 2.9.0) as the params hold it, `nothing` on a driver without the field.
+_dial_read_timeout(p::Postgres.ConnectionParams)::Union{Nothing, Int} =
+  @static _HAS_READ_TIMEOUT ? p.read_timeout : nothing
+
 _dial_keywords(p::Postgres.ConnectionParams, password::Union{Nothing, String}, options::String,
-               sslmode::Union{Nothing, String}) =
+               sslmode::Union{Nothing, String}, read_timeout::Union{Nothing, Int}) =
   (host = p.host, user = p.user, password = password, dbname = p.dbname, port = p.port, debug = p.debug,
    reconnect = p.reconnect, application_name = nothing, options = options, connect_timeout = nothing,
    sslmode = sslmode, sslrootcert = nothing, sslcert = nothing, sslkey = nothing, sslcapath = nothing,
    sslservername = nothing, gssencmode = nothing, krbsrvname = nothing, gssdelegation = p.gssdelegation,
    statement_timeout = nothing, statement_cache_maxsize = p.statement_cache_maxsize,
-   numeric_overflow = p.numeric_overflow, style = _PormGStyle())
+   numeric_overflow = p.numeric_overflow, style = _PormGStyle(),
+   (@static _HAS_READ_TIMEOUT ? (read_timeout = read_timeout,) : (;))...)
 
 _dial_shape(p::Postgres.ConnectionParams, password::Union{Nothing, String}, options::String,
-            sslmode::Union{Nothing, String}) =
-  Postgres.Connection(; _dial_keywords(p, password, options, sslmode)...)
+            sslmode::Union{Nothing, String}, read_timeout::Union{Nothing, Int}) =
+  Postgres.Connection(; _dial_keywords(p, password, options, sslmode, read_timeout)...)
 
 @noinline _dial_open(p::Postgres.ConnectionParams) =
   DBInterface.connect(Postgres.Connection, p; style = _PormGStyle())
@@ -753,12 +768,19 @@ _dial_shape(p::Postgres.ConnectionParams, password::Union{Nothing, String}, opti
 function _dial(p::Postgres.ConnectionParams, shape::S = _dial_shape, open::O = _dial_open) where {S, O}
   options = p.options
   (options isa String && all(f -> getfield(p, f) === nothing, _DIAL_UNSET)) || return open(p)
+  read_timeout = _dial_read_timeout(p)
+  return read_timeout isa Int ? _dial_arm(p, shape, options, read_timeout) : _dial_arm(p, shape, options, nothing)
+end
+
+function _dial_arm(p::Postgres.ConnectionParams, shape::S, options::String, read_timeout::R) where {S, R <: Union{Nothing, Int}}
   password = p.password
   sslmode = p.sslmode
   if password isa String
-    return sslmode isa String ? shape(p, password, options, sslmode) : shape(p, password, options, nothing)
+    return sslmode isa String ? shape(p, password, options, sslmode, read_timeout) :
+                                shape(p, password, options, nothing, read_timeout)
   end
-  return sslmode isa String ? shape(p, nothing, options, sslmode) : shape(p, nothing, options, nothing)
+  return sslmode isa String ? shape(p, nothing, options, sslmode, read_timeout) :
+                              shape(p, nothing, options, nothing, read_timeout)
 end
 
 function _open_connection(pool::_Pool)::Postgres.Connection
@@ -1044,7 +1066,8 @@ end
 # #1479: a statement runs through the driver's per-connection cache of named prepared statements
 # (`statement_cache_maxsize`, an LRU of 100 by default), so a query shape the connection has seen
 # skips the Parse and Describe round trip; ~26% off a two-join read. A statement the connection has
-# not seen costs two extra round trips, three when the cache is full (the LRU entry's Close), so a
+# not seen costs one extra round trip from Postgres.jl 2.9 (Parse, Describe and the LRU entry's Close go
+# together, JuliaDatabases/Postgres.jl#70), and before it two, three when the cache is full, so a
 # connection that cycles through more distinct statements than the cache holds pays that on every
 # call. `statement_cache_maxsize=0` in the connection string keeps the unnamed statement on every
 # call (a transaction-mode PgBouncer without `max_prepared_statements` needs it): `prepare` with no
@@ -1052,7 +1075,7 @@ end
 #
 # `close!` releases a handle the driver re-prepared outside the cache (an entry evicted between
 # `prepare` and `execute`); on a cached handle it is a no-op. On a miss the connection lock is let go
-# between the Parse, the Describe and the Execute, so a cancel (#315, #1277) that lands in a gap finds
+# between the prepare and the Execute (before 2.9 between Parse and Describe too), so a cancel (#315, #1277) that lands in a gap finds
 # the backend idle and does nothing; core's settle wait then renews the connection. A hit does no I/O
 # before the Execute.
 function _execute_prepared(conn::Postgres.Connection, sql::String, params)
@@ -1176,10 +1199,18 @@ PormG.backend_num_affected_rows(pool::_Pool, result) = something(Postgres.rows_a
 
 # ── Errors ───────────────────────────────────────────────────────────────────
 
-# SQLSTATEs that mean the backend is gone and the statement never ran — the same set, for the same
-# reasons, as the LibPQ extension's `_PG_LOST_CONNECTION_ERRORS` (08007, 08P01, 57014, 57P04, 40001,
+# SQLSTATEs that mean the backend is gone: renewed and swept. The same set, for the same reasons, as the
+# LibPQ extension's `_PG_LOST_CONNECTION_ERRORS` (08007, 08P01, 57014, 57P04, 40001,
 # 40P01 and 25P03 are excluded there, and here).
 const _LOST_CONNECTION_CODES = ("08000", "08001", "08003", "08004", "08006", "57P01", "57P02", "57P03", "57P05")
+
+# The ones that also mean the statement NEVER RAN, the gate on `fetch`'s retry (#1042): all but `08006`.
+# From 2.9.0 Postgres.jl raises that code itself, when `read_timeout` runs out while it waits for the reply
+# to a statement it already sent: the server may still finish it, and a second run stored an autocommit
+# INSERT twice. The code is left out, not the driver's message recognized, so a reworded message cannot
+# bring the second write back. The price is that an `08006` the server itself sends is not retried either.
+# No other code here is raised by the client: 2.6.0 to 2.9.0 build no other `Error` with a SQLSTATE.
+const _NEVER_RAN_CODES = ("08000", "08001", "08003", "08004", "57P01", "57P02", "57P03", "57P05")
 
 # Postgres.jl's own message for a connection it already closed. Matched as a PREFIX: its other
 # interface errors (a parameter-count mismatch) quote the SQL, which is user text.
@@ -1222,7 +1253,7 @@ PormG.backend_is_connection_error(pool::_Pool, @nospecialize(e)) = _is_lost_conn
 # Did the statement provably NEVER RUN? The gate on `fetch`'s retry (#1042), with the same rule as the
 # LibPQ extension's method. Two cases meet it:
 #
-#   * The server named one of `_LOST_CONNECTION_CODES`, a set defined by this bar.
+#   * The server named one of `_NEVER_RAN_CODES`, a set defined by this bar.
 #   * Postgres.jl refused to send. It raises "…closed or disconnected" from `checkconn` (and from
 #     `commit` / `rollback`) after finding the socket closed, before writing anything. PormG refuses a
 #     driver-level `reconnect`, so the refusal is never replaced by a silent reopen.
@@ -1233,7 +1264,7 @@ PormG.backend_is_connection_error(pool::_Pool, @nospecialize(e)) = _is_lost_conn
 # header). Any other type falls to core's default, `false`.
 function PormG.backend_is_retry_safe(pool::_Pool, @nospecialize(e))
   e isa Union{Postgres.Error, Postgres.PostgresInterfaceError} || return PormG._default_retry_safe(pool, e)   # #1696
-  e isa Postgres.Error && return e.code in _LOST_CONNECTION_CODES
+  e isa Postgres.Error && return e.code in _NEVER_RAN_CODES
   # server-text-match-ok: Postgres.jl's own client-side text, not a server message
   return startswith(e.msg, _CLOSED_CONNECTION_PREFIX)
 end

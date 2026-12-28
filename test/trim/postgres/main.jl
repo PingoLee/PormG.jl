@@ -23,6 +23,7 @@ include(joinpath(@__DIR__, "..", "tools", "server.jl"))
 include(joinpath(@__DIR__, "..", "tools", "failing.jl"))
 
 const KEY = "f1"
+const HAS_READ_TIMEOUT = hasfield(Postgres.ConnectionParams, :read_timeout)
 
 "Register the PostgreSQL connection (Postgres.jl) under `KEY` and bind the models to it (#1606, #1776)."
 function boot!(server::TrimServer)
@@ -125,9 +126,10 @@ function shape_url(s::TrimServer, user::String, password::Union{Nothing, String}
     return string("postgresql://", auth, "@", s.host, ":", s.port, "/", trim_urlencode(s.database), query)
 end
 
-# The three Postgres.jl connection shapes beyond the fixture's own (a password, no `sslmode`), each a connection of its
+# The Postgres.jl connection shapes beyond the fixture's own (a password, no `sslmode`), each a connection of its
 # own, registered under its own key, read through it (`db(key)`), and closed (#1599 layer 2, #1614): `_dial`'s typed
-# arms for a password with an `sslmode`, and no password with an `sslmode` or none. `sslmode = disable` needs no TLS on
+# arms for a password with an `sslmode`, no password with an `sslmode` or none and, from Postgres.jl 2.9, a password with a
+# `read_timeout`, with an `sslmode` or none. `sslmode = disable` needs no TLS on
 # the server. The two shapes without a password log in as the role `PORMG_TRIM_TRUST_USER` names, which the server
 # trusts on this database, with `SELECT` on its tables (the CI job grants it after `prep.jl`); unset, the step says so
 # and skips them, never passing them silently. Postgres.jl fills a URL's missing password and `sslmode` from
@@ -145,6 +147,11 @@ function shapes_step(server::TrimServer)::Bool
         if !isempty(trust)
             push!(names, "no password"); push!(urls, shape_url(server, trust, nothing, nothing))
             push!(names, "no password, sslmode"); push!(urls, shape_url(server, trust, nothing, "disable"))
+        end
+        # The arms with a `read_timeout`, which Postgres.jl has from 2.9.0.
+        if HAS_READ_TIMEOUT
+            push!(names, "password, read_timeout"); push!(urls, string(shape_url(server, server.user, server.password, nothing), "?read_timeout=30"))
+            push!(names, "password, sslmode, read_timeout"); push!(urls, string(shape_url(server, server.user, server.password, "disable"), "&read_timeout=30"))
         end
         ok = true
         for i in eachindex(urls)

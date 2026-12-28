@@ -5909,8 +5909,8 @@ else
     @test typeof(myx._bind(pool, QB.PgParameterizedQuery("", Any["Monaco", 2008, nothing], 3))) === B
   end
 
-  # What: the Postgres.jl connect, `_dial`, and its four typed arms (`_dial_shape`: a password or none,
-  #   an `sslmode` or none, `options` always set).
+  # What: the Postgres.jl connect, `_dial`, and its typed arms (`_dial_shape`: a password or none,
+  #   an `sslmode` or none, a `read_timeout` or none, `options` always set).
   # Expected: `_dial` and every arm make no dynamic call, while the driver's own
   #   `DBInterface.connect(Connection, params)`, which the open arm `_dial_open` keeps for any other
   #   shape, still makes one. That the arms pass the driver's values is pinned in `test_postgres_ext.jl`.
@@ -5923,9 +5923,10 @@ else
     @test isdefined(pgx, :_dial) && _dynamic_calls(pgx._dial, (CParams,)) == String[]
     @test isdefined(pgx, :_dial) &&
           _dynamic_calls(pgx._dial, (CParams, typeof(pgx._dial_shape), typeof(pgx._dial_open))) == String[]
-    for pw in (String, Nothing), sm in (String, Nothing)
+    # Before Postgres.jl 2.9 no connection has a `read_timeout`, so the `Int` arm is never taken there.
+    for pw in (String, Nothing), sm in (String, Nothing), rt in (pgx._HAS_READ_TIMEOUT ? (Int, Nothing) : (Nothing,))
       @test isdefined(pgx, :_dial_shape) &&
-            (pw, sm, _dynamic_calls(pgx._dial_shape, (CParams, pw, String, sm))) == (pw, sm, String[])
+            (pw, sm, rt, _dynamic_calls(pgx._dial_shape, (CParams, pw, String, sm, rt))) == (pw, sm, rt, String[])
     end
     @test !isempty(_dynamic_calls_kw(Postgres.DBInterface.connect, (Type{Postgres.Connection}, CParams)))
   end

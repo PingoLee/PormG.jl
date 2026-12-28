@@ -34,12 +34,15 @@ PormG.setup("db_other")
 - Asks for the database first: `1` or PostgreSQL (`postgres` too), `2` or SQLite, `3` or MySQL, in any case. It asks again for any
   other answer.
 - Asks PostgreSQL and MySQL for the database name, host, user, password and port. The port's default is the engine's own, 5432 or
-  3306. MySQL needs 8.4 or newer, and its `sslmode` is not asked: see the
+  3306, and an answer that is not a whole number from 1 to 65535 is asked again. On a terminal the password is not shown while
+  you type it (on Windows it is, and `setup` says so); a script that feeds prepared answers through a pipe is read as before. MySQL needs 8.4 or newer, and its `sslmode` is not asked: see the
   [MySQL section](connection_yml.md#Using-MySQL) to add one.
 - Writes the host, user, password and time zone so that `load` reads back exactly what you typed: a password such as `0123` or
   `a #b` is quoted in the file for you. Do not type quotes around a password, since they become part of it. `setup` drops the
   spaces at either end of an answer; for a password that starts or ends with one, call
   [`create_db_folder_and_yml`](connection_yml.md) or edit the file.
+- Creates the file readable by its owner only (mode `600`) on Linux and macOS, since it holds the password. If the application runs
+  as another user, give that user access yourself.
 - For PostgreSQL, asks which driver opens the connections: `1` or LibPQ (the default), `2` or
   Postgres (Postgres.jl). The driver you type is written as `postgres_driver:` into each section.
   An empty answer writes no key, so the file is the same as before the question existed and the

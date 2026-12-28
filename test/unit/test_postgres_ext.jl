@@ -266,6 +266,9 @@ end
     ("host=h port=SECport dbname=f1", "parameter `port` is not an integer", ["SECport"]),
     ("host=h connect_timeout='1 SECct' dbname=f1", "parameter `connect_timeout` is not an integer", ["SECct"]),
     ("host=h debug=SECdbg dbname=f1", "parameter `debug` is not a boolean", ["SECdbg"]),
+    # Postgres.jl 2.9 has it; before, the refusal names the release instead of "parameter 2".
+    ("host=h read_timeout=SECrt dbname=f1", PGExt._HAS_READ_TIMEOUT ? "parameter `read_timeout` is not an integer" :
+     "sets `read_timeout`, which Postgres.jl has from version 2.9.0", ["SECrt"]),
     ("host=h numeric_overflow=SECno dbname=f1", "parameter `numeric_overflow` must be `warn` or `error`", ["SECno"]),
     ("host=h sslsni=1 dbname=f1", "sets `sslsni`, a libpq parameter the Postgres.jl driver does not support", String[]),
     # A word in a key position that is no keyword: by position. Here it is a password's second word.
@@ -643,55 +646,63 @@ end
   @test rebuilt.options == PGExt._SESSION_OPTIONS
 end
 
-# What: the keywords each typed connect arm (`_dial_keywords`) hands `Postgres.Connection`, for the four
-#   shapes `_dial` types (a password or none, an `sslmode` or none, `options` always set), read from real
+# What: the keywords each typed connect arm (`_dial_keywords`) hands `Postgres.Connection`, for the
+#   shapes `_dial` types (a password, an `sslmode` and, from Postgres.jl 2.9, a `read_timeout`, each set or
+#   not; `options` always set), read from real
 #   connection strings through `_checked_params` and `_with_session_options` as `_open_connection` does.
 # Expected: the keywords are exactly `ConnectionParams`' fields with the params' values, plus `style`,
 #   which is what Postgres.jl's own `DBInterface.connect(Connection, params)` passes; every keyword is
-#   one the constructor declares; and the fields `_dial` types (`password`, `options`, `sslmode`) plus
+#   one the constructor declares; and the fields `_dial` types (`password`, `options`, `sslmode`, `read_timeout`) plus
 #   the ones it requires unset (`_DIAL_UNSET`) are every optional field of `ConnectionParams`. `_dial`
-#   hands each of the five the typed arm with the params' own values, and a string that sets a field of
+#   hands each of them the typed arm with the params' own values, and a string that sets a field of
 #   `_DIAL_UNSET` the driver's connect; and that connect is still the plain keyword call the arms copy.
 # Why: `_dial` makes the driver's keyword call itself, at concrete types, because the driver's call was a
 #   `MethodError` in a trimmed build (#1599 layer 2). An arm that dropped or changed a value would connect
-#   differently, and an optional field added upstream must fail here rather than be dropped.
+#   differently, and an optional field added upstream must fail here rather than be dropped: 2.9.0's
+#   `read_timeout` was dropped in silence, and a statement it should have bounded waited for its reply.
 @testset "each typed connect arm passes what the driver's connect passes (#1599)" begin
   CParams = Postgres.ConnectionParams
   optional = Set(f for f in fieldnames(CParams) if fieldtype(CParams, f) isa Union)
-  @test optional == Set((:password, :options, :sslmode, PGExt._DIAL_UNSET...))
+  has_rt = hasfield(CParams, :read_timeout)
+  @test PGExt._HAS_READ_TIMEOUT == has_rt == (pkgversion(Postgres) >= v"2.9.0")
+  @test optional == Set((:password, :options, :sslmode, (has_rt ? (:read_timeout,) : ())..., PGExt._DIAL_UNSET...))
   declared = Set(Iterators.flatten(Base.kwarg_decl(m) for m in methods(Postgres.Connection)))
   shapes = 0
-  for dsn in ("host=h port=6543 user=u password=p dbname=d", "host=h user=u dbname=d",
-              "host=h user=u password=p dbname=d sslmode=require", "host=h user=u dbname=d sslmode=disable",
-              "host=h user=u password=p dbname=d options='-c search_path=f1'")
+  base = ("host=h port=6543 user=u password=p dbname=d", "host=h user=u dbname=d",
+          "host=h user=u password=p dbname=d sslmode=require", "host=h user=u dbname=d sslmode=disable",
+          "host=h user=u password=p dbname=d options='-c search_path=f1'")
+  for dsn in (base..., (has_rt ? map(d -> d * " read_timeout=7", base) : ())...)
     p = PGExt._with_session_options(PGExt._checked_params(dsn))
     @test p.options isa String && all(f -> getfield(p, f) === nothing, PGExt._DIAL_UNSET)
-    kw = PGExt._dial_keywords(p, p.password, p.options, p.sslmode)
+    kw = PGExt._dial_keywords(p, p.password, p.options, p.sslmode, PGExt._dial_read_timeout(p))
     @test Set(keys(kw)) == Set((fieldnames(CParams)..., :style))
     @test issubset(keys(kw), declared)
     @test all(f -> isequal(kw[f], getfield(p, f)), fieldnames(CParams))
     @test kw.style isa PGExt._PormGStyle
-    # `_dial` hands the arm exactly these three values, at their own types.
-    took = PGExt._dial(p, (q, pw, o, sm) -> (:shape, q === p, pw, o, sm), q -> (:open,))
-    @test took[1:2] == (:shape, true) && isequal(took[3:5], (p.password, p.options, p.sslmode))
-    @test typeof(took[3:5]) == Tuple{typeof(p.password), String, typeof(p.sslmode)}
+    rt = endswith(dsn, "read_timeout=7") ? 7 : nothing
+    has_rt && @test kw.read_timeout === p.read_timeout === rt
+    # `_dial` hands the arm exactly these four values, at their own types.
+    took = PGExt._dial(p, (q, pw, o, sm, r) -> (:shape, q === p, pw, o, sm, r), q -> (:open,))
+    @test took[1:2] == (:shape, true) && isequal(took[3:6], (p.password, p.options, p.sslmode, rt))
+    @test typeof(took[3:6]) == Tuple{typeof(p.password), String, typeof(p.sslmode), typeof(rt)}
     shapes += 1
   end
-  @test shapes == 5
-  # A shape outside the four takes the driver's own connect, with the params as they are.
+  @test shapes == (has_rt ? 10 : 5)
+  # A shape outside those takes the driver's own connect, with the params as they are.
   for dsn in ("host=h dbname=d connect_timeout=5", "host=h dbname=d application_name=f1",
               "host=h dbname=d sslmode=verify-full sslrootcert=/ca.pem")
     p = PGExt._with_session_options(PGExt._checked_params(dsn))
     @test !all(f -> getfield(p, f) === nothing, PGExt._DIAL_UNSET)
-    @test PGExt._dial(p, (q, pw, o, sm) -> (:shape,), q -> (:open, q === p)) == (:open, true)
+    @test PGExt._dial(p, (q, pw, o, sm, r) -> (:shape,), q -> (:open, q === p)) == (:open, true)
   end
   # The arms stand in for the driver's connect only while it is the plain keyword call it is in the
-  # versions `[compat]` admits: a default or a check added there must be reviewed against them.
+  # versions `[compat]` admits: a default or a check added there must be reviewed against them. 2.9.0 added
+  # `read_timeout=params.read_timeout` to the call and nothing else.
   driver_src = replace(read(joinpath(pkgdir(Postgres), "src", "Postgres.jl"), String), "\r\n" => "\n")
   @test occursin("""
     function DBInterface.connect(::Type{Connection}, params::ConnectionParams; debug::Union{Bool, Nothing}=nothing, reconnect::Union{Bool, Nothing}=nothing, statement_cache_maxsize::Union{Integer, Nothing}=nothing, numeric_overflow::Union{Symbol, Nothing}=nothing, style::API.AbstractPostgresStyle=PostgresStyle())
         actual_maxsize = isnothing(statement_cache_maxsize) ? params.statement_cache_maxsize : statement_cache_maxsize
-        Connection(host=params.host, user=params.user, password=params.password, dbname=params.dbname, port=params.port, debug=something(debug, params.debug), reconnect=something(reconnect, params.reconnect), application_name=params.application_name, options=params.options, connect_timeout=params.connect_timeout, sslmode=params.sslmode, sslrootcert=params.sslrootcert, sslcert=params.sslcert, sslkey=params.sslkey, sslcapath=params.sslcapath, sslservername=params.sslservername, gssencmode=params.gssencmode, krbsrvname=params.krbsrvname, gssdelegation=params.gssdelegation, statement_timeout=params.statement_timeout, statement_cache_maxsize=actual_maxsize, numeric_overflow=something(numeric_overflow, params.numeric_overflow), style=style)
+        Connection(host=params.host, user=params.user, password=params.password, dbname=params.dbname, port=params.port, debug=something(debug, params.debug), reconnect=something(reconnect, params.reconnect), application_name=params.application_name, options=params.options, connect_timeout=params.connect_timeout, sslmode=params.sslmode, sslrootcert=params.sslrootcert, sslcert=params.sslcert, sslkey=params.sslkey, sslcapath=params.sslcapath, sslservername=params.sslservername, gssencmode=params.gssencmode, krbsrvname=params.krbsrvname, gssdelegation=params.gssdelegation, statement_timeout=params.statement_timeout,$(has_rt ? " read_timeout=params.read_timeout," : "") statement_cache_maxsize=actual_maxsize, numeric_overflow=something(numeric_overflow, params.numeric_overflow), style=style)
     end
     """, driver_src)
 end
@@ -880,9 +891,36 @@ end
   safe(e) = PormG.backend_is_retry_safe(pool, e)
 
   # The server named the backend gone.
-  for code in ("57P01", "57P02", "57P03", "57P05", "08000", "08006")
+  for code in ("57P01", "57P02", "57P03", "57P05", "08000", "08001", "08003", "08004")
     @test lost(_pg_error(code)) && safe(_pg_error(code))
   end
+  # 08006 is lost but never re-run, whatever its message: Postgres.jl 2.9 raises it itself when
+  # `read_timeout` runs out on a statement the server may still finish. The driver's own error is read
+  # where it exists, and a reworded one answers the same.
+  timeouts = Any[_pg_error("08006"), _pg_error("08006"; message = "no reply in time")]
+  if hasfield(Postgres.ConnectionParams, :read_timeout)
+    @test Postgres.API.READ_TIMEOUT_ERROR.code == "08006"
+    push!(timeouts, Postgres.API.READ_TIMEOUT_ERROR)
+  end
+  for e in timeouts
+    @test lost(e) && !safe(e)
+    @test PormG.backend_classify_error(pool, e) === :operational
+    @test !PormG.backend_is_cancellation(e) && !PormG.backend_is_permanent_connect_error(pool, e)
+    @test !safe(CompositeException([e]))
+  end
+  # The rule rests on a driver fact: 08006 is the only one of these codes the client itself raises. A
+  # quoted code anywhere else in the driver's source must be read before it is added here.
+  raised = Set{String}()
+  driver_src = joinpath(pkgdir(Postgres), "src")
+  for (dir, _, files) in walkdir(driver_src), f in files
+    endswith(f, ".jl") || continue
+    for m in eachmatch(r"Error\(\"[A-Z]+\", \"([0-9A-Z]{5})\"", read(joinpath(dir, f), String))
+      push!(raised, String(m[1]))
+    end
+  end
+  @test isdisjoint(raised, PGExt._NEVER_RAN_CODES)
+  # The scan finds what it is for: from 2.9 the timeout's code, before it none.
+  @test raised == (hasfield(Postgres.ConnectionParams, :read_timeout) ? Set(["08006"]) : Set{String}())
   # Postgres.jl refused before writing: `checkconn` found the socket closed.
   for msg in ("postgres connection has been closed or disconnected",
               "postgres connection has been closed or disconnected; reconnect disabled")
@@ -1124,7 +1162,31 @@ end
   # copy converted a cell to `types[j]`; the cell walk hands it on as it is. A tripwire on that source.
   src = read(joinpath(pkgdir(Postgres), "src", "execute.jl"), String)
   @test occursin("Missing <: f.types[f.i] || (f.types[f.i] = Union{f.types[f.i], Missing})", src)
-  @test occursin("if !(v isa f.types[f.i])", src) && occursin("f.types[f.i] = Union{f.types[f.i], typeof(v)}", src)
+  # 2.9.0 (JuliaDatabases/Postgres.jl#61) skips the check for a cell of the type this column's last checked
+  # cell had: that type passed or widened the column, and widening never narrows, so the rule still holds. A
+  # cell that is itself a type is never remembered. Each form is matched whole, the reviewed one or the other.
+  widens_2_8 = """
+          @inbounds if !(v isa f.types[f.i])
+              @inbounds f.types[f.i] = Union{f.types[f.i], typeof(v)}
+          end
+          @inbounds f.data[f.i] = v
+  """
+  widens_2_9 = """
+          T = typeof(v)
+          @inbounds if f.checked[f.i] !== T
+              @inbounds if !(v isa f.types[f.i])
+                  @inbounds f.types[f.i] = Union{f.types[f.i], T}
+              end
+              # a value that is itself a type is the exception: `Int` and
+              # `Float64` share `DataType`, but only `Int` isa `Type{Int}`
+              @inbounds f.checked[f.i] = v isa Type ? nothing : T
+          end
+          @inbounds f.data[f.i] = v
+  """
+  src = replace(src, "\r\n" => "\n")
+  @test occursin(widens_2_8, src) ⊻ occursin(widens_2_9, src)
+  # And each row keeps its own cells: 2.9.0 points one closure at every row, over a fresh vector per row.
+  @test occursin("data = Vector{Any}(undef, length(names))", src)
 end
 
 # What: `_driver_cause`, the interrupt walk's field read, on each error type it reads at its type and on

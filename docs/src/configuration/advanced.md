@@ -70,7 +70,8 @@ dev:
 
   | Failure | Renewed and swept | Retried |
   |---|---|---|
-  | The server reports the backend gone with an error code: `57P01` (an admin `pg_terminate_backend`, a fast shutdown), `57P02`, `57P03`, `57P05` (idle-session timeout), class `08` except `08007` / `08P01` | ✅ | ✅ |
+  | The server reports the backend gone with an error code: `57P01` (an admin `pg_terminate_backend`, a fast shutdown), `57P02`, `57P03`, `57P05` (idle-session timeout), class `08` except `08007` / `08P01`, and except `08006` under Postgres.jl | ✅ | ✅ |
+  | Postgres.jl: `08006`, which the driver itself raises when `read_timeout` runs out (below) | ✅ | — raises `OperationalError` |
   | PostgreSQL: the driver refused to send because the connection was already closed | ✅ | ✅ |
   | MySQL: error 2006, the statement's write failed or the connection was already known dead | ✅ | ✅ |
   | MySQL: error 4031, the server's farewell to a connection idle past its `wait_timeout`, read after the statement was written to a server no longer reading | ✅ | ✅ |
@@ -90,7 +91,18 @@ dev:
 
   You vouch that the block is safe to run twice; PormG does not check. Only `OperationalError` is retried, except a cancelled statement, on any engine (on PostgreSQL SQLSTATE `57014`: a `statement_timeout`, a `pg_cancel_backend`; on MySQL error 1317, a `KILL QUERY`, and 3024, `max_execution_time`), and each retry is logged as a warning. Inside a transaction `with_read_retry` raises `TransactionError` without running the block: retry the whole `atomic` block instead (see [Error types](../errors.md)). Library code that reads on an application's behalf, such as a session or task store, cannot know whether the application's own transaction is open around the call; it passes `inside_transaction = :run_once`, and inside a transaction the block then runs once, with no retry and no error, so a drop propagates and the application's `atomic` block rolls back as a whole. The default stays strict because application code that wraps a read inside its own transaction has misread what the helper can do.
 
-  The remaining case is a connection dropped with no bytes delivered at all — a silently broken network path rather than a server that announced itself. Nothing can see that without a round trip, so it surfaces on first use as a socket failure: the pool recovers as above and the statement raises. Bound how long a connection can sit in that state with the `max_lifetime` reaper.
+  **`read_timeout` (Postgres.jl 2.9 or newer).** A server that disappears without closing the connection leaves a statement waiting until the operating system gives up, which can take hours. `read_timeout` in the connection string limits each wait for the server's next bytes, in whole seconds; `0`, a negative value or no value means no limit:
+
+  ```yaml
+  prod:
+    adapter: PostgreSQL
+    postgres_driver: Postgres
+    url: "postgresql://app:secret@db.example.com/formula1?statement_timeout=30000&read_timeout=40"
+  ```
+
+  When it runs out, the driver closes the connection and the statement raises `OperationalError` with SQLSTATE `08006`. The pool recovers as above, and `fetch` never runs the statement again, a read included. **The server may still finish the statement**: it is not told that the client stopped waiting, so an `INSERT` that raised may have stored its rows, or may store them a moment later. Not finding them proves nothing until that statement has ended, so repeat a write only when a second run changes nothing (a unique column, an upsert). A long query is silent until its first row, so `read_timeout` also ends a healthy one that takes longer. Keep PostgreSQL's own `statement_timeout` (milliseconds) shorter, as above: it stops the statement on the server and raises `57014`, with nothing stored, and `read_timeout` is left for a server that no longer answers. The limit applies to every statement on the pool, among them a migration's DDL and the wait of `with_advisory_lock` with `strategy = :block`, so give `migrate` a connection without it, or with a limit longer than its longest statement. `with_read_retry` does run its block again after a `read_timeout`, because you vouched that the block is safe to repeat; the first run may still be working on the server. LibPQ and Postgres.jl before 2.9 refuse the option.
+
+  The remaining case is a connection dropped with no bytes delivered at all — a silently broken network path rather than a server that announced itself. Nothing can see that without a round trip, so it surfaces on first use as a socket failure: the pool recovers as above and the statement raises. Bound how long a connection can sit in that state with the `max_lifetime` reaper, and how long a statement waits on it with `read_timeout`.
 - **Idle validation (`validate_after_idle`, MySQL):** MySQL's checkout probe is local: it sees a connection the driver already knows is closed, not one the server closed while it sat idle in the pool past its `wait_timeout` (8 hours by default, often less on a hosted server). So a MySQL pool pings a connection that sat idle longer than `validate_after_idle` seconds before handing it out (one COM_PING round trip). If the ping fails, the pool opens a new connection in that slot **before** your statement is sent, so the statement runs on the new one and nothing raises. A failed ping counts as no statement failure, and nothing is retried. A busy connection, one returned to the pool less than `validate_after_idle` seconds ago, is handed out without a ping. The default is 60 seconds; keep it below the server's `wait_timeout`, or set `0` to turn the ping off:
 
   ```yaml

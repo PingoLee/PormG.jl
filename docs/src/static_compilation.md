@@ -522,9 +522,10 @@ url = string("postgresql://", ENV["F1_DB_USER"], ":", ENV["F1_DB_PASSWORD"], "@"
 PormG.register_connection("f1", url; adapter = "PostgreSQL", postgres_driver = "Postgres", env = "prod")
 ```
 
-**Connection parameters.** A trimmed binary connects through four connection shapes: a host, port,
-user and database, with a password or none, and with an `sslmode` or none. PormG sets `options` itself.
-All four have run in a trimmed binary (#1599 layer 2): the workflow connects through each, the two without a
+**Connection parameters.** A trimmed binary connects through these connection shapes: a host, port,
+user and database, with a password or none, with an `sslmode` or none and, from Postgres.jl 2.9, with a
+`read_timeout` or none. PormG sets `options` itself.
+The four without a `read_timeout` have run in a trimmed binary (#1599 layer 2): the workflow connects through each, the two without a
 password as a role the server trusts on the fixture's database. The `sslmode` the workflow sets is `disable`, and
 its server has no TLS, so no TLS handshake has run in a trimmed binary yet (`require`, `verify-full`):
 
@@ -534,14 +535,16 @@ its server has no TLS, so no TLS handshake has run in a trimmed binary yet (`req
 | **no password** | run (CI) | run (CI), `sslmode=disable` only |
 
 Postgres.jl fills a missing password and `sslmode` from the `PGPASSWORD` and `PGSSLMODE` environment variables,
-so with either set the connection takes another of the four shapes. It fills the other parameters from their own
+so with either set the connection takes another of these shapes. It fills the other parameters from their own
 variables too (`PGAPPNAME`, `PGCONNECT_TIMEOUT`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGSSLCAPATH`,
-`PGGSSENCMODE`, `PGKRBSRVNAME`): with any of them set, the connection is outside the four shapes and a trimmed
+`PGGSSENCMODE`, `PGKRBSRVNAME`): with any of them set, the connection is outside these shapes and a trimmed
 binary fails at the connect.
 
 Any other parameter (`connect_timeout`, `application_name`, `sslrootcert`, `sslcert`, `sslkey`,
 `statement_timeout`, …) takes Postgres.jl's own connect, which a trimmed binary has no code for. The
-connect then fails with `PoolConnectError`, whose cause is a `MethodError`.
+connect then fails with `PoolConnectError`, whose cause is a `MethodError`. To set the server's `statement_timeout`
+beside a `read_timeout`, pass it in `options`, which stays inside these shapes:
+`?options=-c%20statement_timeout%3D30000&read_timeout=40`.
 
 **SCRAM authentication.** SCRAM-SHA-256, PostgreSQL's default password authentication, runs in SASLAuth
 through Base64's encode and decode pipes, which keep their stream in a field typed `IO`. A trimmed image

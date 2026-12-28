@@ -826,7 +826,7 @@ The column or expression an [`SQLOrder`](@ref) sorts by. A plain column needs no
 order by an expression.
 
 - `field`: a function or an `F` expression, such as `Max("points")` or `F("points") + F("grid")`; also a column name.
-- `label`: a name for the term, a `String`. With an expression, `ORDER BY` prints the expression and never the label.
+- `label`: a name for the term, a `String`. `order_by` needs one, and raises `QueryBuildError` without it. With an expression, `ORDER BY` prints the expression and never the label.
 
 `order_by` on MySQL refuses an expression that binds a value (`F("grid") * 2`), with `BackendCapabilityError`: give it a name in
 `values(...)` and order by that name.
@@ -899,6 +899,16 @@ function _normalize_order_orientation(orientation::AbstractString; context::Stri
   normalized in ("ASC", "DESC") || throw(QueryBuildError("$(context) orientation must be ASC or DESC, got $(repr(orientation))"))  # refusal-value-ok: an orientation keyword argument
   return normalized
 end
+# A direction that is no text (`orientation = :desc`) reaches the same refusal, not a `TypeError` from the keyword's
+# annotation. A `Symbol` is refused rather than read: one spelling per keyword, as `nulls` takes only a `Symbol`.
+_normalize_order_orientation(@nospecialize(orientation); context::String="ORDER BY")::String =
+  throw(QueryBuildError("$(context) orientation must be the text \"ASC\" or \"DESC\"; got a value of type $(typeof(orientation))"))
+
+# The `nulls` an `SQLOrder` holds. A `Symbol` is stored as given, and `_nulls_placement` refuses one that is neither
+# `:first` nor `:last`; any other type (`nulls = "last"`) is refused here, by its type.
+_order_nulls(nulls::Union{Symbol,Nothing}) = nulls
+_order_nulls(@nospecialize(nulls)) =
+  throw(QueryBuildError("SQLOrder `nulls` must be :first, :last or nothing; got a value of type $(typeof(nulls))"))
 
 # An ORDER BY term. Immutable since #540: it is a value a user constructs and hands in, not a build
 # product, and the one path that used to write into it — `last()`'s inversion — constructs the
@@ -912,8 +922,8 @@ A term for `order_by(...)`, and for a window's `order_by`, that says where NULLs
 
 - `field`: a column name (`"number"`, or a path such as `"driverid__number"`), a `CTE` or `Joined` reference, or an [`SQLField`](@ref) around an expression. In `order_by`, also a name given in
   `values(...)`; a window reads columns only. A leading `-` is refused: the direction goes in `orientation`.
-- `orientation`: `"ASC"` or `"DESC"`, in any case. Any other text raises `QueryBuildError`.
-- `nulls`: `:first` or `:last`. With `nothing`, `order_by` puts NULLs last ascending and first descending, on every engine. A
+- `orientation`: `"ASC"` or `"DESC"`, in any case. Anything else, a `Symbol` included, raises `QueryBuildError`.
+- `nulls`: `:first` or `:last`, as a `Symbol`; anything else raises `QueryBuildError`. With `nothing`, `order_by` puts NULLs last ascending and first descending, on every engine. A
   window's `order_by` follows each engine's own default instead. SQLite before 3.30 sorts an expression that binds a value with
   its own NULL placement, whatever `nulls` says.
 
@@ -949,7 +959,7 @@ struct SQLOrder <: SQLTypeOrder
   # Inner constructor: every construction path (keyword, positional) passes the orientation
   # whitelist (#77), so an injection-shaped direction never reaches the renderer — and since the
   # struct is immutable (#540), construction is the only time the slot is ever written.
-  SQLOrder(field, order, orientation, _as, nulls) = new(_order_field(field), order, _normalize_order_orientation(orientation), _as, nulls)
+  SQLOrder(field, order, orientation, _as, nulls) = new(_order_field(field), order, _normalize_order_orientation(orientation), _as, _order_nulls(nulls))
 end
 # `field` is untyped on purpose (#533): an unsupported value must reach `_order_field`'s typed
 # refusal, which names the supported spellings, rather than dying as a bare `MethodError` on this
@@ -958,8 +968,8 @@ end
 # #603: `orientation` and `_as` are keyword ANNOTATIONS, which do not convert — they raise
 # `TypeError`, outside `PormGError`. Widened here; `_normalize_order_orientation` already took an
 # `AbstractString`, and the struct's own slots convert on construction, so the inner constructor
-# needs no change.
-SQLOrder(field; order::Union{Integer,Nothing}=nothing, orientation::AbstractString="ASC", _as::Union{AbstractString,Nothing}=nothing, nulls::Union{Symbol,Nothing}=nothing) = SQLOrder(field, order, orientation, _as, nulls)
+# needs no change. `orientation` and `nulls` carry no annotation at all: the inner constructor refuses a value of another type.
+SQLOrder(field; order::Union{Integer,Nothing}=nothing, orientation="ASC", _as::Union{AbstractString,Nothing}=nothing, nulls=nothing) = SQLOrder(field, order, orientation, _as, nulls)
 # #509 — a CTE (#444) or joined-copy (#481) column inside an `SQLOrder`. Until this, the keyword
 # constructor above was the whole surface and its `field` union excluded both, so
 # `SQLOrder(CTE("ev", "seen"))` was a `MethodError` — which is why an `SQLOrder` entry in a window's
@@ -983,8 +993,7 @@ SQLOrder(field; order::Union{Integer,Nothing}=nothing, orientation::AbstractStri
 # to silently pick a winner when the two spellings disagree — first-match precedence, which is the
 # exact defect class #492/#509 exist to remove. One direction, one slot.
 function SQLOrder(field::Union{SQLTypeCTE,SQLTypeJoined}; order::Union{Integer,Nothing}=nothing,
-                  orientation::AbstractString="ASC", _as::Union{AbstractString,Nothing}=nothing,
-                  nulls::Union{Symbol,Nothing}=nothing)
+                  orientation="ASC", _as::Union{AbstractString,Nothing}=nothing, nulls=nothing)
   _reject_handle_desc_in_sqlorder(field)
   return SQLOrder(_order_field(field), order, orientation, _as, nulls)
 end

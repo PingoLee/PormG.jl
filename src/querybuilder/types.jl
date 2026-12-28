@@ -586,6 +586,16 @@ _with_how(row::ModelJoin, how::String)::ModelJoin =
   outer::Bool = false
 end
 
+# #2042: what a relation path (`raceid__circuitid`) resolved to in this build, so the next column behind it looks
+# up only its last segment: the alias its row survived dedup under, the model it reaches, and the reaches its hops
+# recorded (`nothing` when no hop records one: a path of to-one forward hops). `_reach_again!` notes the new reach
+# on each of those, as the walk would. Held by the `relation_joins` memo (`memos.jl`).
+struct RelationJoin
+  alias::String
+  model::Models.ModelType
+  reaches::Union{Nothing,Vector{JoinReach}}
+end
+
 #
 # SQLTypeArrays Objects
 #
@@ -2099,6 +2109,8 @@ end
   # re-derives everything it needs from the filter expression it is handed. It was a `Set` wearing a
   # `Dict`'s allocation, so it is spelled as one now. Reach it through `memo_json_lookup` (`memos.jl`).
   json_lookup_paths::Union{Nothing,Set{MemoKey}} = nothing
+  # #2042: what each relation path (its segments joined by `_relation_name`) resolved to, through `memo_relation` (`memos.jl`) only.
+  relation_joins::Union{Nothing,Dict{MemoKey,RelationJoin}} = nothing
   # #564 — the canonical kind each PROJECTION evaluates to, keyed by the RESULT-ROW column name
   # (`_projection_output_name`, the same expression `_query_select` renders the `AS` alias from, so
   # this key and the one the driver hands back agree by construction rather than by coincidence).

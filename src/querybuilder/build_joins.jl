@@ -623,7 +623,17 @@ function _forward_target_not_unique(field::PormGField, target::PormGModel)::Bool
   pk === nothing && return false
   name = String(pk)
   haskey(target.fields, name) || return false
+  _is_sole_primary_key(target, name) && return false   # nearly every ForeignKey, answered without the sets below (#2042)
   return !_covers_unique_key(target, Set([name]))
+end
+function _is_sole_primary_key(target::PormGModel, name::String)::Bool
+  found = false
+  for (n, f) in target.fields
+    (hasfield(typeof(f), :primary_key) && getfield(f, :primary_key) === true) || continue
+    n == name || return false
+    found = true
+  end
+  return found
 end
 
 # #1002: a reverse hop's child key is unique for a OneToOne, a ForeignKey declared `unique = true`, or
@@ -726,14 +736,46 @@ function _record_join_reach!(instruct::SQLInstruction, alias::String, key::Strin
                                cjoin_on = intro === :cjoin_on, ordered = intro === :order_by,
                                link = link, outer_column = outer_column, outer = instruct.scope.outer)
   else
-    existing.declared |= declares
     existing.repeats |= repeats
-    existing.cjoin_on |= intro === :cjoin_on
-    existing.ordered |= intro === :order_by
-    existing.outer |= instruct.scope.outer
-    (existing.introducer === :none && !declares) && (existing.introducer = intro)
+    _reach_again!(instruct, existing)
   end
   return nothing
+end
+
+# A hop that was reached before is reached again, from the scope rendering now.
+function _reach_again!(instruct::SQLInstruction, existing::JoinReach)::Nothing
+  intro = instruct.scope.introducer
+  declares = intro === :projection || intro === :join_path
+  existing.declared |= declares
+  existing.cjoin_on |= intro === :cjoin_on
+  existing.ordered |= intro === :order_by
+  existing.outer |= instruct.scope.outer
+  (existing.introducer === :none && !declares) && (existing.introducer = intro)
+  return nothing
+end
+
+# The path of a relation as the memo's name for it (#2042): every segment but the column. The segments are kept apart by a
+# control character, which no identifier holds, not by the path's own `__`: a CTE may be NAMED `ev__mentorid`, and joined with
+# `__` its columns would share an entry with those of the CTE `ev`'s own `mentorid`, and be read from its table. "" when there
+# is no relation, or the caller's text holds that character: such a path has no entry, and the walk refuses it.
+function _relation_name(field::Vector{String})::String
+  n = length(field) - 1
+  (n < 1 || any(segment -> '\x1f' in segment, field)) && return ""
+  name = field[1]
+  for i in 2:n
+    name = string(name, "\x1f", field[i])
+  end
+  return name
+end
+
+# `reaches` with the record of the hop just joined under `alias`, when that hop has one: the condition `_finish_hop!` records
+# it on, and always for a ManyToMany hop (`many_to_many`).
+function _with_reach(reaches::Union{Nothing,Vector{JoinReach}}, instruct::SQLInstruction, alias::String, many_to_many::Bool,
+                     kind::Symbol, row::JoinRow)::Union{Nothing,Vector{JoinReach}}
+  (many_to_many || kind === :reverse || (kind === :forward && _to_many(row))) || return reaches
+  record = (instruct.join_reaches::Dict{String,JoinReach})[alias]
+  reaches === nothing && return JoinReach[record]
+  return push!(reaches, record)
 end
 
 # #1002: an `on()` / `cjoin` path, or a projected path a terminal cleared, declares every hop along it:
@@ -833,6 +875,25 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
   # has its own backstop, worded with the `CTE(...)` spelling the caller wrote.
   !cte && length(field) < 2 && throw(QueryBuildError(
     "Invalid field path: $(join(field, "__")) is not a join path — a join needs a relation and a column after it."))
+  # #2042: a column behind a relation this build already joined looks up only its last segment. Without this a list page
+  # resolved the same path, and built rows for dedup to drop, once per column, filter and order term.
+  full_path = join(field, "__")
+  column = field[end]
+  relation_path = _relation_name(field)
+  relation_key = memo_key(cte ? :cte : :base, relation_path)
+  known = memo_relation(instruct, relation_key)
+  if known !== nothing
+    known_field = get(known.model.fields, column, nothing)
+    # Any other name is walked again, for the refusal that names it.
+    if known_field !== nothing
+      if known.reaches !== nothing
+        for r in known.reaches
+          _reach_again!(instruct, r)
+        end
+      end
+      return _joined_column(instruct, known.alias, known.model, column, known_field, full_path, cte)
+    end
+  end
   vector = copy(field)
   # #68 narrowed this from `Union{String, PormGModel, Nothing}`: every arm stores a resolved model
   # (#388 made the String member unreachable and asked for the narrowing in a change that runs the
@@ -853,6 +914,7 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
   # never consulted. Long-standing behavior; #68 preserves it rather than fixing it in passing.
   inserted = false
   hop_reach = nothing   # #1002: what the hop is, for `_finish_hop!`; a CTE hop leaves it `nothing`
+  reaches::Union{Nothing,Vector{JoinReach}} = nothing   # #2042: what the path's hops recorded, for the memo
 
   # #27: a non-terminal JSON base field is a value extraction (`payload__key`, `payload__0__name`),
   # not a join hop. Fire before the CTE/FK cascade — otherwise `payload` enters the forward-FK
@@ -1118,7 +1180,8 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
   # type and predicates, and `track_path = !cte` is what stopped `_insert_join` claiming the CTE
   # name in `row_path` — the three symptoms of that issue, all unrepresentable now.
   inserted || ((tb_alias, row_join) = _finish_hop!(instruct, row_join, join_path; cte = cte, reach = hop_reach))
-  
+  reaches = _with_reach(reaches, instruct, tb_alias, inserted, hop_reach === nothing ? :none : hop_reach[1], row_join)
+
   vector = vector[2:end]  
 
   @pormg_debug false
@@ -1201,6 +1264,7 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
 
     @pormg_debug false   
     inserted || ((tb_alias, row_join) = _finish_hop!(instruct, row_join, join_path; cte = cte, reach = hop_reach))
+    reaches = _with_reach(reaches, instruct, tb_alias, inserted, hop_reach === nothing ? :none : hop_reach[1], row_join)
 
     # Every arm consumes exactly ONE segment per iteration. The reverse arm used to advance in-arm
     # and set a `_reverse_advanced` flag that made this line skip — a no-op pair, since the two
@@ -1216,18 +1280,27 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
 
   # println("$(join(field, "__"))")
   # functions must be processed here
+  # #2042: the whole path resolved, so the next column behind it starts here.
+  (foreign_table_name isa Models.ModelType && !isempty(relation_path)) &&
+    memo_relation!(instruct, relation_key, RelationJoin(tb_alias, foreign_table_name, reaches))
+  return _joined_column(instruct, tb_alias, foreign_table_name, column, last_field, full_path, cte)
+end
+
+# The column a join path ends at, on the join its relation resolved to: the end of `_build_row_join`'s walk, and all of
+# it for a path whose relation this build already joined (#2042).
+function _joined_column(instruct::SQLInstruction, tb_alias::String, model::PormGModel, column::String,
+                        last_field::Union{Nothing, Models.AnyField}, full_path::String, cte::Bool)::String
   # `memo_field!` is typed on `PormGField` (#474/#478), so a `nothing` here would raise a MethodError
   # BEFORE `_solve_field` below could report the real problem — which is the whole point of letting
   # the lookups above fall through. Guarding the write is what makes that fall-through reach the
   # typed error. Nothing depends on the entry existing: every reader tolerates a miss.
   # #474: namespaced for a CTE-rooted path — same argument as `row_path` and `instruct.cache`.
-  last_field !== nothing && memo_field!(instruct, memo_key(cte ? :cte : :base, join(field, "__")), last_field)
+  last_field !== nothing && memo_field!(instruct, memo_key(cte ? :cte : :base, full_path), last_field)
   # Read here, where the one reader is, rather than on entry (#28): the JSON and array gates above
   # return without it, so a model built by `Models.Model(...)` and never registered through
   # `set_models` — no `_module` — can still take a key path or an index.
   foreing_table_module = instruct.object.model._module::Module
   # #1134: `path` so a last segment that is a relation is refused quoting the path the caller wrote.
-  return _column_sql(instruct, tb_alias, _solve_field(vector[end], foreing_table_module, foreign_table_name, instruct;
-                                                      path = join(field, "__")))   # #985
+  return _column_sql(instruct, tb_alias, _solve_field(column, foreing_table_module, model, instruct; path = full_path))   # #985
   
 end

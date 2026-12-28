@@ -1,11 +1,12 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # Per-build memo access (#478)
 #
-# `InstructionObject` carries three memos, all keyed by `MemoKey` (`types.jl`):
+# `InstructionObject` carries four memos, all keyed by `MemoKey` (`types.jl`):
 #
 #   cache             a resolved projection, by output name
 #   tab_field_cache   the terminal field a path resolved to
 #   json_lookup_paths the membership set of resolved JSON-lookup paths (#27)
+#   relation_joins    the join a relation path resolved to (#2042)
 #
 # #474 gave them a typed key and stopped there. The ACCESS PATTERN was the remaining debt: ~40 call
 # sites built their own key inline — in one of four spellings, plus 15 bare `(:base, x)` tuple
@@ -100,7 +101,7 @@ memo_key(ns::Symbol, name::AbstractString)::MemoKey = (ns, String(name))
 # have broken #478's neutrality claim.
 
 # #1593: each memo is `nothing` until its first write, so a build that never memoizes (a `count()`, an
-# `exists()`) allocates none of the three. A reader answers the miss for an unset memo; a writer
+# `exists()`) allocates none of them. A reader answers the miss for an unset memo; a writer
 # allocates it, unsized. The `sizehint!(…, 12)` the two dicts had allocated a 32-slot table up front
 # (976 bytes on Julia 1.13, against 80 for an empty `Dict`, which allocates its table on first insert),
 # and most builds hold a handful of keys.
@@ -140,5 +141,18 @@ function memo_json_lookup!(instruc::SQLInstruction, key::MemoKey)::Nothing
   memo = instruc.json_lookup_paths
   memo === nothing && (memo = instruc.json_lookup_paths = Set{MemoKey}())
   push!(memo, key)
+  return nothing
+end
+
+# #2042: the join a relation path resolved to, keyed by the path's segments as the caller spelled them
+# (`_relation_name`; `status` and `status_id` are two entries for one row). Only `_build_row_join` writes it, after a whole path resolved: a path that was refused has no
+# entry, so it is walked, and refused, again.
+memo_relation(instruc::SQLInstruction, key::MemoKey)::Union{Nothing,RelationJoin} =
+  (memo = instruc.relation_joins; memo === nothing ? nothing : get(memo, key, nothing))
+
+function memo_relation!(instruc::SQLInstruction, key::MemoKey, join::RelationJoin)::Nothing
+  memo = instruc.relation_joins
+  memo === nothing && (memo = instruc.relation_joins = Dict{MemoKey,RelationJoin}())
+  memo[key] = join
   return nothing
 end

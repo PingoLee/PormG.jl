@@ -734,7 +734,7 @@ M.Result.objects.filter(Qor(F("points") == F("grid"), F("points") == F("position
 
 ### Correlated EXISTS
 
-Use `Exists(subquery)` with `OuterRef("field")` when the child query must compare against the current row of the outer query. PormG renders the child query as `EXISTS (SELECT 1 ... LIMIT 1)` and keeps child filter values parameterized.
+Use `Exists(subquery)` with `OuterRef("field")` when the child query must compare against the current row of the outer query. PormG renders the child query as `EXISTS (SELECT 1 ... LIMIT 1)` and keeps child filter values parameterized. The child's `values()` is left out unless it decides which rows there are: with an aggregate, or a column across a join that can drop rows, it is kept.
 
 ```julia
 using PormG: Exists, OuterRef, Qor
@@ -1137,7 +1137,7 @@ M.Driver.objects.latest("dob")     # youngest driver
 
 ## Counting
 
-`count()` is a terminal that returns a scalar `Int` for the current query (filters included). It has four forms:
+`count()` is a terminal that returns a scalar `Int` for the current query (filters included). Its forms:
 
 ```julia
 # Total rows
@@ -1150,7 +1150,10 @@ M.Driver.objects.count(distinct=true)
 # Across a to-many filter, each matching driver counts once (110 drivers with a pole, not their 1136 poles)
 M.Driver.objects.filter("result__grid" => 1).distinct().count()
 
-# Non-null values of one column
+# A related column in values(): the rows .list() returns, one per result
+M.Driver.objects.values("driverid", "result__points").count()
+
+# Non-null values of one column, over the matching rows: a values() projection is ignored
 M.Driver.objects.count("nationality")                    # SELECT COUNT("nationality")
 
 # Distinct values of one column (e.g. "how many nationalities are represented?")

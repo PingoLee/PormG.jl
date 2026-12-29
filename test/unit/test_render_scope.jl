@@ -227,10 +227,11 @@ const RSCOPE_CURRENT_CONTEXT = r"\.current_context\b|(get|set)(field|property)!?
 # `select_nodes.jl`, `filter_nodes.jl`, `filter_operators.jl`, `ctes.jl`, `build_joins.jl`,
 # `join_conditions.jl`, …) hold none.
 const RSCOPE_SET_CONTEXT_ALLOWED = Dict(
-    # query() of a top-level statement (`:cte` first: WITH prints first), count(), exists().
+    # query() of a top-level statement (`:cte` first: WITH prints first), and the one build count() and exists() share
+    # (`_terminal_build`, #2061).
     "src/querybuilder/execution_read.jl" => Dict(
         "!is_subquery && set_context!(parameters, :cte)" => 1,
-        "set_context!(parameters, :cte)" => 2),
+        "set_context!(parameters, :cte)" => 1),
     # MySQL's `create` read-back (#1266): its own one-statement SELECT, keyed on the inserted row.
     "src/querybuilder/engine_facts.jl" => Dict(
         "set_context!(params, :where)" => 1),

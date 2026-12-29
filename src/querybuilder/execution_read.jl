@@ -919,6 +919,176 @@ _projection_shapes_rows(object::SQLObjectQuery; distinct::Bool, clear_degenerate
   !isempty(object.values) && !(clear_degenerate && _degenerate_aggregate(object)) &&
   (distinct || _contains_agg(object.values) || _filters_name_alias(object))
 
+# #2061: the third way a projection decides the rows: it reaches a join. `values("driverid", "result__points")` returns a
+# row per result and, over an INNER join, no row for a driver without one, but clearing the projection cleared the join
+# with it, so `count()` answered 861 drivers where `list()` returned 26,759 rows. Django keeps such a join in `count()`,
+# `exists()` and `Exists(…)`.
+#
+# Asked of two builds rather than of the paths: the one `list()` makes, with the entries of the projection that can join
+# (`_joining_values`), and the one without them. So a join a `Case`, a window, a CTE or an `OuterRef` reaches is seen
+# whatever its spelling. The entries are kept only when `list()`'s build joins something that can change the rows
+# (`_changes_rows`) and that the other does not already join, for a filter on the same path say (`_any_new_join`). Every
+# other statement stays the one it was, and an entry of the table's own columns is never printed.
+#
+# A projection of the table's own columns costs nothing here; any other is built twice, and raises what `list()` raises for
+# it (#1100's rule). A join only `order_by()` reaches is not asked about: both builds drop the ordering, as Django's
+# `count()` does.
+function _any_new_join(listed::InstructionObject, cleared::InstructionObject, repeats::Bool)::Bool
+  # Beside a RIGHT or FULL join the order of the joins decides the rows too: an INNER one printed before it drops no
+  # unmatched row, printed after it drops them all.
+  _outer_rows(listed) && return !_joins_alike(listed, cleared)
+  for row in listed.row_join
+    _changes_rows(row, repeats, _leaves_a_model(row, listed)) && !_joins_same(row, listed, cleared) && return true
+  end
+  return false
+end
+function _any_join_matters(listed::InstructionObject, repeats::Bool)::Bool
+  for row in listed.row_join
+    _changes_rows(row, repeats, _leaves_a_model(row, listed)) && return true
+  end
+  return false
+end
+# Does the statement have a RIGHT or FULL join, whose unmatched rows have no base row?
+function _outer_rows(instruction::InstructionObject)::Bool
+  for r in instruction.row_join
+    r isa CrossJoin || _join_how(r) == "INNER" || _join_how(r) == "LEFT" || return true
+  end
+  return false
+end
+function _joins_alike(x::InstructionObject, y::InstructionObject)::Bool
+  length(x.row_join) == length(y.row_join) || return false
+  for i in eachindex(x.row_join)
+    _same_join(x.row_join[i], x, y.row_join[i], y) || return false
+  end
+  return true
+end
+# Is the source side of the join the rows of a model that are there? The base table's, or a model's joined INNER. Out of a
+# CTE, below a LEFT join, or in a statement with a RIGHT or FULL one, its key can be NULL.
+function _leaves_a_model(@nospecialize(row::JoinRow), instruction::InstructionObject)::Bool
+  _outer_rows(instruction) && return false
+  alias = _join_alias_a(row)
+  alias == instruction.alias && return true
+  parent = _joined_as(instruction, alias)
+  return parent isa ModelJoin && parent.how == "INNER"
+end
+
+# The entries of `values()` that can join: every one that is not provably made of the table's own columns. When one reads
+# another by its name (a `When` condition over an alias), all of them, since the name resolves in the projection. An
+# aggregate is `_projection_shapes_rows`'s.
+#
+# In an `Exists(…)`, `enclosing` is the query around it, and an entry is left out, as before #2061, when printing it would
+# change or refuse that query: an `OuterRef` across a relation joins the relation there, whose rows it could drop, and any
+# `OuterRef` in a grouped one has to be grouped by (#194).
+function _joining_values(object::SQLObjectQuery, enclosing::Union{Nothing,SQLObjectQuery} = nothing)::Vector{ProjectionNode}
+  out = ProjectionNode[]
+  (isempty(object.values) || _contains_agg(object.values)) && return out
+  outside = false
+  for v in object.values
+    stays = enclosing === nothing || !_any_leaf(v, _ChangesOutside(enclosing, _contains_agg(enclosing.values)))
+    stays || (outside = true)
+    stays && _any_leaf(v, _MayJoin(object)) && push!(out, v)
+  end
+  _any_leaf(out, _ReadsAnEntry(object)) || return out
+  return outside ? ProjectionNode[] : object.values
+end
+
+# Asked of each leaf of a projected entry. A path that crosses a relation or names a CTE's column joins; so may any leaf not
+# listed here, a subquery above all, whose `OuterRef` is a path of this query.
+struct _MayJoin
+  object::SQLObjectQuery
+end
+function (may::_MayJoin)(@nospecialize(leaf))::Bool
+  leaf isa String && return _path_joins(may.object, leaf)
+  return !(leaf isa Union{Nothing,Missing,Number,Symbol,Function,Dates.AbstractTime,UUIDs.UUID,OuterRefObject})
+end
+function _path_joins(object::SQLObjectQuery, path::String)::Bool
+  occursin("__", path) || return false
+  path = String(lstrip(path, '-'))
+  for name in keys(object.ctes)
+    startswith(path, name * "__") && return true
+  end
+  return !isempty(_relation_prefix(object, path))
+end
+struct _ChangesOutside
+  enclosing::SQLObjectQuery
+  grouped::Bool
+end
+(out::_ChangesOutside)(@nospecialize(leaf))::Bool =
+  leaf isa OuterRefObject && (out.grouped || !isempty(_relation_prefix(out.enclosing, leaf.field_name)))
+# The filter path's own test of an alias (`_alias_filter_key`): a name without `__` that is no model field. A literal of the same
+# text answers `true` as well, which only keeps entries that change nothing.
+struct _ReadsAnEntry
+  object::SQLObjectQuery
+end
+function (reads::_ReadsAnEntry)(@nospecialize(leaf))::Bool
+  leaf isa String || return false
+  name = String(first(split(leaf, "__@")))
+  (occursin("__", name) || haskey(reads.object.model.fields, name)) && return false
+  for v in reads.object.values
+    v isa SQLField && _projection_output_name(v) == name && return true
+  end
+  return false
+end
+
+# Does `hit` answer `true` for a leaf of `x`? The containers are the nodes `_contains_agg` walks and their keyword values (a
+# window's `default`), in its shape (#1599 layer 4); anything else is a leaf, so a node this does not know is asked about.
+@noinline function _any_leaf(@nospecialize(x), hit::F, depth::Int = 0)::Bool where {F}
+  depth > 32 && return hit(x)::Bool
+  x isa AbstractVector && return _any_in_vector(_any_leaf, x, hit, depth + 1)
+  if x isa WindowFunction
+    return _any_leaf(x.column, hit, depth + 1) || _any_leaf(x.over.partition_by, hit, depth + 1) ||
+           _any_leaf(x.over.order_by, hit, depth + 1) || _any_kwarg(x.kwargs, hit, depth + 1)
+  end
+  x isa FObject && return _any_leaf(x.column, hit, depth + 1) || _any_kwarg(x.kwargs, hit, depth + 1)
+  x isa FExpression && return _any_leaf(x.field_name, hit, depth + 1) || _any_leaf(x.column, hit, depth + 1) ||
+                              _any_leaf(x.operand, hit, depth + 1)
+  x isa Union{SQLField,SQLOrder} && return _any_leaf(x.field, hit, depth + 1)
+  x isa SQLText && return _any_leaf(x.field, hit, depth + 1)
+  x isa OperObject && return _any_leaf(_oper_column(x), hit, depth + 1) || _any_leaf(x.values, hit, depth + 1)
+  x isa Union{QObject,QorObject} && return _any_leaf(_q_nodes(x), hit, depth + 1)
+  return hit(x)::Bool
+end
+function _any_kwarg(kwargs::Dict{String,Any}, hit::F, depth::Int)::Bool where {F}
+  for v in values(kwargs)
+    _any_leaf(v, hit, depth) && return true
+  end
+  return false
+end
+
+# Is `row`, a join of `from`, also joined by `other`, the same way and off the same parent? The two builds number their
+# aliases apart, so a row is known by its tables, its keys and its type, up to the base table.
+function _joins_same(@nospecialize(row::JoinRow), from::InstructionObject, other::InstructionObject)::Bool
+  for r in other.row_join
+    _same_join(row, from, r, other) && return true
+  end
+  return false
+end
+@noinline function _same_join(@nospecialize(x::JoinRow), from::InstructionObject, @nospecialize(y::JoinRow), other::InstructionObject)::Bool
+  _join_b(x) == _join_b(y) || return false
+  (x isa CrossJoin || y isa CrossJoin) && return x isa CrossJoin && y isa CrossJoin
+  _join_how(x) == _join_how(y) || return false
+  if x isa ModelJoin && y isa ModelJoin
+    (x.key_a == y.key_a && x.key_b == y.key_b && length(x.on_conditions) == length(y.on_conditions)) || return false
+  elseif x isa CteJoin && y isa CteJoin
+    (x.key_a == y.key_a && x.key_b == y.key_b) || return false
+  elseif x isa AnchorlessJoin && y isa AnchorlessJoin
+    return x.alias_b == y.alias_b
+  else
+    return false
+  end
+  a, b = _join_alias_a(x), _join_alias_a(y)
+  (a == from.alias || b == other.alias) && return a == from.alias && b == other.alias
+  px, py = _joined_as(from, a), _joined_as(other, b)
+  (px === nothing || py === nothing) && return false
+  return _same_join(px, from, py, other)
+end
+function _joined_as(instruction::InstructionObject, alias::String)::Union{Nothing,JoinRow}
+  for r in instruction.row_join
+    _join_alias_b(r) == alias && return r
+  end
+  return nothing
+end
+
 # #1082: does any filter name a projection by its output name? Asked of the declaration, before the
 # build, with the filter path's own two tests:
 # - a plain key that names no model field (`_alias_filter_key`): an alias, or an unknown name. An alias
@@ -1055,6 +1225,46 @@ function _refuse_sliced(object::SQLObject, terminal::AbstractString, why::Abstra
     "Call it on the query before slicing it, or clear the slice with limit(nothing).offset(0) first."))
 end
 
+# The build `count()` and `exists()` print from, and whether its projection is printed. `shapes` is
+# `_projection_shapes_rows`'s answer: the whole projection is kept. Otherwise it is cleared, but for the entries that reach
+# a join the statement needs and lacks (#2061, `_joining_values`). `joins = false` never asks (`_exists`).
+function _terminal_plan(oq::SQLObjectHandler, connection, table_alias::Union{Nothing,SQLTableAlias}, shapes::Bool, joins::Bool;
+                        repeats::Bool, semi_join::Bool, distinct_rows::Bool)
+  shapes && return (_terminal_build(oq, connection, table_alias, oq.object.values; semi_join = semi_join, distinct_rows = distinct_rows)..., true)
+  joining = joins ? _joining_values(oq.object) : ProjectionNode[]
+  isempty(joining) &&
+    return (_terminal_build(oq, connection, table_alias, joining; semi_join = semi_join, distinct_rows = distinct_rows)..., false)
+  # Its own alias counter, so the other build numbers the caller's as it always did.
+  listed = _terminal_build(oq, connection, deepcopy(table_alias), joining; semi_join = semi_join, distinct_rows = distinct_rows)
+  # `list()`'s own build passed the cardinality check, so the same query without its projection is not asked again: a filter
+  # through a link table and a projection through the many-to-many share one join, which only the projection declares (#1002).
+  cleared = _terminal_build(oq, connection, table_alias, ProjectionNode[]; semi_join = semi_join, distinct_rows = true)
+  return _any_new_join(listed.instruction, cleared.instruction, repeats) ? (listed..., true) : (cleared..., false)
+end
+# One build of the caller's query with `values` for a projection. #1002: a projection left out still declares the joins it
+# reaches, and `exists()` is a semi-join unless an OFFSET counts the rows.
+function _terminal_build(oq::SQLObjectHandler, connection, table_alias::Union{Nothing,SQLTableAlias}, values::Vector{ProjectionNode};
+                         semi_join::Bool, distinct_rows::Bool)
+  q = _terminal_copy(oq)   # #1624: its own changes (order, values) stay off the caller's handler
+  q.object.values = values
+  _keeps_order(q.object, !isempty(values)) || (q.object.order = []) # clear order_by
+
+  # Create shared table alias and parameters BEFORE building CTEs
+  # so CTE parameters are numbered first (critical for positional backends).
+  alias = table_alias === nothing ? SQLTbAlias() : table_alias
+  parameters = get_parameter(connection)
+
+  # Build WITH clause first — CTE params land in :cte bucket before main params.
+  set_context!(parameters, :cte)
+  with_clause, cte_state = build_cte_clause(q.object.ctes, connection, parameters, alias)
+
+  # Main query continues from where CTE numbering left off.
+  instruction = build(q.object, table_alias = alias, connection = connection, parameters = parameters,
+                      cte_state = cte_state, semi_join = semi_join, distinct_rows = distinct_rows,
+                      declared_paths = isempty(values) ? _projected_paths(oq.object.values) : String[])::InstructionObject
+  return (q = q, parameters = parameters, with_clause = with_clause, instruction = instruction)
+end
+
 function _count(oq::SQLObjectHandler; column::Union{Nothing, AbstractString} = nothing, distinct::Bool = false,
                   table_alias::Union{Nothing, SQLTableAlias} = nothing, show_query::Symbol = :execute)
   if oq.object.prefetch !== nothing && column === nothing && !distinct && show_query === :execute   # #2045
@@ -1086,28 +1296,13 @@ function _count(oq::SQLObjectHandler; column::Union{Nothing, AbstractString} = n
     # reassigns what it captures, which would box it (#1693).
     let table_alias = table_alias
   
-      q = _terminal_copy(oq)   # #1624: its own changes (order, values) stay off the caller's handler
       # #1066: the projection is kept when it decides which rows `list()` returns — see
-      # `_projection_shapes_rows`. Otherwise it is cleared, and a plain `values(...)` counts as before.
-      is_distinct = distinct || q.object.distinct
-      keep_values = _projection_shapes_rows(q.object; distinct = is_distinct, clear_degenerate = false)
-      _keeps_order(q.object, keep_values) || (q.object.order = []) # clear order_by
-      keep_values || (q.object.values = ProjectionNode[])
-
-      # Create shared table alias and parameters BEFORE building CTEs
-      # so CTE parameters are numbered first (critical for positional backends).
-      table_alias === nothing && (table_alias = SQLTbAlias())
-      parameters = get_parameter(connection)
-
-      # Build WITH clause first — CTE params land in :cte bucket before main params.
-      set_context!(parameters, :cte)
-      with_clause, cte_state = build_cte_clause(q.object.ctes, connection, parameters, table_alias)
-
-      # Main query continues from where CTE numbering left off. #1002: `count()` counts the rows `list()`
-      # returns, so a projection cleared above still declares the joins it reaches.
-      instruction = build(q.object, table_alias=table_alias, connection=connection, parameters=parameters,
-                          cte_state = cte_state, distinct_rows = is_distinct,
-                          declared_paths = keep_values ? String[] : _projected_paths(oq.object.values))
+      # `_projection_shapes_rows`, and `_terminal_plan` for the joins it reaches (#2061). Otherwise it is
+      # cleared, and a plain `values(...)` counts as before.
+      is_distinct = distinct || oq.object.distinct
+      shapes = _projection_shapes_rows(oq.object; distinct = is_distinct, clear_degenerate = false)
+      q, parameters, with_clause, instruction, keep_values = _terminal_plan(oq, connection, table_alias, shapes, true;
+        repeats = true, semi_join = false, distinct_rows = is_distinct)
       _refuse_constant_terminal(instruction, keep_values, "count()")
   
       # Quote table name and alias to prevent SQL injection
@@ -1272,38 +1467,28 @@ _fetch_row_count_on(params, settings, sql::String) = fetch(settings, sql; params
 # typed read does (`_typed_read_owned`): a closure that returned either had the union of the inspection
 # shapes and `Bool` as its type. Both bodies build the same statement, in the same order, so a build-time
 # refusal is raised as before, and `show_query` folds away under `@constprop` for the plain call.
-Base.@constprop :aggressive function _exists(oq::SQLObjectHandler; table_alias::Union{Nothing, SQLTableAlias} = nothing, show_query::Symbol = :execute)
+#
+# `projection_joins = false` (#2061) asks about the matched rows whatever joins `values()` reaches: `delete()` deletes every
+# matched row and ignores the projection, so its probe must not answer "none" because a projected join dropped them.
+Base.@constprop :aggressive function _exists(oq::SQLObjectHandler; table_alias::Union{Nothing, SQLTableAlias} = nothing, show_query::Symbol = :execute,
+                                             projection_joins::Bool = true)
   show_query !== :execute && return _exists_show(oq, table_alias, show_query)
   if oq.object.prefetch !== nothing   # #2045
     loaded = _loaded_relation(oq.object)
     loaded === nothing || return !isempty(loaded.rows)
   end
-  return _exists_run(oq, table_alias)
+  return _exists_run(oq, table_alias, projection_joins)
 end
 
 # The statement `exists()` sends: the handler's own copy, its probe projection, `LIMIT 1` and the offset.
-function _exists_statement(oq::SQLObjectHandler, connection, table_alias::Union{Nothing, SQLTableAlias})
-  q = _terminal_copy(oq)   # #1624: its own changes (order, values) stay off the caller's handler
-  # #1066: a kept projection is probed as `list()` would run it — see `_projection_shapes_rows`.
-  keep_values = _projection_shapes_rows(q.object; distinct = q.object.distinct && q.object.offset > 0, clear_degenerate = false)
-  _keeps_order(q.object, keep_values) || (q.object.order = []) # clear order_by
-  keep_values || (q.object.values = ProjectionNode[])
-
-  # Create shared table alias and parameters BEFORE building CTEs
-  # so CTE parameters are numbered first (critical for positional backends).
-  table_alias === nothing && (table_alias = SQLTbAlias())
-  parameters = get_parameter(connection)
-
-  # Build WITH clause first — CTE params land in :cte bucket before main params.
-  set_context!(parameters, :cte)
-  with_clause, cte_state = build_cte_clause(q.object.ctes, connection, parameters, table_alias)
-
-  # Main query continues from where CTE numbering left off. #1002: `exists()` is a semi-join unless an
-  # OFFSET counts the rows; then it answers for the rows `list()` returns, whose cleared projection
-  # still declares its joins.
-  instruction = build(q.object, table_alias=table_alias, connection=connection, parameters=parameters,
-                      cte_state = cte_state, semi_join = q.object.offset <= 0,
-                      declared_paths = keep_values ? String[] : _projected_paths(oq.object.values))
+function _exists_statement(oq::SQLObjectHandler, connection, table_alias::Union{Nothing, SQLTableAlias}, projection_joins::Bool)
+  # #1066: a kept projection is probed as `list()` would run it — see `_projection_shapes_rows`, and
+  # `_terminal_plan` for the joins it reaches (#2061). A repeated row cannot change the answer unless an OFFSET
+  # counts it, so without one only a join that can drop rows is asked about.
+  semi_join = oq.object.offset <= 0
+  shapes = _projection_shapes_rows(oq.object; distinct = oq.object.distinct && !semi_join, clear_degenerate = false)
+  q, parameters, with_clause, instruction, keep_values = _terminal_plan(oq, connection, table_alias, shapes, projection_joins;
+    repeats = !semi_join, semi_join = semi_join, distinct_rows = false)
   _refuse_constant_terminal(instruction, keep_values, "exists()")
   # `LIMIT 1` is this query's own shape, not a user value, so it stays literal; the OFFSET the
   # caller set binds (#46). A non-positive offset was always dropped here, and still is.
@@ -1333,7 +1518,7 @@ end
 function _exists_show(oq::SQLObjectHandler, table_alias::Union{Nothing, SQLTableAlias}, show_query::Symbol)
   try
     return _with_connection(oq) do settings, connection, conn_key
-      st = _exists_statement(oq, connection, table_alias)
+      st = _exists_statement(oq, connection, table_alias, true)
       return _show_query_result(show_query, st.sql, st.instruction.connection, st.model_name, :select;
                                 parameters=st.instruction.parameters)
     end
@@ -1343,10 +1528,10 @@ function _exists_show(oq::SQLObjectHandler, table_alias::Union{Nothing, SQLTable
   end
 end
 
-function _exists_run(oq::SQLObjectHandler, table_alias::Union{Nothing, SQLTableAlias})::Bool
+function _exists_run(oq::SQLObjectHandler, table_alias::Union{Nothing, SQLTableAlias}, projection_joins::Bool)::Bool
   try
     return _with_connection(oq) do settings, connection, conn_key
-      st = _exists_statement(oq, connection, table_alias)
+      st = _exists_statement(oq, connection, table_alias, projection_joins)
       @pormg_debug false
       n = _fetch_row_count(settings, st.sql, st.instruction.parameters)   # #1599 layer 7: counted where the result is concrete
       @pormg_debug false

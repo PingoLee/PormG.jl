@@ -382,6 +382,11 @@ Base.@kwdef struct ModelJoin <: JoinRow
   how::String                    # "INNER" / "LEFT" — interpolated raw into ` <how> JOIN `
   to_many::Bool = false
   on_conditions::Vector{FilterType} = FilterType[]
+  # #2061: every row of the model on the source side has a match, by the model's own declaration: a forward key that is NOT
+  # NULL and has a database constraint (`_forward_always_matches`). An INNER join on it drops none of them. Whether the
+  # source side of THIS join is that model's rows is asked by the reader (`_changes_rows`): out of a CTE or a LEFT join the
+  # key can be NULL whatever the model says.
+  always_matches::Bool = false
 end
 
 # A keyed `.with(name => sub, join_field = main => cte)` hop. `key_b` is the CTE's PROJECTION
@@ -545,7 +550,8 @@ function _with_config(row::ModelJoin, join_type_override::Union{String,Nothing},
   on_conditions = (join_filters === nothing || isempty(join_filters)) ? row.on_conditions : join_filters
   return ModelJoin(a = row.a, alias_a = row.alias_a, key_a = row.key_a,
                    b = row.b, alias_b = row.alias_b, key_b = row.key_b,
-                   how = how, to_many = row.to_many, on_conditions = on_conditions)
+                   how = how, to_many = row.to_many, on_conditions = on_conditions,
+                   always_matches = row.always_matches)
 end
 _with_config(row::Union{CteJoin,CrossJoin}, ::Nothing, ::Nothing) = row
 
@@ -553,7 +559,22 @@ _with_config(row::Union{CteJoin,CrossJoin}, ::Nothing, ::Nothing) = row
 _with_how(row::ModelJoin, how::String)::ModelJoin =
   ModelJoin(a = row.a, alias_a = row.alias_a, key_a = row.key_a,
             b = row.b, alias_b = row.alias_b, key_b = row.key_b,
-            how = how, to_many = row.to_many, on_conditions = row.on_conditions)
+            how = how, to_many = row.to_many, on_conditions = row.on_conditions, always_matches = row.always_matches)
+
+# #2061: can this join change the rows a query returns? `repeats` says whether a repeated row counts (`count()`, a probe
+# past an OFFSET) or only a dropped one does (`exists()`). A join that can do neither is a to-one LEFT, or an INNER one
+# every source row has a match for and no `on()` condition narrows. `from_model` says the join leaves the base table or a
+# model joined INNER, so its key is a column of a row that is there. A CTE is taken as able to do both, since nothing
+# declares its key unique; a row type defined elsewhere is too. One arm per kind, as `_join_alias_a`.
+@noinline function _changes_rows(@nospecialize(r::JoinRow), repeats::Bool, from_model::Bool)::Bool
+  if r isa ModelJoin
+    (repeats && r.to_many) && return true
+    return !(r.how == "LEFT" || (r.how == "INNER" && from_model && r.always_matches && isempty(r.on_conditions)))
+  end
+  r isa CteJoin && return repeats || r.how != "LEFT"
+  r isa AnchorlessJoin && return (repeats && r.to_many) || r.how != "LEFT"
+  return true
+end
 
 # #1002: one hop that can change how many times a base row appears — what `_check_join_cardinality`
 # reads. `kind` is the relation (`:reverse`, `:many_to_many`, or `:forward` for a link to a non-unique

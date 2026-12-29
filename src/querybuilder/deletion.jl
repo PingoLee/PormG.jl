@@ -241,7 +241,7 @@ function delete(objct::SQLObjectHandler;
     # having run an instant earlier and can never produce a PARTIAL cascade. Being wrong there deletes
     # the root and skips a dependent path. Keeping this one out also avoids opening a transaction —
     # and, on SQLite, taking the process-wide write lock — for every no-op delete.
-    if show_query === :execute && objct |> !_exists
+    if show_query === :execute && !_exists(objct; projection_joins = false)   # #2061: the matched rows, projected or not
       return 0, Dict{String, Integer}()
     end
 

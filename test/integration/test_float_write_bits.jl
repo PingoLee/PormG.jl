@@ -65,7 +65,7 @@ end
         bulk_update(Lap.objects, DataFrame(id = eachindex(many), gap = turned); columns = ["gap"], match_on = ["id"])
         @test isempty(same(turned))
 
-        if pool isa PormG.PormGPostgres
+        if by_engine(pool; postgres = true, sqlite = false, mysql = false)   # `bulk_copy` is PostgreSQL's alone
             empty_table()
             bulk_copy(Lap.objects, DataFrame(id = eachindex(many), gap = Float64.(many)))
             @test isempty(same(many))

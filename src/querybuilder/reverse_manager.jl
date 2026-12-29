@@ -9,34 +9,56 @@ struct ReverseManager
   data::Dict{Symbol,Any}              # the row's data: the value the foreign key references is read off it
 end
 
-# The value of `field` on a row's data. A wildcard read (`list()` with no `values`) returns the physical
-# columns, so a field that declares a `db_column` is stored under that name there, and under its own name in a
-# projected read. The column's name is only read when no other field of the model is called that.
-# Returns `(found, value)`.
-function _row_field_value(data::Dict{Symbol,Any}, model::Models.ModelType, field::String)::Tuple{Bool,Any}
-  key = Symbol(field)
-  haskey(data, key) && return (true, data[key])
-  meta = get(model.fields, field, nothing)
-  meta === nothing && return (false, nothing)
-  column = Models.field_db_column(meta, field)
-  (column == field || haskey(model.fields, column)) && return (false, nothing)
-  key = Symbol(column)
-  return haskey(data, key) ? (true, data[key]) : (false, nothing)
+# The parent field a foreign key references, by its name in the model. `pk_field` may hold the column's name instead
+# (`inspectdb` writes it so for a renamed key), which the join and the DDL take as it is. `nothing` when it names neither.
+function _referenced_field(owner::Models.ModelType, target::String)::Union{Nothing,String}
+  haskey(owner.fields, target) && return target
+  for (name, field) in owner.fields
+    Models.field_db_column(field, name) == target && return name
+  end
+  return nothing
 end
 
-# The refusal of a row that was read without the column an accessor needs: it names the column to add.
-_missing_owner_key(model::Models.ModelType, accessor::String, field::String) = QueryBuildError(
-  "Cannot read \e[4m\e[31m$(accessor)\e[0m from this $(model.name) row: it was read without " *
-  "\e[4m\e[31m$(field)\e[0m, the column the relation is matched on. Add \e[4m\e[32m\"$(field)\"\e[0m to values(...).")
+# The value of `field` on a row's data, as `(found, value)`. A wildcard read (`list()` with no `values`) returns the
+# physical columns, so a field that declares a `db_column` is under that name there, and under its own name in a
+# projected read. Each name is read only when it can mean nothing else: a column that is also another field's name, or a
+# field name that is also another field's column, would return that other field's value, and with it another row's
+# relations.
+function _row_field_value(data::Dict{Symbol,Any}, model::Models.ModelType, field::String)::Tuple{Bool,Any}
+  own = Symbol(field)
+  column = Models.field_db_column(model.fields[field], field)
+  if column != field
+    physical = Symbol(column)
+    (haskey(data, physical) && !haskey(model.fields, column)) && return (true, data[physical])
+    any(((name, other),) -> name != field && Models.field_db_column(other, name) == field, model.fields) &&
+      return (false, nothing)
+  end
+  return haskey(data, own) ? (true, data[own]) : (false, nothing)
+end
+
+# The refusal of a row that does not hold the key an accessor needs: read without it, and then it names the column to
+# add, or read under a name that two fields of the model share as field and column.
+function _missing_owner_key(data::Dict{Symbol,Any}, model::Models.ModelType, accessor::String, field::String)
+  haskey(data, Symbol(field)) && return QueryBuildError(
+    "Cannot read \e[4m\e[31m$(accessor)\e[0m from this $(model.name) row: \e[4m\e[31m$(field)\e[0m is a field of " *
+    "$(model.name) and also the column of another one, so the row does not say which of the two it holds. Query the " *
+    "relation from its own model, filtering by the key.")
+  return QueryBuildError(
+    "Cannot read \e[4m\e[31m$(accessor)\e[0m from this $(model.name) row: it was read without " *
+    "\e[4m\e[31m$(field)\e[0m, the column the relation is matched on. Add \e[4m\e[32m\"$(field)\"\e[0m to values(...).")
+end
 
 # The accessor `row.<name>` answers with. A NULL primary key means a row that was never saved, refused as the
 # many-to-many accessor refuses it (#1878). A key that is not the primary key (`pk_field` naming a unique column)
 # may be NULL on a saved row: no foreign key equals NULL, so that row has no related rows (`_reverse_query`).
 function _reverse_manager(data::Dict{Symbol,Any}, model::Models.ModelType, accessor::String,
                           relation::Models.ReverseRelation)::ReverseManager
-  target = String(relation.target_pk)
+  target = _referenced_field(model, String(relation.target_pk))
+  target === nothing && throw(QueryBuildError(
+    "Cannot read $(accessor) from a $(model.name) row: the foreign key behind it, $(relation.model_name).$(relation.fk_field), " *
+    "references no field of $(model.name). Declare the model's primary key, or name the field in the key's pk_field."))
   found, key = _row_field_value(data, model, target)
-  found || throw(_missing_owner_key(model, accessor, target))
+  found || throw(_missing_owner_key(data, model, accessor, target))
   if (key === nothing || key === missing) && model.fields[target].primary_key
     throw(QueryBuildError(
       "Cannot read $(accessor) from this $(model.name) row: its primary key $(target) is " *
@@ -58,7 +80,9 @@ function _reverse_key_path(fk::String, owner::Models.ModelType, target::String):
     to, key = field.to, field.pk_field
     (to isa Models.ModelType && key !== nothing) || break
     path = path * "__" * String(key)
-    field = to.fields[String(key)]
+    name = _referenced_field(to, String(key))
+    name === nothing && break
+    field = to.fields[name]
   end
   return path
 end
@@ -67,9 +91,8 @@ end
 # `filter` on a relation path then needs no projection of its own.
 function _reverse_query(manager::ReverseManager)
   q = object(manager.child_model)
-  q.object.connect_key = manager.owner_model.connect_key
   fk = String(manager.relation.fk_field)
-  target = String(manager.relation.target_pk)
+  target = _referenced_field(manager.owner_model, String(manager.relation.target_pk))::String   # checked by `_reverse_manager`
   _, key = _row_field_value(manager.data, manager.owner_model, target)
   if key === nothing || key === missing
     q.filter(fk * "__@in" => Any[])     # `fk => nothing` would be the NULL test: rows that point at nobody

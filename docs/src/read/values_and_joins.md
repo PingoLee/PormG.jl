@@ -163,10 +163,12 @@ parent's key is not an integer, a text code or a UUID, the comparison is on the 
   [many-to-many accessor](../many_to_many.md#The-ManyToMany-Manager-API) does have them.
 - **A `OneToOneField` answers the same way**, with at most one row: `helmet.worn_by.all().first()` is that
   row or `nothing`. (Django returns the related object itself.)
-- **A selected column or alias of the same name wins** over the accessor, and an accessor is not a column:
-  it is not in `keys(row)`, `propertynames(row)` or JSON.
-- **It runs on the model's own database**, like the many-to-many accessor. For a row read with
-  `.db("other")`, call `driver.result.all().db("other")`.
+- **A selected column or alias of the same name wins** over the accessor, and so do `pk`, `save` and `delete`, which every
+  row has. An accessor is not a column: it is not in `keys(row)`, `propertynames(row)` or JSON.
+- **The key is read by its name**, so an alias that takes that name (`values("driverid" => "number")`) is read as the key.
+- **`all()` selects every column.** For a typed read, name yours first: `driver.result.all().values("points").list(T)`.
+- **It runs on the child model's own database**. For a row read with `.db("other")`, call
+  `driver.result.all().db("other")`.
 
 ### Naming Reverse Relations
 

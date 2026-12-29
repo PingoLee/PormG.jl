@@ -40,7 +40,20 @@ for (name, key) in ((:Rev2045SL, "reverse_accessor_2045_sl"), (:Rev2045PG, "reve
   Race = Models.Model("rv_race",
     id = Models.IDField(), year = Models.IntegerField(),
     circuit = Models.ForeignKey(Circuit, pk_field = "ref", db_column = "circuit_fk", related_name = "races"))
-  Models.@models Team Helmet Driver Result Plate Circuit Race
+  # A key that is a relation itself, over a text key; `pk_field` naming the column, as `inspectdb` writes it; two fields
+  # whose names cross with their columns (`code` is the column of `legacy`), and two that swap them.
+  Code = Models.Model("rv_code", id = Models.CharField(primary_key = true, max_length = 20))
+  Badge = Models.Model("rv_badge", code = Models.OneToOneField(Code, pk_field = "id", primary_key = true), name = Models.CharField())
+  Holder = Models.Model("rv_holder", id = Models.IDField(), name = Models.CharField(),
+    badge = Models.ForeignKey(Badge, pk_field = "code", related_name = "holders"))
+  Pit = Models.Model("rv_pit", id = Models.IDField(db_column = "pit_pk"), name = Models.CharField())
+  Stop = Models.Model("rv_stop", id = Models.IDField(), ms = Models.IntegerField(),
+    pit = Models.ForeignKey(Pit, pk_field = "pit_pk", related_name = "stops"))
+  Crossed = Models.Model("rv_crossed", code = Models.IDField(db_column = "pk_code"), legacy = Models.IntegerField(db_column = "code"))
+  Kid = Models.Model("rv_kid", id = Models.IDField(), parent = Models.ForeignKey(Crossed, pk_field = "code", related_name = "kids"))
+  Swapped = Models.Model("rv_swapped", a = Models.IDField(db_column = "b"), b = Models.IntegerField(db_column = "a"))
+  Heir = Models.Model("rv_heir", id = Models.IDField(), parent = Models.ForeignKey(Swapped, pk_field = "a", related_name = "heirs"))
+  Models.@models Team Helmet Driver Result Plate Circuit Race Code Badge Holder Pit Stop Crossed Kid Swapped Heir
   end
 end
 
@@ -67,6 +80,24 @@ for ddl in (
     "INSERT INTO rv_plate VALUES (1, 'MP4/4', 12), (2, 'spare', NULL)",
     "INSERT INTO rv_circuit VALUES (5, 'Monaco'), (6, 'Suzuka')",
     "INSERT INTO rv_race VALUES (1, 1988, 5), (2, 1989, 5), (3, 1988, 6)",
+    "CREATE TABLE rv_badge (code TEXT PRIMARY KEY, name TEXT)",
+    "CREATE TABLE rv_holder (id INTEGER PRIMARY KEY, name TEXT, badge TEXT)",
+    "CREATE TABLE rv_code (id TEXT PRIMARY KEY)",
+    "CREATE TABLE rv_pit (pit_pk INTEGER PRIMARY KEY, name TEXT)",
+    "CREATE TABLE rv_stop (id INTEGER PRIMARY KEY, ms INTEGER, pit INTEGER)",
+    "CREATE TABLE rv_crossed (pk_code INTEGER PRIMARY KEY, code INTEGER)",
+    "CREATE TABLE rv_kid (id INTEGER PRIMARY KEY, parent INTEGER)",
+    "CREATE TABLE rv_swapped (b INTEGER PRIMARY KEY, a INTEGER)",
+    "CREATE TABLE rv_heir (id INTEGER PRIMARY KEY, parent INTEGER)",
+    "INSERT INTO rv_code VALUES ('007'), ('7')",
+    "INSERT INTO rv_badge VALUES ('007', 'zeros'), ('7', 'plain')",
+    "INSERT INTO rv_holder VALUES (1, 'Bond', '007'), (2, 'Seven', '7')",
+    "INSERT INTO rv_pit VALUES (1, 'Box 1'), (2, 'Box 2')",
+    "INSERT INTO rv_stop VALUES (1, 2100, 1), (2, 2300, 2)",
+    "INSERT INTO rv_crossed VALUES (1, 2), (2, 1)",
+    "INSERT INTO rv_kid VALUES (10, 1), (20, 2)",
+    "INSERT INTO rv_swapped VALUES (1, 2), (2, 1)",
+    "INSERT INTO rv_heir VALUES (10, 1), (20, 2)",
   )
   CP2045.fetch(_POOL2045, ddl)
 end
@@ -136,6 +167,34 @@ end
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Reverse accessor: names that could be read as another field's (#2045)
+# `pk_field` may hold the parent's column name (what `inspectdb` writes for a renamed key). A row read with no `values`
+# holds physical names, so on a model where one field's name is another's column, reading by the field's name returned the
+# other field's value, and the rows of another parent with it. Where both names cross, the row cannot say which value is
+# the key, and the accessor refuses instead. A key that is a relation is followed to the text it ends in.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a key is never read off another field (#2045)" begin
+  SL = Rev2045SL
+  @test [r.name for r in SL.Badge.objects.get("name" => "zeros").holders.all().list()] == ["Bond"]
+  @test [r.name for r in SL.Badge.objects.get("name" => "plain").holders.all().list()] == ["Seven"]
+
+  for row in (SL.Pit.objects.filter("name" => "Box 2").first(), SL.Pit.objects.filter("name" => "Box 2").values("id").first())
+    @test [r.ms for r in row.stops.all().list()] == [2300]
+  end
+  err = _rv_err(() -> SL.Pit.objects.values("name").first().stops)
+  @test err isa QueryBuildError && occursin("Add \"id\" to values(...)", _rv_msg(err))      # the field, not the column
+
+  wild = Dict(r[:pk_code] => [k.id for k in r.kids.all().list()] for r in SL.Crossed.objects.list())
+  @test wild == Dict(1 => [10], 2 => [20])
+  # Projected, `code` is the field, but the row looks the same as the wildcard's `code` column.
+  err = _rv_err(() -> SL.Crossed.objects.values("code").first().kids)
+  @test err isa QueryBuildError && occursin("does not say which of the two", _rv_msg(err))
+  for row in (SL.Swapped.objects.first(), SL.Swapped.objects.values("a").first())
+    @test _rv_err(() -> row.heirs) isa QueryBuildError
+  end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Reverse accessor of a OneToOneField: the same manager, with at most one row (#2045)
 # Django returns the related object itself. PormG returns the manager: reading a property never sends a
 # query, and "no related row" is an empty list rather than an error.
@@ -195,7 +254,7 @@ end
 @testset "a write on the manager is refused by name (#2045)" begin
   senna = Rev2045SL.Driver.objects.get("driverid" => 1)
   before = Rev2045SL.Result.objects.count()
-  for verb in (:add, :remove, :set, :clear, :create, :get_or_create, :update_or_create, :bulk_insert, :update, :delete)
+  for verb in (:add, :remove, :set, :clear, :create, :get_or_create, :update_or_create, :bulk_insert, :bulk_update, :update, :delete)
     err = _rv_err(() -> getproperty(senna.rv_result, verb))
     @test err isa QueryBuildError
     @test occursin("rv_result.$(verb) is not supported", _rv_msg(err)) && occursin("rv_result model", _rv_msg(err))

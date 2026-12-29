@@ -2837,7 +2837,9 @@ end
 A model-aware row returned by `list()`, `first()`, and `get()`.
 
 Wraps a `Dict{Symbol, Any}` and remembers which model produced it, enabling
-dot-access to fields and many-to-many relationship accessors.
+dot-access to fields and to its relations' accessors: a many-to-many (`driver.sponsors.all()`) and a
+foreign key on another model that points at this row (`driver.results.all()`). An accessor is not a
+column: `keys`, `propertynames` and JSON list the stored columns only.
 """
 mutable struct PormGRow
   _data::Dict{Symbol,Any}
@@ -2924,6 +2926,11 @@ function Base.getproperty(row::PormGRow, sym::Symbol)
     descriptor = ManyToManyDescriptor(model, String(normalized), Models.get_many_to_many_relation(model, String(normalized)))
     return descriptor(data)
   end
+
+  # #2045: a reverse foreign key (or OneToOne) accessor: a read-only manager over the rows that point here.
+  # An accessor never equals a field's name (refused at registration), so the order against the arm below is free.
+  reverse = get(model.related_objects, String(normalized), nothing)
+  reverse isa Models.ReverseRelation && return _reverse_manager(data, model, String(normalized), reverse)
 
   if haskey(model.fields, String(normalized)) && model.fields[String(normalized)] isa Models.sRelationalColumn
     # Name the DECLARED type rather than hardcoding "ForeignKey" (#418): this branch now also serves

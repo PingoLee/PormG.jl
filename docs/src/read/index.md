@@ -70,7 +70,7 @@ n = query.count()      # => 42
 has_any = query.exists()  # => true
 ```
 
-Rows returned by `.list()`, `.first()`, `.last()`, `.earliest()`, `.latest()`, `.get()`, `.create()`, `.get_or_create()`, and `.update_or_create()` are `PormGRow` values. They support property access, indexed access, many-to-many relationship accessors, and dirty tracking for `row.save()` and `row.delete()`:
+Rows returned by `.list()`, `.first()`, `.last()`, `.earliest()`, `.latest()`, `.get()`, `.create()`, `.get_or_create()`, and `.update_or_create()` are `PormGRow` values. They support property access, indexed access, relationship accessors (many-to-many, and [the rows that point at this one](values_and_joins.md#Related-Rows-of-a-Fetched-Row)), and dirty tracking for `row.save()` and `row.delete()`:
 
 ```julia
 driver = M.Driver.objects.get("driverref" => "hamilton")

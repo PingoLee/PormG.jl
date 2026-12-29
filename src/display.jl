@@ -514,6 +514,9 @@ end
 function Base.show(io::IO, d::QueryBuilder.ManyToManyDescriptor)
   print(io, "ManyToManyDescriptor(", repr(_d_m2m_accessor(d)), ")")
 end
+# What `row.results` returns (#2045). Never the key: it is the row's data.
+Base.show(io::IO, m::QueryBuilder.ReverseManager) =
+  print(io, "ReverseManager(", repr(getfield(m, :accessor)), " → ", getfield(getfield(m, :child_model), :name), ")")
 # Read through `getfield` and tolerate a renamed slot: this descriptor is constructed in two places
 # and a display method is not worth coupling to its layout.
 function _d_m2m_accessor(d)

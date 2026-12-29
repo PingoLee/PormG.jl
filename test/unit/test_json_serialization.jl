@@ -270,6 +270,7 @@ const GRAPH_CASES = Pair{String, Tuple{Any, String}}[
   "sManyToManyField"    => (getfield(JM.J_driver, :fields)["sponsors"],                "{\"pormg_field\":\"ManyToManyField\"}"),
   "ReverseRelation"     => (getfield(JM.J_team, :related_objects)["j_drivers"],        "{\"pormg_reverse_relation\":\"j_driver.team\"}"),
   "ManyToManyRelation"  => (getfield(JM.J_sponsor, :related_objects)["j_drivers_m2m"], "{\"pormg_many_to_many\":\"j_sponsor.j_drivers_m2m\"}"),
+  "ReverseManager"      => (PormG.PormGRow(Dict{Symbol, Any}(:id => 7), JM.J_team).j_drivers, "{\"pormg_reverse_relation\":\"j_driver.team\"}"),
   "ObjectHandler"       => (JM.J_driver.objects,                                       "{\"pormg_query\":\"j_driver\"}"),
   "SQLObjectQuery"      => (JM.J_driver.objects.object,                                "{\"pormg_query\":\"j_driver\"}"),
   "InstructionObject"   => (_instruction(),                                            "{\"pormg_instruction\":\"j_driver\"}"),
@@ -290,7 +291,7 @@ const GRAPH_TYPES = [
   Models.ModelType, PormG.PormGField, Models.sCharField, Models.sForeignKey,
   Models.sManyToManyField, Models.ReverseRelation, Models.ManyToManyRelation,
   PormG.QueryBuilder.SQLObjectQuery, PormG.QueryBuilder.ObjectHandler,
-  PormG.QueryBuilder.InstructionObject,
+  PormG.QueryBuilder.InstructionObject, PormG.QueryBuilder.ReverseManager,
 ]
 
 const HAS_GRAPH_LOWER = all(T -> _lower_owned_by(T, PormG), GRAPH_TYPES)

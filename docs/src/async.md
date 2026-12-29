@@ -81,6 +81,30 @@ A web server runs each request as a task, and Julia does not preempt a task that
 
   Serve concurrent web traffic from PostgreSQL or MySQL. On SQLite, keep long statements out of a process that serves requests.
 
+## SQL functions you register on SQLite
+
+SQLite.jl can make a Julia function callable from SQL (`SQLite.register(db, f; name = "grid_gap")`). **Such a function must not
+yield.** With more than one Julia thread, one that does can freeze the whole process: no task runs again, and `SIGTERM` does
+not end it ([#2053](https://github.com/PingoLee/PormG.jl/issues/2053)).
+
+SQLite calls the function while it holds the connection's lock, and that lock belongs to the operating-system thread that
+took it. When the function yields, Julia may resume it on another thread, and SQLite can then no longer release the lock.
+
+A function yields when it does any of these, itself or in something it calls:
+
+- `sleep`, `yield`, `wait`, or `fetch` on a task;
+- I/O: a file, a socket, a process, another query;
+- `println` or a log line (`@info`, `@warn`), which are I/O too;
+- taking a lock another task holds, or a `Channel` that is empty or full.
+
+Compute the value from the arguments alone. To log or look something up, do it in Julia, before the query or on the rows it
+returned.
+
+A test with one thread (`julia -t 1`) does not show the problem, and neither does one task calling the function many times.
+It takes several threads and several tasks querying at once, which is what a web server has. Even then it does not happen on
+every run: with 4 threads and 8 tasks, a function that calls `sleep` froze nearly every run, and one that logs some of them.
+A test that passes does not show that a function is safe.
+
 ## Raw SQL: `fetch_async`, `await_result`, `FetchTask`
 
 The only PormG-specific async API is the low-level escape hatch, and it takes **raw SQL only** — not query-builder objects:

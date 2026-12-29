@@ -162,6 +162,30 @@ end
     end
 
     # ─────────────────────────────────────────────────────────────────────────
+    # A query for the related rows: its filter, order and projection, on this engine (#2045)
+    # The documented example, compared with the same query run once per driver. The rows are ordered down to a unique
+    # column, so the order is compared too. `first()` then reads the loaded row. The window is partitioned by the
+    # relation's key, so it numbers each driver's rows as it does alone.
+    # ─────────────────────────────────────────────────────────────────────────
+    @testset "a query per relation" begin
+        drivers() = M.Driver.objects.filter("driverid__@lte" => 20).order_by("driverid")
+        numbered = PormG.Functions.RowNumber(over = PormG.Functions.WindowOver(partition_by = "driverid", order_by = ["-points", "resultid"]))
+        for own in (() -> M.Result.objects.filter("points__@gt" => 0).values("resultid", "points", "raceid__name").order_by("-points", "resultid"),
+                    () -> M.Result.objects.filter("raceid__year__@gte" => 2009).values("points", "raceid__date").order_by("raceid__date", "resultid"),
+                    () -> M.Result.objects.values("resultid", "place" => numbered).order_by("resultid"))
+            looped = [data(own().filter("driverid" => d.driverid).list()) for d in drivers().list()]
+            rows, sent = counted(() -> drivers().prefetch_related("result" => own()).list())
+            @test length(sent) == 2
+            got, sent = counted(() -> [data(r.result.all().list()) for r in rows])
+            @test isempty(sent)
+            @test isequal(got, looped)
+            firsts, sent = counted(() -> [r.result.all().first() for r in rows])
+            @test isempty(sent)
+            @test isequal([f === nothing ? nothing : getfield(f, :_data) for f in firsts], [isempty(g) ? nothing : g[1] for g in looped])
+        end
+    end
+
+    # ─────────────────────────────────────────────────────────────────────────
     # In a transaction, and from tasks (#2045)
     # Both queries run on the block's connection, so they see its uncommitted row. Spawned reads each load their own.
     # ─────────────────────────────────────────────────────────────────────────

@@ -205,10 +205,45 @@ query per row back:
 | in the loop | |
 |---|---|
 | `d.result.all().list()`, `.count()`, `.exists()` | loaded rows, no query |
-| `d.result.all().first()` | loaded rows when there is at most one. With several and no order, only the database can say which is first, so it is a query |
+| `d.result.all().first()` | loaded rows when there is at most one, or when the relation has a query with an `order_by` (below). With several and no order, only the database can say which is first, so it is a query |
 | `d.result.all().filter(…)`, `.values(…)`, `.order_by(…)`, `.limit(…)`, `.last()`, `.list(:dict)`, `\|> DataFrame` | a query |
 
 Filter the loaded rows in Julia instead: `[r for r in d.result.all().list() if r.points > 0]`.
+
+**Only some of the related rows, or in an order.** Give the relation a query of its own, where Django uses a
+`Prefetch` object. Its filter, order and `values` are kept:
+
+```julia
+drivers = M.Driver.objects.filter("nationality" => "Brazilian").
+    prefetch_related("result" => M.Result.objects.
+        filter("points__@gt" => 0).
+        values("resultid", "points", "raceid__name").
+        order_by("-points", "resultid")).
+    list()
+
+best = drivers[1].result.all().first()      # no query: the order says which one is first
+```
+
+- `d.result.all()` is then that query for this driver, so a further `filter(…)` refines it. That stays true after a write
+  has dropped the loaded rows.
+- The column that says whose row each one is (`driverid`) is read whether or not `values(…)` names it, and is in the rows
+  only when it does.
+- `prefetch_related` takes a copy: the query you pass is not changed, and what you call on it later has no effect here. (A
+  query used inside its filter, `"raceid__@in" => races`, is shared, as `copy()` shares it.)
+- An `order_by` that leaves ties leaves them to the database, as in any query. End it with a unique column, as above.
+- **Refused**, because over the rows of all the parents together it would mean something else than over one parent's:
+  `limit`, `offset` and `page`, `distinct`, an aggregate, a window function not partitioned by the relation's key, and
+  `select_for_update`. So are a query on another model or another database, one with a `prefetch_related` of its own, and,
+  on a many-to-many, one that joins a table which can repeat its rows: a reverse or many-to-many path (the relation back to
+  the parent included), or a CTE. A join to the relation's own link table is refused by any path. Ask about such a table
+  inside an `Exists(…)`. For the best three results of each driver, take them
+  in Julia, `first(d.result.all().list(), 3)`, or number them in the query:
+
+  ```julia
+  using PormG.Functions: RowNumber, WindowOver
+  M.Result.objects.values("resultid", "points",
+      "place" => RowNumber(over = WindowOver(partition_by = "driverid", order_by = "-points")))
+  ```
 
 **When a join is better.** For one related row per row, a foreign key, select its columns:
 `M.Result.objects.values("points", "driverid__surname")` is one query, and `prefetch_related("driverid")` is refused

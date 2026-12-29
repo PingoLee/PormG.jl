@@ -263,7 +263,7 @@ end
 # What a prefetched row keeps (#2045), with a row and a key no document may show.
 function _loaded_sponsors()
   QB = PormG.QueryBuilder
-  source = QB._prefetch_source(JM.J_driver.objects.object, "sponsors")
+  source = QB._prefetch_source(JM.J_driver.objects.object, "sponsors", nothing)
   return QB.LoadedRelation(source, Dict{Symbol,Any}(:id => 7), Some{Any}(7), [Dict{Symbol,Any}(:name => "Banco")], true)
 end
 

@@ -1721,20 +1721,23 @@ end
 
 # One relation `prefetch_related` loads, resolved: the rows of `child` that belong to rows of `owner`, read on
 # `connect_key`, the key the parents' own query ran on.
-struct PrefetchSource
+# `query`: the caller's own query for the related rows (`"result" => query`), or `nothing` for all of them. `Q` is
+# `SQLObjectQuery`, which holds these three types and so is named after them: read them through the aliases below it.
+struct PrefetchSourceOf{Q}
   accessor::String
   owner::Models.ModelType
   relation::Union{Models.ReverseRelation,Models.ManyToManyRelation}
   child::Models.ModelType
   connect_key::OptionalString
+  query::Union{Nothing,Q}
 end
 
 # One parent row's rows of one relation, as its accessor answers with them. `rows` is shared between parents of the
 # same key and never handed out: a reader gets copies (`_fresh_rows`). `owner` is the row's data and `key` the value the
 # rows were loaded for: they answer only while the row still holds it (`_loaded_key_holds`).
 # A write through the accessor sets `valid` to false, and whatever still holds the entry asks the database again.
-mutable struct LoadedRelation
-  source::PrefetchSource
+mutable struct LoadedRelationOf{Q}
+  source::PrefetchSourceOf{Q}
   owner::Dict{Symbol,Any}
   key::Some{Any}
   rows::Vector{Dict{Symbol,Any}}
@@ -1746,13 +1749,18 @@ end
 # `all()` built it, so the state remembers that query's slots: `_loaded_relation` compares them, and any change
 # (a filter, another projection, an order) reads the database. A comparison and not a hook in the fluent methods,
 # so a mutator added later cannot forget it, and a query without `prefetch_related` pays one `nothing` test.
-struct PrefetchState
+struct PrefetchStateOf{Q}
   relations::Vector{String}
-  loaded::Union{Nothing,LoadedRelation}
+  queries::Vector{Union{Nothing,Q}}   # one per relation: its own query, or `nothing`
+  loaded::Union{Nothing,LoadedRelationOf{Q}}
   values::Vector{ProjectionNode}
   filter::Vector{FilterNode}
   filters::Int
   order::Vector{SQLTypeOrder}
+  # A relation's own query may declare these, so what `all()` built is compared, not that there are none.
+  ctes::OrderedCollections.OrderedDict{String,CTEDict}
+  custom_join::OrderedCollections.OrderedDict{String,PathJoin}
+  alias_join::OrderedCollections.OrderedDict{String,AliasJoin}
 end
 
 mutable struct SQLObjectQuery <: SQLObject
@@ -1803,7 +1811,7 @@ mutable struct SQLObjectQuery <: SQLObject
   # handler these two slots stay as constructed (`nothing`, an empty map). They are kept because the
   # copy-rule tests assert exactly that (#43), and `Base.deepcopy` still does not carry them.
   projection_kinds::Dict{Symbol,CanonicalType}
-  prefetch::Union{Nothing,PrefetchState}   # #2045: `nothing` on every query that did not ask for it
+  prefetch::Union{Nothing,PrefetchStateOf{SQLObjectQuery}}   # #2045: `nothing` on every query that did not ask for it
 
   SQLObjectQuery(; model::Models.ModelType, connect_key=nothing, values=ProjectionNode[], filter=FilterNode[], insert=OrderedCollections.OrderedDict{String,Any}(), limit=nothing, offset=0,
     order=SQLTypeOrder[], group=String[], having=String[], list_joins=String[], distinct=false, for_update=nothing, ctes=OrderedCollections.OrderedDict{String,CTEDict}(),
@@ -1811,6 +1819,9 @@ mutable struct SQLObjectQuery <: SQLObject
     projection_kinds=Dict{Symbol,CanonicalType}(), prefetch=nothing) =
     new(model, connect_key, values, filter, insert, limit, distinct, offset, order, group, having, list_joins, for_update, ctes, custom_join, alias_join, parameters, projection_kinds, prefetch)
 end
+const PrefetchSource = PrefetchSourceOf{SQLObjectQuery}
+const LoadedRelation = LoadedRelationOf{SQLObjectQuery}
+const PrefetchState = PrefetchStateOf{SQLObjectQuery}
 
 # `SQLObjectQuery.order` (#1698 phase 2, #1599 slice C): the query's ORDER BY terms. The slot stays
 # `Vector{SQLTypeOrder}`: `order_by(x)` stores an `x::SQLTypeOrder` as it is, and `SQLTypeOrder` is exported.
@@ -3138,7 +3149,7 @@ Each mutates the handler and returns it, so calls can be chained or accumulated 
   else (no argument, three arguments, a non-`Integer`, a keyword) raises `QueryBuildError`, same as
   `.limit(...)` / `.offset(...)` (#272)
 - `.distinct()` — add `DISTINCT`
-- `.prefetch_related(relations...)` — read the related rows of every returned row in one extra query per
+- `.prefetch_related(relations...)` — `"name"`, or `"name" => query` for the related rows of that query only — read the related rows of every returned row in one extra query per
   relation, for the row's own accessors to answer with: `driver.sponsors.all().list()` then sends nothing.
   Names many-to-many and reverse foreign key accessors; calls **accumulate** (#2045)
 - `.db("key")` — route the query to another connection pool

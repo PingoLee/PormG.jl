@@ -651,5 +651,182 @@ end
   end
 end
 
+# ─────────────────────────────────────────────────────────────────────────────
+# A query for the related rows: `"results" => query` (#2045)
+# The loaded rows are the caller's query filtered by each parent, so the loop to compare with is that query copied and
+# filtered: same rows, same order, same projection. The key that groups them is read whether or not `values` names it,
+# and shown only when it does. Every case orders its rows, so the order is compared too.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a custom query keeps its filter, order and values: $(label) (#2045)" for (label, parents, accessor, own, of) in (
+    ("filter and order", () -> PF.Driver.objects, :results, () -> PF.Result.objects.filter("points__@gt" => 0).order_by("-points", "resultid"),
+     (q, d) -> q.filter("driverid" => d.driverid)),
+    ("values without the key", () -> PF.Driver.objects, :results, () -> PF.Result.objects.values("points", "driverid__surname").order_by("resultid"),
+     (q, d) -> q.filter("driverid" => d.driverid)),
+    ("values with the key", () -> PF.Driver.objects, :results, () -> PF.Result.objects.values("driverid", "resultid").order_by("-resultid"),
+     (q, d) -> q.filter("driverid" => d.driverid)),
+    ("a window partitioned by the relation", () -> PF.Driver.objects, :results,
+     () -> PF.Result.objects.values("resultid", "n" => _QB2045.RowNumber(over = _QB2045.WindowOver(partition_by = "driverid", order_by = "resultid"))).order_by("resultid"),
+     (q, d) -> q.filter("driverid" => d.driverid)),
+    ("many-to-many", () -> PF.Driver.objects, :sponsors, () -> PF.Sponsor.objects.values("name").order_by("-name"),
+     (q, d) -> q.filter("id__@in" => PF.Driver.sponsors(d).all().values("id"))),
+    ("many-to-many, a pair linked twice, its key not read", () -> PF.Driver.objects, :circuits, () -> PF.Circuit.objects.values("name").order_by("name"),
+     (q, d) -> q.filter("ref__@in" => PF.Driver.circuits(d).all().values("ref"))),
+    # Joins and a CTE the query declares: the loaded rows answer for it as for any other.
+    ("on()", () -> PF.Driver.objects, :results,
+     () -> PF.Result.objects.on("driverid", "surname" => "Senna"; join_type = "LEFT").values("resultid", "driverid__surname").order_by("resultid"),
+     (q, d) -> q.filter("driverid" => d.driverid)),
+    ("with()", () -> PF.Driver.objects, :results,
+     () -> PF.Result.objects.with("named" => PF.Driver.objects.values("driverid", "surname"); join_field = "driverid" => "driverid").values("resultid", "named__surname").order_by("resultid"),
+     (q, d) -> q.filter("driverid" => d.driverid)),
+    ("cjoin_on(), a table that repeats rows", () -> PF.Driver.objects, :results,
+     () -> PF.Result.objects.cjoin_on(PF.Result; alias = "o", on = [PormG.Joined("o", "driverid") == PormG.F("driverid")]).values("resultid", "other" => PormG.Joined("o", "resultid")).order_by("resultid", PormG.Joined("o", "resultid")),
+     (q, d) -> q.filter("driverid" => d.driverid)),
+    ("many-to-many, an Exists over a reverse path", () -> PF.Driver.objects, :circuits,
+     () -> PF.Circuit.objects.filter(PormG.Exists(PF.Race.objects.filter("circuit" => PormG.OuterRef("ref"), "year" => 1988))).order_by("ref"),
+     (q, d) -> q.filter("ref__@in" => PF.Driver.circuits(d).all().values("ref"))),
+    ("a text key", () -> PF.Team.objects, :drivers, () -> PF.Driver.objects.filter("number__@isnull" => false).values("surname").order_by("surname"),
+     (q, d) -> q.filter("team__code" => d.code)),
+  )
+  query = own()
+  before = inspect_query(query)
+  rows, sent = _count2045(() -> parents().prefetch_related(String(accessor) => query).list())
+  @test length(sent) == 2
+  got, sent = _count2045(() -> _pf_all(rows, accessor))
+  @test isempty(sent)
+  looped = [_pf_data(of(own(), d).list()) for d in parents().list()]
+  @test isequal(got, looped)
+  @test any(!isempty, looped)
+  # The caller's object is as it was, and what is called on it later does not reach the prefetch.
+  @test inspect_query(query) == before
+  later = parents().prefetch_related(String(accessor) => query)
+  query.limit(1)
+  @test isequal(_pf_all(later.list(), accessor), looped)
+  # A copy of the main query carries the relation's own query too.
+  @test isequal(_pf_all(later.copy().list(), accessor), looped)
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Reading and changing a relation loaded by a query (#2045)
+# An ordered query has said which row is first, so `first()` reads the loaded one. A further call refines the caller's
+# query, not the whole relation, and so does the read after a write: the accessor keeps meaning what it was told.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "the accessor keeps meaning the custom query (#2045)" begin
+  load() = PF.Driver.objects.prefetch_related("results" => PF.Result.objects.filter("points__@gt" => 0).order_by("-resultid"),
+                                              "sponsors" => PF.Sponsor.objects.filter("name__@ne" => "Honda")).get("driverid" => 1)
+  senna = load()
+  row, sent = _count2045(() -> senna.results.all().first())
+  @test isempty(sent) && row.resultid == 12
+  row, sent = _count2045(() -> senna.results.all().filter("resultid__@lt" => 12).first())
+  @test length(sent) == 1 && row.resultid == 10
+  @test senna.results.all().filter("points" => 0).count() == 0
+
+  @test [s.name for s in senna.sponsors.all().list()] == ["Banco"]
+  senna.sponsors.add(3)
+  names, sent = _count2045(() -> sort([s.name for s in senna.sponsors.all().list()]))
+  @test length(sent) == 1 && names == ["Banco", "Unused"]        # still without Honda, which is linked
+  senna.sponsors.remove(3)
+
+  # A plain name and a query together, and what `inspect_query` shows.
+  q = PF.Driver.objects.prefetch_related("sponsors", "results" => PF.Result.objects.filter("points" => 9))
+  @test length(_pf_sent(() -> q.list())) == 3
+  shown = inspect_query(q)[:prefetch]
+  @test [p[:relation] for p in shown] == ["sponsors", "results"]
+  @test 9 in shown[2][:parameters] && shown[2][:parameter_count] == 2
+  @test sprint(show, q) == "Query(\"pf_driver\", prefetch sponsors, results)"
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The custom query's own values count against the bind limit (#2045)
+# 32,766 keys fit one SQLite statement alone; with one more value bound by the caller's filter they need two.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "keys and the query's own values share the bind limit (#2045)" begin
+  source = _QB2045._prefetch_source(PF.Driver.objects.object, "results", PF.Result.objects.filter("points__@gt" => 0).object)
+  @test _QB2045._own_parameters(source) == 1
+  groups = Dict{Any,Vector{Dict{Symbol,Any}}}(i => Dict{Symbol,Any}[] for i in 1:32_766)
+  @test length(_pf_sent(() -> _QB2045._fetch_related!(groups, source, collect(Any, 1:32_766)))) == 2
+  @test length(groups[1]) == 2 && isempty(groups[4])
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Refused queries for a relation, before any SQL (#2045)
+# Each would mean something else over all the parents at once than over one: a slice, `distinct`, an aggregate, a
+# window over everybody's rows. The rest reads other rows (another model, another database), or has no meaning here.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "a custom query is refused: $(why) (#2045)" for (why, f, fragments) in (
+    ("limit", () -> PF.Result.objects.limit(3), ("a limit or an offset", "window function")),
+    ("offset", () -> PF.Result.objects.offset(1), ("a limit or an offset",)),
+    ("page", () -> PF.Result.objects.page(10), ("a limit or an offset",)),
+    ("distinct", () -> PF.Result.objects.values("points").distinct(), ("distinct()", "unique(r -> r.<column>")),
+    ("an unknown field", () -> PF.Result.objects.filter("nope" => 1), ("nope",)),
+    ("the key's name on another column", () -> PF.Result.objects.values("driverid" => "points"), ("driverid",)),
+    ("the hidden name", () -> PF.Result.objects.values("pormg_owner_key" => "points"), ("pormg_owner_key",)),
+    ("an aggregate", () -> PF.Result.objects.values("points", "n" => _QB2045.Count("resultid")), ("aggregates",)),
+    ("another model", () -> PF.Sponsor.objects, ("reads pf_sponsor", "rows of pf_result")),
+    ("another database", () -> PF.Result.objects.db("elsewhere"), ("the database elsewhere", "same db(")),
+    ("a row lock", () -> PF.Result.objects.select_for_update(), ("select_for_update()",)),
+    ("its own prefetch_related", () -> PF.Result.objects.prefetch_related("no_such"), ("no_such",)),
+    ("a window over every parent", () -> PF.Result.objects.values("resultid", "n" => _QB2045.RowNumber(over = _QB2045.WindowOver(order_by = "resultid"))),
+     ("window function", "partition_by = \"driverid\"")),
+    ("a window over another column's groups", () -> PF.Result.objects.values("resultid", "n" => _QB2045.RowNumber(over = _QB2045.WindowOver(partition_by = "points", order_by = "resultid"))),
+     ("window function", "partition_by = \"driverid\"")),
+    ("a window inside a function", () -> PF.Result.objects.values("resultid", "n" => _QB2045.Coalesce(_QB2045.RowNumber(over = _QB2045.WindowOver(partition_by = "driverid", order_by = "resultid")), 0)),
+     ("window function", "project the window itself")),
+    ("not a query", () -> [1, 2], ("takes a query",)),
+    ("a query's rows", () -> [Dict{Symbol,Any}(:resultid => 10)], ("takes a query",)),
+  )
+  err, sent = _count2045(() -> _pf_err(() -> PF.Driver.objects.prefetch_related("results" => f()).list()))
+  @test err isa PormG.PormGError
+  @test isempty(sent)
+  # Also when the main query finds no parent.
+  @test _pf_err(() -> PF.Driver.objects.filter("driverid" => -1).prefetch_related("results" => f()).list()) isa PormG.PormGError
+  for fragment in fragments
+    @test occursin(fragment, _pf_msg(err))
+  end
+end
+
+@testset "more refusals of a custom query (#2045)" begin
+  # A nested prefetch, on a relation the child does have.
+  err = _pf_err(() -> PF.Team.objects.prefetch_related("drivers" => PF.Driver.objects.prefetch_related("results")))
+  @test err isa QueryBuildError && occursin("prefetch_related() of its own", _pf_msg(err))
+  # The path back over the many-to-many shares the join that says whose row it is; inside an Exists it does not.
+  back = PF.Sponsor.objects.filter("drivers__surname" => "Prost").distinct(false)
+  err, sent = _count2045(() -> _pf_err(() -> PF.Driver.objects.prefetch_related("sponsors" => back).list()))
+  @test isempty(sent) && err isa PormG.PormGError
+  err, sent = _count2045(() -> _pf_err(() -> PF.Driver.objects.prefetch_related("sponsors" => PF.Sponsor.objects.values("name", "drivers__surname")).list()))
+  @test isempty(sent) && err isa QueryBuildError && occursin("the relation back to pf_driver", _pf_msg(err))
+  # On a many-to-many, a join that repeats rows, or that goes through the link's own model: the loaded rows would lack
+  # the repeats, or miss rows. `ref => name` takes the name the accessor filters by.
+  for (accessor, own, fragment) in (("circuits", PF.Circuit.objects.values("name", "races__year"), "can repeat a pf_circuit row"),
+                                    ("circuits", PF.Circuit.objects.values("name", "pf_visit__driver__surname"), "can repeat a pf_circuit row"),
+                                    ("friends", PF.Driver.objects.values("surname", "friends__surname"), "can repeat a pf_driver row"),
+                                    ("sponsors", PF.Sponsor.objects.with("c" => PF.Sponsor.objects.values("id", "name"); join_field = "id" => "id").values("name", "c__name"), "can repeat a pf_sponsor row"),
+                                    ("circuits", PF.Circuit.objects.values("ref" => "name"), "ref"))
+    err, sent = _count2045(() -> _pf_err(() -> PF.Driver.objects.prefetch_related(accessor => own).list()))
+    @test isempty(sent) && err isa PormG.PormGError && occursin(fragment, _pf_msg(err))
+    @test _pf_err(() -> inspect_query(PF.Driver.objects.prefetch_related(accessor => own))) isa PormG.PormGError   # shows nothing list() refuses
+  end
+  # The link's own model again, where its key is unique: the join repeats nothing, and is still the one that decides
+  # whose row each one is, so a condition on it changed which rows a parent had.
+  key = PF.Visit.fields["circuit"]
+  key.unique = true
+  try
+    for join in ("LEFT", "INNER")
+      own = PF.Circuit.objects.on("pf_visit", "driver" => 1; join_type = join).values("name", "pf_visit__id")
+      @test inspect_query(own) isa Dict
+      err, sent = _count2045(() -> _pf_err(() -> PF.Driver.objects.prefetch_related("circuits" => own).list()))
+      @test isempty(sent) && err isa QueryBuildError && occursin("or the link table itself", _pf_msg(err))
+    end
+  finally
+    key.unique = false
+  end
+  # More values of its own than one statement binds.
+  err = _pf_err(() -> PF.Driver.objects.prefetch_related("results" => PF.Result.objects.filter("points__@in" => collect(1:32_766))).list())
+  @test err isa QueryBuildError && occursin("leaves no room for the parents' keys", _pf_msg(err))
+  # A bad name beside a good one, and a window on a many-to-many.
+  @test _pf_err(() -> PF.Driver.objects.prefetch_related("nope" => PF.Result.objects)) isa UnknownFieldError
+  windowed = PF.Sponsor.objects.values("id", "n" => _QB2045.RowNumber(over = _QB2045.WindowOver(partition_by = "id", order_by = "id")))
+  @test occursin("several parents", _pf_msg(_pf_err(() -> PF.Driver.objects.prefetch_related("sponsors" => windowed))))
+end
+
 end
 StatementCounter.uninstall!()

@@ -18,24 +18,73 @@ function _prefetch_related!(q::SQLObject, names::Tuple)
   isempty(names) && throw(QueryBuildError(
     "prefetch_related() needs at least one relation to load, e.g. prefetch_related(\"sponsors\")."))
   relations = q.prefetch === nothing ? String[] : copy(q.prefetch.relations)
-  for name in names
+  queries = q.prefetch === nothing ? Union{Nothing,SQLObjectQuery}[] : copy(q.prefetch.queries)
+  for arg in names
+    name, own = arg isa Pair ? (arg.first, arg.second) : (arg, nothing)
     name isa Union{AbstractString,Symbol} || throw(QueryBuildError(
-      "Invalid prefetch_related() argument: a $(typeof(name)) — name a relation, e.g. prefetch_related(\"sponsors\")."))
+      "Invalid prefetch_related() argument: a $(typeof(arg)) — name a relation, e.g. prefetch_related(\"sponsors\"), or " *
+      "give it a query, \"sponsors\" => M.Sponsor.objects.order_by(\"name\")."))
     accessor = String(name)
-    _prefetch_relation(q.model, accessor)   # refuses a name that is not a relation to load
+    relation = _prefetch_relation(q.model, accessor)   # refuses a name that is not a relation to load
     accessor in relations && throw(QueryBuildError(
       "prefetch_related() names \e[4m\e[31m$(accessor)\e[0m twice: each relation is loaded once."))
     push!(relations, accessor)
+    push!(queries, arg isa Pair ? _prefetch_own_query(own, accessor, relation) : nothing)
   end
-  q.prefetch = _prefetch_request(relations)
+  q.prefetch = _prefetch_request(relations, queries)
   return q
 end
-_prefetch_request(relations::Vector{String}) =
-  PrefetchState(relations, nothing, ProjectionNode[], FilterNode[], 0, SQLTypeOrder[])
+_prefetch_request(relations::Vector{String}, queries::Vector{Union{Nothing,SQLObjectQuery}}) =
+  PrefetchState(relations, queries, nothing, ProjectionNode[], FilterNode[], 0, SQLTypeOrder[],
+                OrderedCollections.OrderedDict{String,CTEDict}(), OrderedCollections.OrderedDict{String,PathJoin}(),
+                OrderedCollections.OrderedDict{String,AliasJoin}())
+
+# The caller's query for one relation, checked and copied, so later calls on it do not reach this one (as a CTE's body
+# is, #43). What is refused is what would mean something else over every parent's rows at once than over one parent's:
+# the loaded rows are the rows `query` returns filtered by the relation, one parent at a time.
+function _prefetch_own_query(own, accessor::String, relation)::SQLObjectQuery
+  own isa ObjectHandler || throw(QueryBuildError(
+    "prefetch_related(\"$(accessor)\" => …) takes a query, got a $(typeof(own)): " *
+    "\"$(accessor)\" => M.<Model>.objects.filter(…)."))
+  q = own.object
+  child = relation isa Models.ReverseRelation ? relation.model_resolved : relation.related_model_resolved
+  refuse(what, fix) = throw(QueryBuildError(
+    "prefetch_related(\"$(accessor)\" => query): \e[4m\e[31m$(what)\e[0m. $(fix)"))
+  q.model === child || refuse("the query reads $(q.model.name), and $(accessor) returns rows of $(child.name)",
+    "Start it from that model's objects.")
+  (q.limit !== nothing || q.offset != 0) && refuse("the query has a limit or an offset, which would cut the rows of all " *
+    "the parents together, not of each one", "Number the rows of each parent with a window function partitioned by the " *
+    "relation's key, or take the first ones in Julia: first(row.$(accessor).all().list(), 3).")
+  q.distinct && refuse("the query is distinct(), which would compare rows of different parents",
+    "Drop distinct() and compare the loaded rows by their columns: unique(r -> r.<column>, row.$(accessor).all().list()).")
+  any(v -> _contains_agg(v.field), q.values) && refuse("the query aggregates, so its rows are groups and belong to no parent",
+    "Aggregate in the main query, values(\"<column>\", \"n\" => Count(\"$(accessor)__<column>\")).")
+  q.for_update === nothing || refuse("the query locks its rows with select_for_update()",
+    "Lock them with a query of their own.")
+  q.prefetch === nothing || isempty(q.prefetch.relations) || refuse("the query has a prefetch_related() of its own",
+    "Only the main query's rows load relations; read the further rows with a query of their own.")
+  for v in q.values
+    _is_window_expr(v.field) || continue
+    _partitioned_by_relation(v.field, relation) || refuse("the query projects a window function over the rows of every parent",
+      relation isa Models.ReverseRelation ?
+        "Partition it by the relation, partition_by = \"$(relation.fk_field)\", and project the window itself." :
+        "A many-to-many row may belong to several parents, so compute it on the loaded rows in Julia.")
+  end
+  kept = deepcopy(own).object
+  empty!(kept.insert)     # left by a write made with the same object; a read has no use for it
+  return kept
+end
+
+# Whether a window's rows are one parent's rows: it is partitioned by the foreign key the relation is matched on.
+function _partitioned_by_relation(@nospecialize(node), relation)::Bool
+  (relation isa Models.ReverseRelation && node isa WindowFunction) || return false
+  fk = String(relation.fk_field)
+  return any(p -> (p isa SQLField ? p.field : p) == fk, node.over.partition_by)
+end
 
 # A copied query loads the same relations. It never carries loaded rows: `row.result.all().copy()` is a query.
 _copy_prefetch(::Nothing) = nothing
-_copy_prefetch(p::PrefetchState) = isempty(p.relations) ? nothing : _prefetch_request(copy(p.relations))
+_copy_prefetch(p::PrefetchState) = isempty(p.relations) ? nothing : _prefetch_request(copy(p.relations), copy(p.queries))
 
 # The relation `accessor` names on `model`: what the row accessor of that name reads.
 function _prefetch_relation(model::Models.ModelType, accessor::String)::Union{Models.ReverseRelation,Models.ManyToManyRelation}
@@ -69,14 +118,14 @@ end
     "foreign key accessor; $(listed).")
 end
 
-function _prefetch_source(q::SQLObjectQuery, accessor::String)::PrefetchSource
+function _prefetch_source(q::SQLObjectQuery, accessor::String, own::Union{Nothing,SQLObjectQuery})::PrefetchSource
   relation = _prefetch_relation(q.model, accessor)
   child = relation isa Models.ReverseRelation ? relation.model_resolved : relation.related_model_resolved
   key = q.connect_key !== nothing ? q.connect_key : q.model.connect_key
   child.connect_key == q.model.connect_key || throw(QueryBuildError(
     "prefetch_related(\"$(accessor)\"): $(child.name) is registered on the database $(child.connect_key) and " *
     "$(q.model.name) on $(q.model.connect_key). Both queries read one database: read this relation with a query of its own."))
-  return PrefetchSource(accessor, q.model, relation, child::Models.ModelType, key)
+  return PrefetchSource(accessor, q.model, relation, child::Models.ModelType, key, own)
 end
 
 # The parent's field a related row is matched on.
@@ -109,7 +158,7 @@ end
 @noinline function _list_prefetched(objct::SQLObjectHandler)::Vector{PormGRow}
   loaded = _loaded_relation(objct.object)
   loaded === nothing || return _fresh_rows(loaded)
-  _check_prefetch_projection(objct.object)
+  _check_prefetch(objct.object)
   return _load_related!(objct.object, _list_owned(objct, Val(:row))::Vector{PormGRow})
 end
 
@@ -118,7 +167,7 @@ end
 function _prefetch_before(objct::SQLObjectHandler, format, terminal::String, show_query::Symbol)
   (objct.object.prefetch === nothing || show_query !== :execute) && return nothing
   format isa Type && return _refuse_prefetch(objct, "$(terminal)(T)")
-  return _check_prefetch_projection(objct.object)
+  return _check_prefetch(objct.object)
 end
 _prefetch_one(objct::SQLObjectHandler, ::Nothing) = nothing
 function _prefetch_one(objct::SQLObjectHandler, row)
@@ -126,13 +175,73 @@ function _prefetch_one(objct::SQLObjectHandler, row)
   return row
 end
 
+# What can only be checked once the query is complete, and still before any SQL.
+function _check_prefetch(q::SQLObjectQuery)
+  _prefetches(q) || return nothing
+  _check_prefetch_projection(q)
+  for (accessor, own) in zip(q.prefetch.relations, q.prefetch.queries)
+    own === nothing || _check_own_query(_prefetch_source(q, accessor, own), own)
+  end
+  return nothing
+end
+
+# A caller's query on another database, or one whose own path crosses back over the many-to-many. That path would share
+# the join that says whose row each is: `filter("drivers__surname" => "Senna")` on the sponsors of every driver means
+# "a sponsor Senna has", and on the shared join it would mean "Senna's own link".
+function _check_own_query(source::PrefetchSource, own::SQLObjectQuery)
+  key = own.connect_key !== nothing ? own.connect_key : own.model.connect_key
+  key == source.connect_key || throw(QueryBuildError(
+    "prefetch_related(\"$(source.accessor)\" => query): the query runs on the database \e[4m\e[31m$(key)\e[0m and the main " *
+    "query on \e[4m\e[32m$(source.connect_key)\e[0m. Both read one database: give them the same db(…)."))
+  # Both queries this one becomes are built here for a sample key, so whatever they raise (an unknown field, a column
+  # name taken twice, a join that repeats rows) is raised before the main query runs, and also when it finds no parent.
+  key = _sample_key(source)
+  built = _render_select(_accessor_query(source, key); show_query = :sql).instruction
+  source.relation isa Models.ManyToManyRelation && _check_m2m_joins(source, built)
+  _render_select(_related_query(source, Any[key]); show_query = :sql)
+  return nothing
+end
+
+# What the accessor of the parent with `key` asks the database: the caller's query, filtered by that parent.
+function _accessor_query(source::PrefetchSource, @nospecialize(key))::ObjectHandler
+  data = Dict{Symbol,Any}(Symbol(_prefetch_owner_field(source)) => key)
+  dropped = LoadedRelation(source, data, Some{Any}(key), Dict{Symbol,Any}[], false)
+  relation = source.relation
+  return relation isa Models.ReverseRelation ?
+    _reverse_query(ReverseManager(source.owner, source.accessor, source.child, relation, data, dropped)) :
+    _m2m_query(ManyToManyManager(source.owner, source.child, relation, key, dropped))
+end
+
+# A many-to-many's second query joins the link table, once per parent of a row, and a pair linked twice is dropped after.
+# A join of the caller's that repeats rows cannot be told from that, and one through the relation back, or through the
+# link's own model, would be the very join that decides whose row each one is. The accessor's own query has neither
+# problem (it filters by `IN`), so the two would answer differently: refused.
+function _check_m2m_joins(source::PrefetchSource, built::SQLInstruction)
+  back = source.relation.inverse_accessor
+  paths = built.row_path
+  paths !== nothing && any(p -> p == back || startswith(p, back * "__"), paths) && throw(QueryBuildError(
+    "prefetch_related(\"$(source.accessor)\" => query): the query uses \e[4m\e[31m$(back)\e[0m, the relation back to " *
+    "$(source.owner.name), which also decides whose row each one is. Filter the main query by it, or ask inside an " *
+    "Exists(…) subquery."))
+  link = source.relation.through_table
+  all(row -> _joins_one_row(row) && _joined_table(row) != link, built.row_join) || throw(QueryBuildError(
+    "prefetch_related(\"$(source.accessor)\" => query): the query joins a table that can repeat a $(source.child.name) row, " *
+    "or the link table itself (a reverse or many-to-many path, a CTE or a cjoin_on), and on a many-to-many relation those repeats cannot be told " *
+    "from a $(source.child.name) shared by two parents. Ask about the other table inside an Exists(…) or a " *
+    "Subquery(…), or read this relation without prefetch_related()."))
+  return nothing
+end
+_joins_one_row(row::Union{ModelJoin,AnchorlessJoin})::Bool = !_to_many(row)
+_joins_one_row(::JoinRow)::Bool = false      # a CTE: nothing says how many of its rows match
+_joined_table(row::Union{ModelJoin,AnchorlessJoin})::String = row.b
+
 # A projection that leaves the parents' key out has nothing to match the related rows on. Said before the query runs,
 # and so also when it returns no row. A wildcard reads every column. A key projected under another name does not count:
 # the accessor reads the key by the field's name.
 function _check_prefetch_projection(q::SQLObjectQuery)
   _prefetches(q) || return nothing
   # Resolved here so that a relation that cannot be read on this database is refused before any SQL, whatever is read.
-  fields = String[_prefetch_owner_field(_prefetch_source(q, accessor)) for accessor in q.prefetch.relations]
+  fields = String[_prefetch_owner_field(_prefetch_source(q, accessor, nothing)) for accessor in q.prefetch.relations]
   names = _projected_names(q)
   for accessor in q.prefetch.relations
     accessor in names && throw(QueryBuildError(
@@ -162,8 +271,8 @@ end
 # Load every relation `q` asks for, for `rows`, its result.
 function _load_related!(q::SQLObjectQuery, rows::Vector{PormGRow})::Vector{PormGRow}
   (isempty(rows) || !_prefetches(q)) && return rows
-  for accessor in q.prefetch.relations
-    _load_relation!(rows, _prefetch_source(q, accessor))
+  for (accessor, own) in zip(q.prefetch.relations, q.prefetch.queries)
+    _load_relation!(rows, _prefetch_source(q, accessor, own))
   end
   return rows
 end
@@ -211,8 +320,13 @@ end
 # statement, or one per group of keys that fits the connection's bind limit where a list binds one value a key.
 function _fetch_related!(groups::Dict{Any,Vector{Dict{Symbol,Any}}}, source::PrefetchSource, wanted::Vector{Any})
   size = _with_connection(_related_query(source, Any[])) do _, connection, _
-    _binds_list_as_array(connection) ? length(wanted) :
-      _effective_chunk_size(0, 1, 0, _backend_parameter_limit(connection), :prefetch_related, _backend_name(connection))
+    _binds_list_as_array(connection) && return length(wanted)
+    room = _backend_parameter_limit(connection) - _own_parameters(source)
+    room >= 1 || throw(QueryBuildError(
+      "prefetch_related(\"$(source.accessor)\" => query): the query binds as many values as one $(_backend_name(connection)) " *
+      "statement takes ($(_backend_parameter_limit(connection))), which leaves no room for the parents' keys. Filter it by a " *
+      "subquery instead of a list of values."))
+    return room
   end
   hidden, hidden_related = Symbol(_PREFETCH_KEY), Symbol(_PREFETCH_RELATED)
   # The accessor's own query returns each related row once (`IN`, #1002) whatever the link table holds, and a link
@@ -234,6 +348,13 @@ function _fetch_related!(groups::Dict{Any,Vector{Dict{Symbol,Any}}}, source::Pre
   return nothing
 end
 
+# How many values the caller's own query binds, beside the keys.
+function _own_parameters(source::PrefetchSource)::Int
+  source.query === nothing && return 0
+  parameters = _render_select(_related_query(source, Any[]); show_query = :sql).instruction.parameters
+  return parameters === nothing ? 0 : length(parameters.parameters)
+end
+
 # A row whose key equals no key that was asked for: the database matched two values Julia tells apart. Raised rather
 # than skipped, because skipping would leave a parent's row out without a word.
 _prefetch_unmatched(source::PrefetchSource) = QueryBuildError(
@@ -251,17 +372,27 @@ function _related_query(source::PrefetchSource, keys::Vector{Any})::ObjectHandle
   path = relation isa Models.ReverseRelation ?
     _reverse_key_path(String(relation.fk_field), source.owner, _prefetch_owner_field(source)) :
     relation.inverse_accessor * "__" * relation.owner_pk
-  q = object(source.child)
+  q = _own_or_all(source)
   q.object.connect_key = source.connect_key
   q.filter(path * "__@in" => keys)
-  if relation isa Models.ReverseRelation
-    q.values("*", _PREFETCH_KEY => path)
-  else
-    q.values("*", _PREFETCH_KEY => path, _PREFETCH_RELATED => relation.related_pk)
-  end
+  hidden = Any[_PREFETCH_KEY => path]
+  relation isa Models.ManyToManyRelation && push!(hidden, _PREFETCH_RELATED => relation.related_pk)
+  # The caller's projection as it is, and the hidden columns after it. Their nodes come from a query of their own,
+  # because `values()` replaces a projection.
+  extra = object(source.child).values(hidden...).object.values
+  q.object.values = ProjectionNode[q.object.values; extra]
+  _reject_duplicate_projection_names(q.object)
   # The accessor's `IN` returns a many-to-many's rows by their own key wherever the engine reads the list sorted
   # (SQLite does), and the link join returns them by link. Neither order is promised; this one is the closer.
-  relation isa Models.ManyToManyRelation && q.order_by(relation.related_pk)
+  relation isa Models.ManyToManyRelation && isempty(_order_terms(q.object)) && q.order_by(relation.related_pk)
+  return q
+end
+
+# The query the relation starts from: the caller's, copied, or every row. With no `values` of its own it reads the
+# model's columns, spelled `*` because the joins added to it would otherwise ask for a projection.
+function _own_or_all(source::PrefetchSource)::ObjectHandler
+  q = source.query === nothing ? object(source.child) : ObjectHandler(object = deepcopy(source.query))
+  isempty(q.object.values) && q.values("*")
   return q
 end
 
@@ -269,12 +400,20 @@ end
 
 # `q`, the query `all()` built for a prefetched row, answering with the loaded rows for as long as nobody changes it.
 _with_loaded_rows!(q::ObjectHandler, ::Nothing) = q
+# With a query of the caller's, `all()` is that query for this parent, also after a write dropped the rows: the
+# accessor keeps meaning what `prefetch_related` was told.
 function _with_loaded_rows!(q::ObjectHandler, entry::LoadedRelation)
+  if entry.source.query !== nothing
+    owner = q.object.filter
+    q = _own_or_all(entry.source)
+    append!(q.object.filter, owner)
+  end
   o = q.object
   # What the loaded query ran on, so that a query that does read the database asks the same one, also after a write.
   o.connect_key = entry.source.connect_key
   (entry.valid && _loaded_key_holds(entry)) || return q
-  o.prefetch = PrefetchState(String[], entry, o.values, o.filter, length(o.filter), _order_terms(o))
+  o.prefetch = PrefetchState(String[], Union{Nothing,SQLObjectQuery}[], entry, o.values, o.filter, length(o.filter), _order_terms(o),
+                             copy(o.ctes), copy(o.custom_join), copy(o.alias_join))
   return q
 end
 
@@ -294,10 +433,13 @@ function _loaded_relation(q::SQLObjectQuery)::Union{Nothing,LoadedRelation}
   (entry === nothing || !entry.valid) && return nothing
   unchanged = q.values === p.values && q.filter === p.filter && length(q.filter) == p.filters && _order_terms(q) === p.order &&
     q.limit === nothing && q.offset == 0 && !q.distinct && q.for_update === nothing && isempty(q.insert) &&
-    isempty(q.ctes) && isempty(q.custom_join) && isempty(q.alias_join) && isempty(p.relations) &&
-    q.connect_key == entry.source.connect_key
+    _same_entries(q.ctes, p.ctes) && _same_entries(q.custom_join, p.custom_join) && _same_entries(q.alias_join, p.alias_join) &&
+    isempty(p.relations) && q.connect_key == entry.source.connect_key
   return unchanged ? entry : nothing
 end
+# `with`, `on`, `cjoin` and `cjoin_on` put a new value under a name; none changes the one that is there.
+_same_entries(now, built)::Bool =
+  length(now) == length(built) && all(((name, entry),) -> get(built, name, nothing) === entry, now)
 
 # New rows over copies of the loaded ones, as each read of the database gives: two readers, or two parents of one
 # many-to-many row, never share a row that one of them may change.
@@ -312,10 +454,11 @@ function _fresh_data(row::Dict{Symbol,Any})::Dict{Symbol,Any}
 end
 
 # `first()` from the loaded rows. With no `order_by` the database chooses which of several rows is first, so only it
-# can answer (Django queries here too).
+# can answer (Django queries here too). A query of the caller's with an order has said which one is.
 function _loaded_first(entry::LoadedRelation)::Union{Nothing,Some{Union{Nothing,PormGRow}}}
   isempty(entry.rows) && return Some{Union{Nothing,PormGRow}}(nothing)
-  length(entry.rows) == 1 || return nothing
+  own = entry.source.query
+  (length(entry.rows) == 1 || (own !== nothing && !isempty(_order_terms(own)))) || return nothing
   return Some{Union{Nothing,PormGRow}}(_owned_row(_fresh_data(entry.rows[1]), entry.source.child))
 end
 
@@ -330,8 +473,9 @@ _drop_loaded!(q::SQLObjectQuery) =
 # real keys are the rows the main query has yet to return.
 function _inspect_prefetch(q::SQLObjectQuery, connection)::Vector{Dict{Symbol,Any}}
   out = Dict{Symbol,Any}[]
-  for accessor in q.prefetch.relations
-    source = _prefetch_source(q, accessor)
+  _check_prefetch(q)
+  for (accessor, own) in zip(q.prefetch.relations, q.prefetch.queries)
+    source = _prefetch_source(q, accessor, own)
     # `query` and not `inspect_query`, which is what calls this: `inspect_query` renders a delete too, so the recursion
     # would put the whole cascade in one inference cycle, and Julia then compiled its probe 75 times over, untyped.
     # Loading PormG beside Postgres.jl took 1.1 s longer for it.

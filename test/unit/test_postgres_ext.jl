@@ -26,9 +26,6 @@ include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
 const CP = PormG.ConnectionPool
 const PGExt = Base.get_extension(PormG, :PormGPostgresExt)
-# Postgres.jl 2.7.0 checks `sslmode`/`gssencmode` in `parse_dsn`; before it, only in `connect` (#1744).
-# `[compat]` admits both (floor-resolve runs 2.6), so the tests where the two decide differently gate on it.
-const PG_PARSES_MODES = pkgversion(Postgres) >= v"2.7.0"
 const LibPQExtMod = Base.get_extension(PormG, :PormGLibPQExt)
 const PostgresPool = CP.PostgresConnectionPool{:postgres}
 const LibPQPool = CP.PostgresConnectionPool{:libpq}
@@ -266,9 +263,7 @@ end
     ("host=h port=SECport dbname=f1", "parameter `port` is not an integer", ["SECport"]),
     ("host=h connect_timeout='1 SECct' dbname=f1", "parameter `connect_timeout` is not an integer", ["SECct"]),
     ("host=h debug=SECdbg dbname=f1", "parameter `debug` is not a boolean", ["SECdbg"]),
-    # Postgres.jl 2.9 has it; before, the refusal names the release instead of "parameter 2".
-    ("host=h read_timeout=SECrt dbname=f1", PGExt._HAS_READ_TIMEOUT ? "parameter `read_timeout` is not an integer" :
-     "sets `read_timeout`, which Postgres.jl has from version 2.9.0", ["SECrt"]),
+    ("host=h read_timeout=SECrt dbname=f1", "parameter `read_timeout` is not an integer", ["SECrt"]),
     ("host=h numeric_overflow=SECno dbname=f1", "parameter `numeric_overflow` must be `warn` or `error`", ["SECno"]),
     ("host=h sslsni=1 dbname=f1", "sets `sslsni`, a libpq parameter the Postgres.jl driver does not support", String[]),
     # A word in a key position that is no keyword: by position. Here it is a password's second word.
@@ -398,18 +393,13 @@ end
 end
 
 @testset "sslmode and gssencmode are refused before any I/O, by name, never by value (#1242)" begin
-  # What: a `sslmode`/`gssencmode` value Postgres.jl parses but refuses when it connects — libpq's
-  # `allow`/`verify-ca`, an empty value, a password fragment — in keyword form, URL form and from
+  # What: a `sslmode`/`gssencmode` value Postgres.jl refuses — libpq's `allow`/`verify-ca`, an empty value, a password fragment — in keyword form, URL form and from
   # `PGSSLMODE`/`PGGSSENCMODE`. Expected: `_checked_params` refuses it with an
   # `InvalidConfigurationError` that names the setting and lists the values the driver accepts, never
-  # the value; the accepted values pass in any case. Why: the driver checks these only after opening
-  # the socket, and its `invalid sslmode: <value>` echoes the value — the tail of a password when an
-  # unencoded `?` spilled it into the query with no `@` for the #662 check to catch.
+  # the value; the accepted values pass in any case. Why: the driver's own refusal echoes the value — the
+  # tail of a password when an unencoded `?` spilled it into the query with no `@` for the #662 check to catch.
   # The accepted set is `_CONNECT_TIME_VALUES`, a copy of the driver's (#1257), compared with it in the
-  # testset below on a driver that checks the modes when it parses. Where the check runs depends on the
-  # release (#1744): before 2.7 only in `connect`, so `_checked_params` refuses after the parse; from 2.7
-  # in `parse_dsn`, so the driver refuses first and PormG's naming pass names the setting. The messages
-  # below are the same on both.
+  # testset below. The driver refuses in `parse_dsn` (#1744), and PormG's naming pass names the setting.
   refusal(dsn) = (try PGExt._checked_params(dsn); "" catch e; e isa PormG.InvalidConfigurationError ? PormG.error_message(e) : rethrow() end)
   withenv("PGSSLMODE" => nothing, "PGGSSENCMODE" => nothing) do
     for (dsn, field) in (("host=h sslmode=allow dbname=f1", "sslmode"),
@@ -432,17 +422,10 @@ end
     for dsn in ("host=h sslmode='' dbname=f1", "postgresql://u:p@h/f1?gssencmode=")
       @test occursin("is empty", refusal(dsn))
     end
-    # Under `gssencmode=require` a driver that checks the modes only in `connect` never reads `sslmode`
-    # (it connects over GSS or fails before TLS), so a `sslmode` it would refuse still connects, and is
-    # not refused. From 2.7 the driver refuses it in `parse_dsn` regardless: the driver's decision, and
-    # PormG names the setting (#1744). Gated on the release, as #1533 gated Reseau. `prefer` falls back
-    # to TLS and reads it, so it is refused on both.
-    if PG_PARSES_MODES
-      msg = refusal("host=h gssencmode=REQUIRE sslmode=verify-ca dbname=f1")
-      @test occursin("the PostgreSQL connection's `sslmode`", msg) && !occursin("verify-ca", msg)
-    else
-      @test refusal("host=h gssencmode=REQUIRE sslmode=verify-ca dbname=f1") == ""
-    end
+    # Under `gssencmode=require` the connection never reads `sslmode`, and the driver refuses a bad one all the
+    # same, when it parses (#1744).
+    msg = refusal("host=h gssencmode=REQUIRE sslmode=verify-ca dbname=f1")
+    @test occursin("the PostgreSQL connection's `sslmode`", msg) && !occursin("verify-ca", msg)
     @test occursin("`sslmode`", refusal("host=h gssencmode=prefer sslmode=verify-ca dbname=f1"))
     @test occursin("`gssencmode`", refusal("host=h gssencmode=SECg sslmode=verify-ca dbname=f1"))
     # The accepted values pass, compared lower-cased as the driver compares them.
@@ -451,7 +434,7 @@ end
       @test refusal(dsn) == ""
     end
   end
-  # From the environment: the setting is named, the variable too, the value never. On 2.7 the driver
+  # From the environment: the setting is named, the variable too, the value never. The driver
   # refuses it in `parse_dsn`, and the refusal path reads the variable to name it (#1744).
   msg = withenv(() -> refusal("host=h dbname=f1"), "PGSSLMODE" => "SECenv", "PGGSSENCMODE" => nothing)
   @test occursin("`sslmode` (from the connection string or `PGSSLMODE`)", msg)
@@ -466,10 +449,6 @@ end
   msg = withenv(() -> refusal("host=h sslmode=require dbname=f1"),
                 "PGSSLMODE" => "SECenv", "PGGSSENCMODE" => nothing, "PGPORT" => "abc")
   @test !isempty(msg) && !occursin("`sslmode`", msg) && !occursin("SECenv", msg)
-  # The probe the extension asks agrees with the release this file gates on, whatever the environment
-  # holds: a bad `PGPORT` does not make a driver that checks modes only in `connect` look like 2.7.
-  @test PGExt._driver_parses_modes() == PG_PARSES_MODES
-  @test withenv(PGExt._driver_parses_modes, "PGPORT" => "abc", "PGCONNECT_TIMEOUT" => "x") == PG_PARSES_MODES
 end
 
 @testset "the mode table agrees with the driver's own check (#1744, #1257)" begin
@@ -477,22 +456,16 @@ end
   # through the public `validate_dsn`, over libpq's full mode lists, case variants, an empty value and
   # garbage, in keyword and URL form. Expected: the driver accepts a value exactly when the table does.
   # Why: the table is a copy, and a copy drifts. A mode the driver starts accepting (libpq's `allow`,
-  # `verify-ca`) that the table lacks would make PormG refuse a configuration the driver connects with
-  # (the #1247 break), and a mode the table keeps after the driver drops it would be refused by the
-  # driver under PormG's name. Before 2.7 the driver checks the modes only in `connect`, where no public
-  # call reaches without a server, so there the comparison cannot run.
-  if !PG_PARSES_MODES
-    @test !PGExt._driver_parses_modes()
-  else
-    candidates = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full",
-                  "DISABLE", "Prefer", "REQUIRE", "Verify-Full", "", "on", "x", "sec"]
-    withenv([k => nothing for k in keys(ENV) if startswith(k, "PG")]...) do
-      for (field, accepted) in PGExt._CONNECT_TIME_VALUES, v in candidates
-        mine = PGExt._mode_accepted(v, accepted)
-        for dsn in ("host=h $(field)='$(v)' dbname=f1", "postgresql://u:p@h/f1?$(field)=$(v)")
-          theirs = Postgres.validate_dsn(dsn) === nothing
-          @test (field, v, dsn, theirs) == (field, v, dsn, mine)
-        end
+  # `verify-ca`) that the table lacks would be left out of the values a refusal lists, and a mode the table
+  # keeps after the driver drops it would leave that refusal unnamed.
+  candidates = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full",
+                "DISABLE", "Prefer", "REQUIRE", "Verify-Full", "", "on", "x", "sec"]
+  withenv([k => nothing for k in keys(ENV) if startswith(k, "PG")]...) do
+    for (field, accepted) in PGExt._CONNECT_TIME_VALUES, v in candidates
+      mine = PGExt._mode_accepted(v, accepted)
+      for dsn in ("host=h $(field)='$(v)' dbname=f1", "postgresql://u:p@h/f1?$(field)=$(v)")
+        theirs = Postgres.validate_dsn(dsn) === nothing
+        @test (field, v, dsn, theirs) == (field, v, dsn, mine)
       end
     end
   end
@@ -551,9 +524,7 @@ end
   # on grammar rows (quoting, `\` escapes, `;`, upper-case keys, spaces around `=`, URL `+`/`%xx`, and
   # `%xx` before the query, #1243) and on a seeded fuzz. Why: a tokenizer that disagreed would refuse a valid string — a behavior change
   # for a working app — or name the wrong key. Compared through the public `Postgres.parse_dsn` only,
-  # so a renamed driver internal cannot turn this red. The `sslmode`/`gssencmode` values are compared
-  # here only on a driver that checks them in `parse_dsn` (2.7 and later, #1744): before that the driver
-  # checks them in `connect`, and PormG's naming pass leaves them to `_checked_params`, so both accept.
+  # so a renamed driver internal cannot turn this red.
   string_fields = ("host", "user", "password", "dbname", "application_name", "options", "sslrootcert",
                    "sslcert", "sslkey", "sslcapath", "sslservername", "krbsrvname")
   problems = String[]
@@ -647,7 +618,7 @@ end
 end
 
 # What: the keywords each typed connect arm (`_dial_keywords`) hands `Postgres.Connection`, for the
-#   shapes `_dial` types (a password, an `sslmode` and, from Postgres.jl 2.9, a `read_timeout`, each set or
+#   shapes `_dial` types (a password, an `sslmode` and a `read_timeout`, each set or
 #   not; `options` always set), read from real
 #   connection strings through `_checked_params` and `_with_session_options` as `_open_connection` does.
 # Expected: the keywords are exactly `ConnectionParams`' fields with the params' values, plus `style`,
@@ -663,31 +634,29 @@ end
 @testset "each typed connect arm passes what the driver's connect passes (#1599)" begin
   CParams = Postgres.ConnectionParams
   optional = Set(f for f in fieldnames(CParams) if fieldtype(CParams, f) isa Union)
-  has_rt = hasfield(CParams, :read_timeout)
-  @test PGExt._HAS_READ_TIMEOUT == has_rt == (pkgversion(Postgres) >= v"2.9.0")
-  @test optional == Set((:password, :options, :sslmode, (has_rt ? (:read_timeout,) : ())..., PGExt._DIAL_UNSET...))
+  @test optional == Set((:password, :options, :sslmode, :read_timeout, PGExt._DIAL_UNSET...))
   declared = Set(Iterators.flatten(Base.kwarg_decl(m) for m in methods(Postgres.Connection)))
   shapes = 0
   base = ("host=h port=6543 user=u password=p dbname=d", "host=h user=u dbname=d",
           "host=h user=u password=p dbname=d sslmode=require", "host=h user=u dbname=d sslmode=disable",
           "host=h user=u password=p dbname=d options='-c search_path=f1'")
-  for dsn in (base..., (has_rt ? map(d -> d * " read_timeout=7", base) : ())...)
+  for dsn in (base..., map(d -> d * " read_timeout=7", base)...)
     p = PGExt._with_session_options(PGExt._checked_params(dsn))
     @test p.options isa String && all(f -> getfield(p, f) === nothing, PGExt._DIAL_UNSET)
-    kw = PGExt._dial_keywords(p, p.password, p.options, p.sslmode, PGExt._dial_read_timeout(p))
+    kw = PGExt._dial_keywords(p, p.password, p.options, p.sslmode, p.read_timeout)
     @test Set(keys(kw)) == Set((fieldnames(CParams)..., :style))
     @test issubset(keys(kw), declared)
     @test all(f -> isequal(kw[f], getfield(p, f)), fieldnames(CParams))
     @test kw.style isa PGExt._PormGStyle
     rt = endswith(dsn, "read_timeout=7") ? 7 : nothing
-    has_rt && @test kw.read_timeout === p.read_timeout === rt
+    @test kw.read_timeout === p.read_timeout === rt
     # `_dial` hands the arm exactly these four values, at their own types.
     took = PGExt._dial(p, (q, pw, o, sm, r) -> (:shape, q === p, pw, o, sm, r), q -> (:open,))
     @test took[1:2] == (:shape, true) && isequal(took[3:6], (p.password, p.options, p.sslmode, rt))
     @test typeof(took[3:6]) == Tuple{typeof(p.password), String, typeof(p.sslmode), typeof(rt)}
     shapes += 1
   end
-  @test shapes == (has_rt ? 10 : 5)
+  @test shapes == 10
   # A shape outside those takes the driver's own connect, with the params as they are.
   for dsn in ("host=h dbname=d connect_timeout=5", "host=h dbname=d application_name=f1",
               "host=h dbname=d sslmode=verify-full sslrootcert=/ca.pem")
@@ -696,13 +665,12 @@ end
     @test PGExt._dial(p, (q, pw, o, sm, r) -> (:shape,), q -> (:open, q === p)) == (:open, true)
   end
   # The arms stand in for the driver's connect only while it is the plain keyword call it is in the
-  # versions `[compat]` admits: a default or a check added there must be reviewed against them. 2.9.0 added
-  # `read_timeout=params.read_timeout` to the call and nothing else.
+  # versions `[compat]` admits: a default or a check added there must be reviewed against them.
   driver_src = replace(read(joinpath(pkgdir(Postgres), "src", "Postgres.jl"), String), "\r\n" => "\n")
   @test occursin("""
     function DBInterface.connect(::Type{Connection}, params::ConnectionParams; debug::Union{Bool, Nothing}=nothing, reconnect::Union{Bool, Nothing}=nothing, statement_cache_maxsize::Union{Integer, Nothing}=nothing, numeric_overflow::Union{Symbol, Nothing}=nothing, style::API.AbstractPostgresStyle=PostgresStyle())
         actual_maxsize = isnothing(statement_cache_maxsize) ? params.statement_cache_maxsize : statement_cache_maxsize
-        Connection(host=params.host, user=params.user, password=params.password, dbname=params.dbname, port=params.port, debug=something(debug, params.debug), reconnect=something(reconnect, params.reconnect), application_name=params.application_name, options=params.options, connect_timeout=params.connect_timeout, sslmode=params.sslmode, sslrootcert=params.sslrootcert, sslcert=params.sslcert, sslkey=params.sslkey, sslcapath=params.sslcapath, sslservername=params.sslservername, gssencmode=params.gssencmode, krbsrvname=params.krbsrvname, gssdelegation=params.gssdelegation, statement_timeout=params.statement_timeout,$(has_rt ? " read_timeout=params.read_timeout," : "") statement_cache_maxsize=actual_maxsize, numeric_overflow=something(numeric_overflow, params.numeric_overflow), style=style)
+        Connection(host=params.host, user=params.user, password=params.password, dbname=params.dbname, port=params.port, debug=something(debug, params.debug), reconnect=something(reconnect, params.reconnect), application_name=params.application_name, options=params.options, connect_timeout=params.connect_timeout, sslmode=params.sslmode, sslrootcert=params.sslrootcert, sslcert=params.sslcert, sslkey=params.sslkey, sslcapath=params.sslcapath, sslservername=params.sslservername, gssencmode=params.gssencmode, krbsrvname=params.krbsrvname, gssdelegation=params.gssdelegation, statement_timeout=params.statement_timeout, read_timeout=params.read_timeout, statement_cache_maxsize=actual_maxsize, numeric_overflow=something(numeric_overflow, params.numeric_overflow), style=style)
     end
     """, driver_src)
 end
@@ -894,14 +862,11 @@ end
   for code in ("57P01", "57P02", "57P03", "57P05", "08000", "08001", "08003", "08004")
     @test lost(_pg_error(code)) && safe(_pg_error(code))
   end
-  # 08006 is lost but never re-run, whatever its message: Postgres.jl 2.9 raises it itself when
-  # `read_timeout` runs out on a statement the server may still finish. The driver's own error is read
-  # where it exists, and a reworded one answers the same.
-  timeouts = Any[_pg_error("08006"), _pg_error("08006"; message = "no reply in time")]
-  if hasfield(Postgres.ConnectionParams, :read_timeout)
-    @test Postgres.API.READ_TIMEOUT_ERROR.code == "08006"
-    push!(timeouts, Postgres.API.READ_TIMEOUT_ERROR)
-  end
+  # 08006 is lost but never re-run, whatever its message: Postgres.jl raises it itself when
+  # `read_timeout` runs out on a statement the server may still finish. The driver's own error is
+  # read, and a reworded one answers the same.
+  @test Postgres.API.READ_TIMEOUT_ERROR.code == "08006"
+  timeouts = Any[_pg_error("08006"), _pg_error("08006"; message = "no reply in time"), Postgres.API.READ_TIMEOUT_ERROR]
   for e in timeouts
     @test lost(e) && !safe(e)
     @test PormG.backend_classify_error(pool, e) === :operational
@@ -919,8 +884,8 @@ end
     end
   end
   @test isdisjoint(raised, PGExt._NEVER_RAN_CODES)
-  # The scan finds what it is for: from 2.9 the timeout's code, before it none.
-  @test raised == (hasfield(Postgres.ConnectionParams, :read_timeout) ? Set(["08006"]) : Set{String}())
+  # The scan finds what it is for: the timeout's code.
+  @test raised == Set(["08006"])
   # Postgres.jl refused before writing: `checkconn` found the socket closed.
   for msg in ("postgres connection has been closed or disconnected",
               "postgres connection has been closed or disconnected; reconnect disabled")
@@ -1073,21 +1038,40 @@ end
 #   the version, the floor, the issue that set it and `Pkg.update()`, and is silent at or above it.
 #   `__init__` calls it on the version captured at precompile, behind the generating-output guard (read
 #   from the source: `__init__` runs once, at load, and a test cannot load the extension again).
-# Expected: `_check_driver_floor(v"2.4.0")` logs one `:warn` matching "2.4.0 … 2.6.0 … #1647 …
+# Expected: `_check_driver_floor(v"2.8.1")` logs one `:warn` matching "2.8.1 … 2.9.0 … #2049 …
 #   Pkg.update()"; at `_DRIVER_FLOOR` and above, nothing at `:warn` or higher. `_DRIVER_VERSION` is the
 #   loaded driver's version, and `__init__`'s body is the guard followed by the check. No SQL.
 # Why (#1719): Julia does not check a weak dependency's `[compat]` when it loads an extension, so a stale
 #   manifest loaded Postgres.jl 2.4.0 silently, and five interrupt tests read as a code bug for days.
 @testset "a Postgres.jl below the floor warns once at load (#1719)" begin
-  @test PGExt._DRIVER_FLOOR == v"2.6.0"
+  @test PGExt._DRIVER_FLOOR == v"2.9.0"
   @test PGExt._DRIVER_VERSION == pkgversion(Postgres)
-  @test_logs (:warn, r"Postgres\.jl 2\.4\.0 is older than 2\.6\.0.*#1647.*#1719.*Pkg\.update\(\)") PGExt._check_driver_floor(v"2.4.0")
+  @test_logs (:warn, r"Postgres\.jl 2\.8\.1 is older than 2\.9\.0.*#2049.*refuse to connect.*Pkg\.update\(\)") PGExt._check_driver_floor(v"2.8.1")
   @test (@test_logs min_level = Base.CoreLogging.Warn PGExt._check_driver_floor(PGExt._DRIVER_FLOOR)) === nothing
-  @test_logs min_level = Base.CoreLogging.Warn PGExt._check_driver_floor(v"2.7.0")
+  @test_logs min_level = Base.CoreLogging.Warn PGExt._check_driver_floor(v"2.9.1")
   # The environment this suite runs in is at or above the floor, so loading the extension warned nothing.
   @test PGExt._DRIVER_VERSION >= PGExt._DRIVER_FLOOR
   src = read(joinpath(pkgdir(PormG), "ext", "PormGPostgresExt.jl"), String)
   @test occursin(r"function __init__\(\)\n  Base\.generating_output\(\) && return nothing\n  _DRIVER_VERSION === nothing \|\| _check_driver_floor\(_DRIVER_VERSION\)\n", src)
+end
+
+# What: the refusal a connect raises when the loaded Postgres.jl is below the floor, and that the connect asks for it
+#   first (read from the source: this process has loaded a driver at the floor, so its own connect never refuses).
+# Expected: an `InvalidConfigurationError` that names the floor, the version found and `Pkg.update()`, and that the pool
+#   treats as permanent, so it is not retried. No SQL.
+# Why (#2049): a stale manifest still loads an older driver (#1719), and the extension reads a field that driver does not
+#   have: without this the connect failed with Julia's `FieldError`, which names neither the driver nor the cure.
+@testset "a connect through a Postgres.jl below the floor is refused by name (#2049)" begin
+  err = PGExt._old_driver_refusal(v"2.8.1")
+  @test err isa PormG.InvalidConfigurationError
+  msg = PormG.error_message(err)
+  @test occursin("needs Postgres.jl 2.9.0 or newer", msg) && occursin("loaded 2.8.1", msg) && occursin("Pkg.update()", msg)
+  # The decision, and that the connect's constant is it.
+  @test PGExt._below_floor(v"2.8.1") && !PGExt._below_floor(v"2.9.0") && !PGExt._below_floor(v"2.9.1")
+  @test PGExt._DRIVER_IS_OLD === false
+  src = replace(read(joinpath(pkgdir(PormG), "ext", "PormGPostgresExt.jl"), String), "\r\n" => "\n")
+  @test occursin("const _DRIVER_IS_OLD = _DRIVER_VERSION !== nothing && _below_floor(_DRIVER_VERSION)\n", src)
+  @test occursin("function _open_connection(pool::_Pool)::Postgres.Connection\n  _DRIVER_IS_OLD && throw(_old_driver_refusal(_DRIVER_VERSION))\n", src)
 end
 
 # What: the typed read's decode of a `Postgres.Result` (`_typed_rows_decoded`: `_PgCells`' `isa` walk over

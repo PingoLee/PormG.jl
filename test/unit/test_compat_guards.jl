@@ -230,7 +230,14 @@ end
 #          so the extension calls `cancel_query!` alone; below 2.6 the statement would run on with
 #          its locks held. Measured before narrowing: this PormG resolves with Postgres 2.6.0,
 #          LibPQ 1.18.0 and PrecompileTools 1.2.0, and an add pinned to Postgres 2.5.0 no longer
-#          resolves. Its range also has a ceiling, `"2.6 - 2.9"`: the testset after this one says why.
+#          resolves.
+#          Then "2.6" -> "2.9" (#2049). The extension reads `ConnectionParams.read_timeout` and passes it to
+#          the connection, a field 2.9.0 added; the arms for drivers without it, and for drivers before 2.7
+#          that check `sslmode` only when they connect, are gone. Measured before narrowing: this PormG
+#          resolves with Postgres 2.9.0 beside LibPQ 1.18.0, and in one environment with Nitro 0.10.0,
+#          HTTP 2.19.0, DataFrames 1.8.3 and the other three drivers; an add pinned to Postgres 2.8.1
+#          no longer resolves.
+#          Its range also has a ceiling, `"2.9 - 2.9"`: the testset after this one says why.
 #   MySQL  raised "2" -> "2.2" (#1502). The extension retries a statement that failed with error
 #          2006 ("MySQL server has gone away"), because MySQL.jl 2.2.0 is the first release where
 #          2006 means the command was never sent: its write failed, or the session was already
@@ -262,12 +269,12 @@ end
 #
 # Asserted as ">= the measured floor" rather than as the literal string, so a legitimate
 # later raise or a widening to a new major still passes. Mutation gate: restoring any of the
-# six to its old range (`"0.10"`, `"1"`, `"1"`, `"0.8"`, `"1"`), lowering Postgres below 2.6,
+# six to its old range (`"0.10"`, `"1"`, `"1"`, `"0.8"`, `"1"`), lowering Postgres below 2.9,
 # MySQL below 2.2.2 or YAML below 0.4.7 fails the matching assertion here.
 # ─────────────────────────────────────────────────────────────────────────────
 # Lower bound of a range's FIRST comma-separated arm, as a VersionNumber. `"0.10.13"` and
 # `"0.10.13, 1"` both give v"0.10.13"; a bare major `"1"` gives v"1.0.0"; a hyphen range
-# `"2.6 - 2.9"` gives v"2.6.0". File-level since #1719, which
+# `"2.9 - 2.9"` gives v"2.9.0". File-level since #1719, which
 # reads it from the driver-floor testset below too.
 function _compat_floor(name::AbstractString)
   entry = _compat_entry(name)
@@ -287,7 +294,7 @@ end
   # `entry !== nothing` and the shape check come FIRST for each name, so a deleted or
   # oddly-spelled bound fails as itself rather than as a downstream `MethodError` on
   # `nothing >= v"..."` or an `ArgumentError` out of `VersionNumber`. The shape regex is the
-  # one the two testsets above use plus a hyphen range (`"2.6 - 2.9"`, the Postgres entry): it
+  # one the two testsets above use plus a hyphen range (`"2.9 - 2.9"`, the Postgres entry): it
   # admits `"1.5"` and `"0.4, 0.5"` and rejects the prefixed forms (`"^1.2"`) that `_compat_floor`
   # cannot parse. CompatHelper writes bare forms, so this is a latent guard.
   for (name, floor) in (
@@ -296,7 +303,7 @@ end
     ("TimeZones", v"1.12.0"),
     ("Aqua", v"0.8.14"),
     ("PrecompileTools", v"1.2.0"),
-    ("Postgres", v"2.6.0"),
+    ("Postgres", v"2.9.0"),
     ("MySQL", v"2.2.2"),
     ("YAML", v"0.4.7"),
   )
@@ -310,17 +317,17 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 # Postgres.jl has a ceiling too: only the minors PormG was tested with
 # What: the `[compat]` entry of `Postgres` is one hyphen range, `"<floor> - <major>.<minor>"`.
-# Expected: `"2.6 - 2.9"`, which admits 2.6.0 up to any 2.9.x and refuses 2.10.0. No SQL.
+# Expected: `"2.9 - 2.9"`, which admits 2.9.0 up to any 2.9.x and refuses 2.10.0. No SQL.
 # Why: the extension reads driver internals (a result row's `data`, `conn.type_registry`,
 #   `conn.server_in_transaction`), which a minor release may change. 2.7 reworded the `sslmode`
 #   refusal (#1744), and 2.9 made `read_timeout` raise the SQLSTATE that PormG re-sent on, so an
 #   autocommit INSERT was stored twice (#2036). With `"2.6"`, each reached apps before PormG was tested on it.
 #
-# WHEN COMPATHELPER OPENS A PR, DO NOT MERGE IT AS WRITTEN. For 2.10 it proposes `"2.6 - 2.9, 2"`,
-# because it writes only the major; that arm admits every 2.x, so it removes the ceiling and the 2.6
+# WHEN COMPATHELPER OPENS A PR, DO NOT MERGE IT AS WRITTEN. For 2.10 it proposes `"2.9 - 2.9, 2"`,
+# because it writes only the major; that arm admits every 2.x, so it removes the ceiling and the 2.9
 # floor. This testset fails on it. Test the new minor (the unit suite, and the `db_2` integration
-# suite through Postgres.jl), then edit the second number by hand: `"2.6 - 2.10"`.
-# Mutation gate: `"2.6"`, `"2.6 - 2"` and `"2.6 - 2.9, 2"` each fail here.
+# suite through Postgres.jl), then edit the second number by hand: `"2.9 - 2.10"`.
+# Mutation gate: `"2.9"`, `"2.9 - 2"` and `"2.9 - 2.9, 2"` each fail here.
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "Postgres.jl is capped at a tested minor" begin
   entry = _compat_entry("Postgres")
@@ -335,13 +342,13 @@ end
 #   the #574 testset above keeps at or above its measured floor). The constant is read from the loaded
 #   extension when it is loaded, and parsed from `ext/<name>.jl` either way, so the guard also bites in an
 #   environment without the driver.
-# Expected: for each driver `_DRIVER_FLOOR` equals the `[compat]` lower bound (Postgres 2.6.0, MySQL
+# Expected: for each driver `_DRIVER_FLOOR` equals the `[compat]` lower bound (Postgres 2.9.0, MySQL
 #   2.2.2), and the parsed source agrees with the loaded constant. No SQL.
 # Why: Julia does not check a weak dependency's `[compat]` when it loads an extension (#1719), so the
 #   floor lives twice: `[compat]` for the resolver, the constant for the load-time warning. Raising one
 #   without the other would warn below the wrong version, or not at all. Equality, not `>=`: a floor
 #   raised in `[compat]` is a floor the warning must name. Mutation gate: `MySQL = "2.2.3"` in
-#   `[compat]`, or `_DRIVER_FLOOR = v"2.5.0"` in `ext/PormGPostgresExt.jl`, fails here.
+#   `[compat]`, or `_DRIVER_FLOOR = v"2.8.0"` in `ext/PormGPostgresExt.jl`, fails here.
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "A driver extension's floor agrees with [compat] (#1719)" begin
   for (name, ext) in (("Postgres", :PormGPostgresExt), ("MySQL", :PormGMySQLExt))

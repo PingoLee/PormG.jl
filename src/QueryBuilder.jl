@@ -121,6 +121,7 @@ include("querybuilder/engine_departures.jl")
 include("querybuilder/object_manager.jl")
 
 include("querybuilder/many_to_many.jl")
+include("querybuilder/reverse_manager.jl")   # #2045: `row.results.all()`, the reverse foreign key accessor
 
 include("querybuilder/operators.jl")
 

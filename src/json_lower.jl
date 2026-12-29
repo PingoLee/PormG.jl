@@ -140,6 +140,10 @@ JSON.StructUtils.lower(::JSON.JSONStyle, r::Models.ReverseRelation) =
 JSON.StructUtils.lower(::JSON.JSONStyle, r::Models.ManyToManyRelation) =
   Dict("pormg_many_to_many" => string(_jl_name(r, :owner_model), ".", _jl_name(r, :field_name)))
 
+# What `row.results` returns (#2045): two whole models and the row's key. The relation's marker, and no key.
+JSON.StructUtils.lower(s::JSON.JSONStyle, m::QueryBuilder.ReverseManager) =
+  JSON.StructUtils.lower(s, getfield(m, :relation))
+
 JSON.StructUtils.lower(::JSON.JSONStyle, q::QueryBuilder.SQLObjectQuery) =
   Dict("pormg_query" => _jl_query_model(q))
 

@@ -140,6 +140,36 @@ A path always ends at a column. `values("result")` or `filter("result" => 1)` na
 itself, so it raises an `UnknownFieldError` that says `result` is a reverse relation and asks for a
 column after it, such as `result__resultid`. The same holds for a `ManyToManyField`, at any hop.
 
+### Related Rows of a Fetched Row
+
+A fetched row answers for the rows that point at it under the same name a path uses. `all()` returns a
+query, so nothing is sent until you call a terminal, and you can keep chaining:
+
+```julia
+driver = M.Driver.objects.get("driverref" => "senna")
+
+driver.result.all().count()                                       # every result of this driver
+driver.result.all().filter("positionorder" => 1).
+    values("raceid__name", "raceid__year").order_by("raceid__year").list()
+```
+
+It is the query `M.Result.objects.filter("driverid" => driver.driverid)`, written from the row's side. (Where the
+parent's key is not an integer, a text code or a UUID, the comparison is on the parent's column, through a join.)
+
+- **The row must hold the key the relation is matched on** (`driverid` here). A row read with
+  `values("surname")` does not, and the accessor raises a `QueryBuildError` that names the column to add.
+- **It only reads.** `add`, `remove`, `set`, `clear` and `create` raise a `QueryBuildError`; write through
+  the child model, `M.Result.objects.create("driverid" => driver.driverid, …)`. A
+  [many-to-many accessor](../many_to_many.md#The-ManyToMany-Manager-API) does have them.
+- **A `OneToOneField` answers the same way**, with at most one row: `helmet.worn_by.all().first()` is that
+  row or `nothing`. (Django returns the related object itself.)
+- **A selected column or alias of the same name wins** over the accessor, and so do `pk`, `save` and `delete`, which every
+  row has. An accessor is not a column: it is not in `keys(row)`, `propertynames(row)` or JSON.
+- **The key is read by its name**, so an alias that takes that name (`values("driverid" => "number")`) is read as the key.
+- **`all()` selects every column.** For a typed read, name yours first: `driver.result.all().values("points").list(T)`.
+- **It runs on the child model's own database**. For a row read with `.db("other")`, call
+  `driver.result.all().db("other")`.
+
 ### Naming Reverse Relations
 
 By default, the name used to traverse backwards is the **lowercase name of the source model** (e.g., `result` for `Result`) — as long as that model declares exactly **one** relation to the target.

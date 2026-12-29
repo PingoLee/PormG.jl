@@ -95,6 +95,7 @@ Rows returned by `.list()`, `.first()`, `.last()`, `.earliest()`, `.latest()`, `
 | `row.pk` | value | The row's primary-key value, via the model's declared pk column (any name, not just `id`). Throws if the model has no single-column pk. |
 | `pk(row)` / `pk(row, default)` | value | Function form (exported by `using PormG`); the 2-arg variant returns `default` instead of throwing (best-effort). |
 | `row.relationship` | `ManyToManyManager` | Accesses a many-to-many relationship manager when the model defines one. |
+| `row.reverse_accessor` | `ReverseManager` | The rows of another model whose `ForeignKey` or `OneToOneField` points at this one, as a query: `driver.result.all()`. Read-only. See [Related rows of a fetched row](read/values_and_joins.md#Related-Rows-of-a-Fetched-Row). |
 | `row.save()` | `PormGRow` | Persists fields assigned on the row and clears its dirty state. |
 | `row.save(show_query=:sql)` | `Vector` | Returns planned `UPDATE` inspection payloads without executing or clearing dirty state. |
 | `row.delete()` | `(Int, Dict)` | Deletes this row through the shared deletion collector (cascades like `query.delete()`); returns `(total, per-table counts)`. |

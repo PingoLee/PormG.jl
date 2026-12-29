@@ -248,6 +248,11 @@ const CEILINGS = Dict{String,Tuple{Int,Int}}(
     @test _inner(m2m_rel) == "ManyToManyRelation(\"tags\" via \"$(m2m_rel.through_table)\")"
     @test _inner(QueryBuilder.ManyToManyDescriptor(RS.Rs_tagged, "tags", m2m_rel)) ==
           "ManyToManyDescriptor(\"tags\")"
+
+    # What `row.<reverse accessor>` returns (#2045): the accessor and the child model, never the row's key.
+    team_row = QueryBuilder.PormGRow(Dict{Symbol,Any}(:id => 987654), RS.Rs_team)
+    accessor = only(k for (k, rel) in RS.Rs_team.related_objects if rel isa Models.ReverseRelation && rel.model_name === :rs_driver)
+    @test _inner(getproperty(team_row, Symbol(accessor))) == "ReverseManager($(repr(accessor)) → rs_driver)"
   end
 
   # ─────────────────────────────────────────────────────────────────────────────

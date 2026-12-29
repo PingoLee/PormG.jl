@@ -75,6 +75,7 @@ include("leak_detector.jl")
     # ── Phase 3: Advanced Features ───────────────────────────────────
     @testset "Reverse Joins & on()"         begin checked_include("test_reverse_joins.jl")      end
     @testset "Many-to-Many"                 begin checked_include("test_many_to_many.jl")       end
+    @testset "Reverse accessor on a row (#2045)" begin checked_include("test_reverse_accessor_row.jl") end
     @testset "CTEs (with)"                  begin checked_include("test_cte.jl")                end
     @testset "Subqueries"                   begin checked_include("test_subqueries.jl")         end
     @testset "Documented Error Types (#239)" begin checked_include("test_docs_error_types.jl")  end

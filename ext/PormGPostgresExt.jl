@@ -1094,8 +1094,8 @@ end
 # #1479: a statement runs through the driver's per-connection cache of named prepared statements
 # (`statement_cache_maxsize`, an LRU of 100 by default), so a query shape the connection has seen
 # skips the Parse and Describe round trip; ~26% off a two-join read. A statement the connection has
-# not seen costs one extra round trip from Postgres.jl 2.9 (Parse, Describe and the LRU entry's Close go
-# together, JuliaDatabases/Postgres.jl#70), and before it two, three when the cache is full, so a
+# not seen costs one extra round trip (Parse, Describe and the LRU entry's Close go
+# together, JuliaDatabases/Postgres.jl#70), so a
 # connection that cycles through more distinct statements than the cache holds pays that on every
 # call. `statement_cache_maxsize=0` in the connection string keeps the unnamed statement on every
 # call (a transaction-mode PgBouncer without `max_prepared_statements` needs it): `prepare` with no
@@ -1448,15 +1448,16 @@ end
 # the load path of a trimmed image (#1599), which has no package directory to read.
 const _DRIVER_FLOOR = v"2.9.0"
 const _DRIVER_VERSION = pkgversion(Postgres)
+_below_floor(v::VersionNumber)::Bool = v < _DRIVER_FLOOR
 # Decided here, so the check costs a connect nothing and a trimmed image holds no refusal it cannot reach.
-const _DRIVER_IS_OLD = _DRIVER_VERSION !== nothing && _DRIVER_VERSION < _DRIVER_FLOOR
+const _DRIVER_IS_OLD = _DRIVER_VERSION !== nothing && _below_floor(_DRIVER_VERSION)
 _old_driver_refusal(found::VersionNumber) = InvalidConfigurationError(
   "PormG needs Postgres.jl $_DRIVER_FLOOR or newer, and this environment loaded $found: PormG does not connect through " *
   "it. Update the driver with `Pkg.update()`, or use `postgres_driver: LibPQ`")
 
 # Returns nothing and never throws.
 function _check_driver_floor(v::VersionNumber)
-  v < _DRIVER_FLOOR || return nothing
+  _below_floor(v) || return nothing
   @warn "Postgres.jl $v is older than $_DRIVER_FLOOR, PormG's floor for it (#2049), and PormG will refuse to connect through it. Update the driver with `Pkg.update()`."
   return nothing
 end

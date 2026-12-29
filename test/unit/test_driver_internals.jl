@@ -7,8 +7,8 @@
 #   A driver release that renames or removes something an extension in `ext/` reads fails THIS file,
 #   on CI's main job (and at the driver's floor, on the `floor-resolve` workflow a release runs),
 #   rather than the first statement a user runs. `[compat]`
-#   takes each driver by caret (`Postgres = "2.6"`, `MySQL = "2.2.2"`, …), so Pkg resolves any later
-#   minor release on its own, and the integration files that exercise these reads run on no CI job.
+#   takes most drivers by caret (`MySQL = "2.2.2"`, …), so Pkg resolves any later
+#   minor release on its own (Postgres.jl's range has a ceiling, #2049: there it is any 2.9.x), and the integration files that exercise these reads run on no CI job.
 #
 #   Two kinds of read, pinned two ways:
 #   • A qualified name (`LibPQ.libpq_c.PQcancel`). The scan below parses each extension and fails on
@@ -382,7 +382,7 @@ const _PINNED_NAME_SET = Set(p.name for p in PINNED_NAMES)
 # The three reads #1479 added to every Postgres.jl statement, stated as the issue states them, apart
 # from the table below so a failure names the one PR #1489 depends on. `clear_statement_cache!` is
 # `public`, so the scan covers it too; the two fields only this file can see.
-# Expected: all three present on every Postgres.jl in `[compat]` (2.6.0 today).
+# Expected: all three present on every Postgres.jl in `[compat]` (2.9.0 today).
 # Why: a 2.x that renames one fails every statement with a `FieldError`, and the integration test that
 # exercises them runs on no CI job.
 # ─────────────────────────────────────────────────────────────────────────────

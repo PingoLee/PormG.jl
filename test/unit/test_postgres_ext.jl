@@ -1066,8 +1066,11 @@ end
   @test err isa PormG.InvalidConfigurationError
   msg = PormG.error_message(err)
   @test occursin("needs Postgres.jl 2.9.0 or newer", msg) && occursin("loaded 2.8.1", msg) && occursin("Pkg.update()", msg)
+  # The decision, and that the connect's constant is it.
+  @test PGExt._below_floor(v"2.8.1") && !PGExt._below_floor(v"2.9.0") && !PGExt._below_floor(v"2.9.1")
   @test PGExt._DRIVER_IS_OLD === false
   src = replace(read(joinpath(pkgdir(PormG), "ext", "PormGPostgresExt.jl"), String), "\r\n" => "\n")
+  @test occursin("const _DRIVER_IS_OLD = _DRIVER_VERSION !== nothing && _below_floor(_DRIVER_VERSION)\n", src)
   @test occursin("function _open_connection(pool::_Pool)::Postgres.Connection\n  _DRIVER_IS_OLD && throw(_old_driver_refusal(_DRIVER_VERSION))\n", src)
 end
 

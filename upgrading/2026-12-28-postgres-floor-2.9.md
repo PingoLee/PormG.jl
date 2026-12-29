@@ -9,11 +9,11 @@
 
 | | before | now |
 |---|---|---|
-| `[compat]` of `Postgres` | `2.6 - 2.9` | `2.9 - 2.9`: any 2.9.x |
-| an environment that already holds 2.6, 2.7 or 2.8 | connected | `using Postgres` warns once, and the first query raises `PoolConnectError`. Its cause is an `InvalidConfigurationError` naming the version found |
+| `[compat]` of `Postgres` | `2.6`: any 2.x from 2.6 | `2.9 - 2.9`: any 2.9.x |
+| `Pkg.update("PormG")` in an environment on Postgres.jl 2.6 to 2.8 | updated PormG | refused: `Unsatisfiable requirements detected for package Postgres` |
+| PormG's source changed with no resolve (a `Pkg.develop` or `[sources]` path that was pulled), the manifest still on 2.6 to 2.8 | connected | `using Postgres` warns once, and the first query raises `PoolConnectError`. Its cause is an `InvalidConfigurationError` naming the version found |
 
-A manifest resolved before the update keeps the older driver, because Julia does not check an extension's `[compat]` when it
-loads it. That is the second row.
+The last row can happen because Julia does not check an extension's `[compat]` when it loads it: only a resolve does.
 
 ### How to find the calls to migrate
 
@@ -26,7 +26,7 @@ grep -A6 "deps.Postgres\]\]" Manifest*.toml | grep version
 ### Migrate your app
 
 ```julia
-# before: PormG updated alone, so the manifest keeps the older driver
+# before: Pkg stops, because PormG alone cannot move while Postgres stays
 Pkg.update("PormG")
 # after: the driver together with it
 Pkg.update(["PormG", "Postgres"])

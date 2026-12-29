@@ -3483,6 +3483,7 @@ function _ensure_sqlite_async_worker!()
 end
 
 function _sqlite_worker_loop(queue::Channel{SQLiteAsyncWorkItem})
+  task = current_task()
   while true
     item = take!(queue)
     # Build the response and drop the ledger entry BEFORE waking the awaiter (#327). Ordering,
@@ -3494,6 +3495,14 @@ function _sqlite_worker_loop(queue::Channel{SQLiteAsyncWorkItem})
     # worst frequency a guarantee can fail at. The decrement is safe the instant
     # `backend_execute` returns: the worker is off the handle, and the `put!` below touches only
     # the response channel.
+    #
+    # #2053: the task stays on its thread while the statement runs. SQLite calls a function registered with
+    # `SQLite.register` from inside `sqlite3_step`, while it holds the connection's mutex, and that mutex belongs to the
+    # thread that locked it. A function that yields (a `sleep`, any I/O, a contended lock) let Julia resume this task on
+    # another thread, whose unlock does not count: the mutex stayed locked, the next call into SQLite blocked in C, and
+    # the whole process stopped, at the next garbage collection most likely. Between statements the task is free to move: pinned for
+    # good, it would wait for any computation that took its thread, however many others were idle.
+    task.sticky = true
     response = try
       # Dispatches into the SQLite extension's backend_execute (materialized + retry), or, for a
       # typed read (#1605), its backend_execute_rows, which decodes the rows before answering. In
@@ -3502,6 +3511,7 @@ function _sqlite_worker_loop(queue::Channel{SQLiteAsyncWorkItem})
     catch e
       SQLiteAsyncResponse(false, e)
     finally
+      task.sticky = false   # off the handle; before the locks below, which a pinned task could only wait for here
       # The matching half of the increment in `sqlite_execute_async`. In the `finally` so it also
       # covers a `backend_execute` that threw — and so a response channel nobody is listening to
       # any more (the awaiting task may have been killed by the very Ctrl-C this exists for)
@@ -3516,8 +3526,8 @@ end
 """
     sqlite_execute_async(pool::PormGSQLite, conn, sql::String, params)
 
-Internal helper that funnels a SQLite query through the single global worker so all
-statements run serialized on one thread, then returns a `Task` the caller awaits. This
+Internal helper that funnels a SQLite query through the single global worker task so all
+statements run one at a time, then returns a `Task` the caller awaits. This
 keeps the main event loop responsive while waiting for the database.
 """
 function sqlite_execute_async(pool::PormGSQLite, @nospecialize(conn), sql::String, params; decode = nothing)

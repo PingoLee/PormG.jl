@@ -72,7 +72,7 @@ A web server runs each request as a task, and Julia does not preempt a task that
 
 - **On PostgreSQL, a waiting query frees its thread.** On 8 threads, 32 tasks each waiting on a 200 ms statement completed about 158 statements per second. If each wait held a thread, the most would be 40. Meanwhile a 10 ms heartbeat on the same threads woke with a p99 lateness of at most 2.3 ms, against 1.2 ms when idle. Its single worst wake was 4.5 ms late. A server can have many more queries in flight than it has threads.
 - **A statement runs in the caller's threadpool, except on SQLite.** LibPQ runs it on the caller's thread, and Postgres.jl and MySQL run it in a task in the caller's pool (#1577). So an `:interactive` task, such as a heartbeat or a lease renewal, reaches the database while every `:default` thread computes: its primary-key lookups ran 59–60 times in 6 s with a median under 1 ms, on Postgres.jl and on MySQL alike. Before #1577, both drivers ran the statement on `:default` and managed one lookup in 6 s.
-  - **SQLite still needs a free `:default` thread.** Its single worker task lives there, so with every `:default` thread computing, an `:interactive` task's lookup waits until the computation ends: one lookup in 6 s instead of 60. With one `:default` thread free, the lookups ran at their normal pace. On SQLite, keep at least one `:default` thread out of long CPU-bound work if an `:interactive` task must reach the database on time.
+  - **SQLite still needs a free `:default` thread.** Its single worker task lives there, so with every `:default` thread computing, an `:interactive` task's lookup waits until the computation ends: one lookup in 6 s instead of 60. With one `:default` thread free, the lookups ran at their normal pace. A statement that waits in its middle (a registered function that sleeps, a retry while the database is locked) goes on when its own thread is free (#2053). On SQLite, keep at least one `:default` thread out of long CPU-bound work if an `:interactive` task must reach the database on time.
   - **The driver decodes the rows on the caller's pool too.** A statement from an `:interactive` task uses that thread for as long as its rows take to decode. On Julia 1.13 the main task (a script's top level, the REPL) runs on the interactive thread, unless Julia was started without one (`-t 1`, `-t N,0`), so its statements decode there. That was already so on LibPQ. To keep the interactive thread free during a large read, run the query from a `:default` task (`Threads.@spawn`).
 - **SQLite runs one statement at a time per process.** Every statement goes through one worker task, so once a few tasks keep that worker busy, neither more tasks nor more threads raise the statement rate:
   - **Raw statements:** primary-key lookups stayed between about 9 and 31 thousand per second at `-t 1`, `-t 4` and `-t 8`. Going from 1 task to 8 raised the rate, because a single task leaves the worker idle between its own statements. Beyond 8 tasks, nothing raised it.
@@ -83,12 +83,23 @@ A web server runs each request as a task, and Julia does not preempt a task that
 
 ## SQL functions you register on SQLite
 
-SQLite.jl can make a Julia function callable from SQL (`SQLite.register(db, f; name = "grid_gap")`). **Such a function must not
-yield.** With more than one Julia thread, one that does can freeze the whole process: no task runs again, and `SIGTERM` does
-not end it ([#2053](https://github.com/PingoLee/PormG.jl/issues/2053)).
+SQLite.jl can make a Julia function callable from SQL (`SQLite.register(db, f; name = "grid_gap")`). **Write such a function
+so that it does not yield.**
 
 SQLite calls the function while it holds the connection's lock, and that lock belongs to the operating-system thread that
 took it. When the function yields, Julia may resume it on another thread, and SQLite can then no longer release the lock.
+With more than one Julia thread that freezes the whole process: no task runs again, and `SIGTERM` does not end it.
+
+PormG keeps its SQLite worker on one thread while a statement runs, so in a query sent through PormG a function that
+sleeps, logs or takes a lock no longer freezes the process ([#2053](https://github.com/PingoLee/PormG.jl/issues/2053)). The
+rule stays for three reasons:
+
+- **A connection you use yourself is still exposed.** A statement run on one directly, with `SQLite.execute` or
+  `DBInterface.execute`, does not go through that worker.
+- **Every other SQLite query waits for it.** One worker runs all the statements of the process, so a function that sleeps
+  5 ms a row delays them all.
+- **A function that waits for another SQLite query waits forever**, and so does every query after it: that query is behind
+  the one that called the function. The same holds for a lock whose owner is waiting for a query.
 
 A function yields when it does any of these, itself or in something it calls:
 
@@ -100,10 +111,9 @@ A function yields when it does any of these, itself or in something it calls:
 Compute the value from the arguments alone. To log or look something up, do it in Julia, before the query or on the rows it
 returned.
 
-A test with one thread (`julia -t 1`) does not show the problem, and neither does one task calling the function many times.
-It takes several threads and several tasks querying at once, which is what a web server has. Even then it does not happen on
-every run: with 4 threads and 8 tasks, a function that calls `sleep` froze nearly every run, and one that logs some of them.
-A test that passes does not show that a function is safe.
+A test with one thread (`julia -t 1`) does not show the freeze, and neither does one task calling the function many times. It
+takes several threads and several tasks using the connection at once, and even then it does not happen on every run. A test
+that passes does not show that a function is safe.
 
 ## Raw SQL: `fetch_async`, `await_result`, `FetchTask`
 

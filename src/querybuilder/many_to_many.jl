@@ -9,6 +9,28 @@ struct ManyToManyManager
   related_model::Models.ModelType
   relation::Models.ManyToManyRelation
   owner_id::Any
+  loaded::Union{Nothing,LoadedRelation}   # #2045: the rows `prefetch_related` loaded for the owner, when it did
+end
+ManyToManyManager(owner_model, related_model, relation, owner_id) =
+  ManyToManyManager(owner_model, related_model, relation, owner_id, nothing)
+
+# A write through the manager drops what `prefetch_related` loaded: the next `all()` reads the links as they are.
+# Before the statement and not after it, so a write that fails half-way leaves no stale rows either.
+_drop_loaded!(manager::ManyToManyManager) =
+  (manager.loaded === nothing || (manager.loaded.valid = false); nothing)
+
+# The manager writes to its model's database. A row `prefetch_related` read from another one (`.db("other")`) knows it,
+# and its write would land on rows of the same keys elsewhere, so it is refused. (A row read without prefetch does not
+# know which database it came from.)
+function _refuse_write_elsewhere(manager::ManyToManyManager, op::String)
+  loaded = manager.loaded
+  (loaded === nothing || loaded.source.connect_key == manager.owner_model.connect_key) && return nothing
+  throw(QueryBuildError(
+    "Error in many-to-many $(op): this $(manager.owner_model.name) row was read from the database " *
+    "\e[4m\e[31m$(loaded.source.connect_key)\e[0m, and the accessor writes to " *
+    "\e[4m\e[31m$(manager.owner_model.connect_key)\e[0m, the model's own. Nothing was written." *
+    (manager.relation.through_model_resolved === nothing ? "" : " Write the link through its own model, " *
+      "$(manager.relation.through_model_resolved.name), with db(\"$(loaded.source.connect_key)\").")))
 end
 
 function _m2m_extract_pk(value, pk_field::String)
@@ -123,8 +145,17 @@ function _m2m_has_extra_fields(manager::ManyToManyManager)::Bool
   return false
 end
 
+# The key a fetched row is linked by, found under its column's name too: a `list()` with no `values` returns a
+# `db_column` key as its physical column. A row read without it names the column to add.
+function _m2m_row_owner(row::PormGRow, descriptor::ManyToManyDescriptor)
+  field = descriptor.relation.owner_pk
+  found, key = _row_field_value(getfield(row, :_data), descriptor.owner_model::Models.ModelType, field)
+  found || throw(_missing_owner_key(descriptor.owner_model::Models.ModelType, descriptor.accessor, field))
+  return key
+end
+
 function (descriptor::ManyToManyDescriptor)(owner)
-  owner_id = _m2m_extract_pk(owner, descriptor.relation.owner_pk)
+  owner_id = owner isa PormGRow ? _m2m_row_owner(owner, descriptor) : _m2m_extract_pk(owner, descriptor.relation.owner_pk)
   # #1878: an owner with no primary key (an unsaved row) has no linked rows. Its `nothing`/`missing` used to fail the
   # link query with Base's `MethodError`; since a `nothing` filter value is the NULL test, it would read as no rows.
   (owner_id === nothing || owner_id === missing) && throw(QueryBuildError(
@@ -132,7 +163,8 @@ function (descriptor::ManyToManyDescriptor)(owner)
     "$(owner_id === nothing ? "nothing" : "missing"), so it is not a saved row and has no links. Save it first."))
   descriptor.owner_model._module === nothing && throw(InvalidConfigurationError("Many-to-many descriptor $(descriptor.accessor) requires initialized models. Call set_models() before using it."))
   related_model = descriptor.relation.related_model_resolved   # #1601: resolved at registration
-  return ManyToManyManager(descriptor.owner_model, related_model, descriptor.relation, owner_id)
+  loaded = owner isa PormGRow ? _row_loaded(owner, descriptor.accessor) : nothing   # #2045
+  return ManyToManyManager(descriptor.owner_model, related_model, descriptor.relation, owner_id, loaded)
 end
 
 # #1002: the related rows linked to the owner, as a semi-join — `<related pk> IN (SELECT <related pk> …
@@ -149,16 +181,18 @@ function _m2m_query(manager::ManyToManyManager)
   q.object.connect_key = manager.owner_model.connect_key
   q.filter("$(manager.relation.related_pk)__@in" => linked)
   q.values("*")
-  return q
+  return _with_loaded_rows!(q, manager.loaded)
 end
 
 function add(manager::ManyToManyManager, targets...)
   _m2m_has_extra_fields(manager) && throw(QueryBuildError("Cannot use direct many-to-many manager mutators (add, remove, clear, set) on relationship with a custom through model that has extra fields. Create/delete through model objects directly instead."))
   target_ids = _m2m_target_ids(manager, targets, "many-to-many add")
   isempty(target_ids) && return nothing
+  _refuse_write_elsewhere(manager, "add")
 
   return _with_m2m_connection(manager) do settings, connection, conn_key
     !settings.change_data && throw(_write_not_allowed("many-to-many add", conn_key))
+    _drop_loaded!(manager)
 
     table_name = safe_table_identifier(manager.relation.through_table, connection)
     owner_column = safe_column_identifier(manager.relation.owner_column, connection)
@@ -304,9 +338,11 @@ function remove(manager::ManyToManyManager, targets...)
   _m2m_has_extra_fields(manager) && throw(QueryBuildError("Cannot use direct many-to-many manager mutators (add, remove, clear, set) on relationship with a custom through model that has extra fields. Create/delete through model objects directly instead."))
   target_ids = _m2m_target_ids(manager, targets, nothing)
   isempty(target_ids) && return nothing
+  _refuse_write_elsewhere(manager, "remove")
 
   return _with_m2m_connection(manager) do settings, connection, conn_key
     !settings.change_data && throw(_write_not_allowed("many-to-many remove", conn_key))
+    _drop_loaded!(manager)
 
     table_name = safe_table_identifier(manager.relation.through_table, connection)
     owner_column = safe_column_identifier(manager.relation.owner_column, connection)
@@ -332,8 +368,10 @@ end
 
 function clear(manager::ManyToManyManager)
   _m2m_has_extra_fields(manager) && throw(QueryBuildError("Cannot use direct many-to-many manager mutators (add, remove, clear, set) on relationship with a custom through model that has extra fields. Create/delete through model objects directly instead."))
+  _refuse_write_elsewhere(manager, "clear")
   return _with_m2m_connection(manager) do settings, connection, conn_key
     !settings.change_data && throw(_write_not_allowed("many-to-many clear", conn_key))
+    _drop_loaded!(manager)
 
     parameters = get_parameter(connection)
     set_context!(parameters, :where)
@@ -363,10 +401,14 @@ end
 function set(manager::ManyToManyManager, targets...)
   _m2m_has_extra_fields(manager) && throw(QueryBuildError("Cannot use direct many-to-many manager mutators (add, remove, clear, set) on relationship with a custom through model that has extra fields. Create/delete through model objects directly instead."))
   target_ids = _m2m_target_ids(manager, targets, "many-to-many set")
+  _refuse_write_elsewhere(manager, "set")
   integer_field = _m2m_integer_key(_m2m_key_field(manager.related_model, manager.relation.related_pk))
   return _with_m2m_connection(manager) do settings, _, _
     return run_in_transaction(settings) do
       current_ids = Set(_m2m_current_ids(manager))
+      # Here and not left to `remove` and `add`: when the links already are what is asked for, neither runs, and what was
+      # loaded may be older than they are.
+      _drop_loaded!(manager)
       # An integer key given as text (`"5"`) is compared as the integer `add` binds (`_m2m_bound_id`), which is what the
       # driver returns: as text it was never among the current ids, so `set` deleted a link that was already there,
       # inserted it again under a new id, and counted both. The ids read back have the last word: they are what the column

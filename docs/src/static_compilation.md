@@ -227,6 +227,9 @@ tasks. The SQLite refused statement is checked by hand.
   `MySQLResult`, a `Postgres.Result`), untyped and of a different type on each engine, and reading it as a table is the
   run-time-typed case above. Read what a raw statement changed through the ORM, as the fixture does.
 - **Other untyped reads**: `list(:json)` and `execute` have not run in a trimmed binary.
+- **`prefetch_related`** (#2045) is not supported. It groups the related rows by the parent's key, whose type is known only
+  when the rows arrive, and it has not run in a trimmed binary. Read each relation with a typed query of its own, filtered
+  by the parents' keys (`"driverid__@in" => ids`).
 - **`connection.yml`.** A trimmed binary cannot parse YAML. Register each connection in code, at run time
   ([Migrating an application boot](#Migrating-an-application-boot)).
 - **Migrations.** The binary does not run `migrate`. Migrate the database from a JIT process.

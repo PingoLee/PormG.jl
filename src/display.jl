@@ -514,6 +514,24 @@ end
 function Base.show(io::IO, d::QueryBuilder.ManyToManyDescriptor)
   print(io, "ManyToManyDescriptor(", repr(_d_m2m_accessor(d)), ")")
 end
+# What `row.sponsors` returns: Julia's own display of it, without the rows `prefetch_related` loaded, which would make it
+# grow with the relation (#2045).
+function Base.show(io::IO, m::QueryBuilder.ManyToManyManager)
+  print(io, "PormG.QueryBuilder.ManyToManyManager(")
+  show(io, getfield(m, :owner_model)); print(io, ", ")
+  show(io, getfield(m, :related_model)); print(io, ", ")
+  show(io, getfield(m, :relation)); print(io, ", ")
+  show(io, getfield(m, :owner_id)); print(io, ")")
+end
+# What `prefetch_related` keeps on a query and a row (#2045): names and counts.
+Base.show(io::IO, s::QueryBuilder.PrefetchSource) =
+  print(io, "PrefetchSource(", repr(getfield(s, :accessor)), " → ", getfield(getfield(s, :child), :name), ")")
+Base.show(io::IO, r::QueryBuilder.LoadedRelation) =
+  print(io, "LoadedRelation(", repr(getfield(getfield(r, :source), :accessor)), ", ", length(getfield(r, :rows)),
+        getfield(r, :valid) ? " rows)" : " rows, dropped)")
+Base.show(io::IO, p::QueryBuilder.PrefetchState) =
+  print(io, "PrefetchState(", _d_join_capped(getfield(p, :relations), 6), getfield(p, :loaded) === nothing ? ")" : "loaded)")
+
 # What `row.results` returns (#2045). Never the key: it is the row's data.
 Base.show(io::IO, m::QueryBuilder.ReverseManager) =
   print(io, "ReverseManager(", repr(getfield(m, :accessor)), " → ", getfield(getfield(m, :child_model), :name), ")")
@@ -581,8 +599,14 @@ function Base.show(io::IO, q::QueryBuilder.SQLObjectQuery)
   nv = length(getfield(q, :values))
   nf == 0 || print(io, ", ", nf, " filter", nf == 1 ? "" : "s")
   nv == 0 || print(io, ", ", nv, " value", nv == 1 ? "" : "s")
+  pre = _d_prefetch(q)
+  isempty(pre) || print(io, ", prefetch ", _d_join_capped(pre, 6))
   print(io, ")")
 end
+
+# The relations a query loads with it (#2045); empty for every other query.
+_d_prefetch(q::QueryBuilder.SQLObjectQuery)::Vector{String} =
+  (p = getfield(q, :prefetch); p === nothing ? String[] : getfield(p, :relations))
 
 Base.show(io::IO, h::QueryBuilder.ObjectHandler) = show(io, getfield(h, :object))
 
@@ -608,6 +632,9 @@ function Base.show(io::IO, ::MIME"text/plain", h::QueryBuilder.ObjectHandler)
 
   vals = getfield(q, :values)
   isempty(vals) || println(io, lbl("values"), _d_join_capped((_d_projection(v) for v in vals), 8))
+
+  pre = _d_prefetch(q)
+  isempty(pre) || println(io, lbl("prefetch"), _d_join_capped(pre, 6))
 
   ins = getfield(q, :insert)
   isempty(ins) || println(io, lbl("set"), _d_join_capped(("$k=$(_d_value(v))" for (k, v) in ins), 6))

@@ -2119,7 +2119,7 @@ Direct fields update the row's own table. Projected fields like
 foreign key value already present on the row.
 """
 function save(row::PormGRow; show_query::Symbol = :execute)
-  dirty = getfield(row, :_dirty)   # `nothing` until a field was assigned (#1591)
+  dirty = _dirty_fields(row)   # `nothing` until a field was assigned (#1591)
   (dirty === nothing || isempty(dirty)) && return row
 
   data = getfield(row, :_data)

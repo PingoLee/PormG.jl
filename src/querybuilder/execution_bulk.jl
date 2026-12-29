@@ -2323,6 +2323,7 @@ end
 function _bulk_insert_run(objct::SQLObjectHandler, src, returning, columns, chunk_size::Integer,
                           show_query::Symbol, on_conflict)
   model = objct.object.model
+  show_query === :execute && _drop_loaded!(objct.object)   # #2045: a bulk write into `row.result.all()`
 
   # #1599 layer 7: the source is read here, at its own type, so a trimmed build compiles the frame it
   # builds (`@nospecialize(src)` made every Tables.jl call on it dynamic). Only these checks and the frame
@@ -3004,6 +3005,7 @@ function bulk_copy(objct::SQLObjectHandler, @nospecialize(src);
     show_query::Symbol = :execute
   )
   model = objct.object.model
+  show_query === :execute && _drop_loaded!(objct.object)   # #2045: a bulk write into `row.result.all()`
   
   # Resolve settings
   return _with_connection(objct) do settings, connection, conn_key
@@ -3699,6 +3701,7 @@ function _bulk_update(objct::SQLObjectHandler, src,
   chunk_size::Integer=1000)
 
   model = objct.object.model
+  show_query === :execute && _drop_loaded!(objct.object)   # #2045: a bulk write into `row.result.all()`
   
   # Resolve settings
   return _with_connection(objct) do settings, connection, conn_key

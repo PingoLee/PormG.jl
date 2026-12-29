@@ -140,6 +140,15 @@ JSON.StructUtils.lower(::JSON.JSONStyle, r::Models.ReverseRelation) =
 JSON.StructUtils.lower(::JSON.JSONStyle, r::Models.ManyToManyRelation) =
   Dict("pormg_many_to_many" => string(_jl_name(r, :owner_model), ".", _jl_name(r, :field_name)))
 
+# What `row.sponsors` returns: the document reflection wrote before a manager could hold loaded rows (#2045), which with
+# their database's name stay out of it.
+JSON.StructUtils.lower(s::JSON.JSONStyle, m::QueryBuilder.ManyToManyManager) =
+  (owner_model = JSON.StructUtils.lower(s, getfield(m, :owner_model)), related_model = JSON.StructUtils.lower(s, getfield(m, :related_model)),
+   relation = JSON.StructUtils.lower(s, getfield(m, :relation)), owner_id = getfield(m, :owner_id))
+JSON.StructUtils.lower(::JSON.JSONStyle, r::QueryBuilder.LoadedRelation) =
+  Dict("pormg_loaded_relation" => String(getfield(getfield(r, :source), :accessor)))
+JSON.StructUtils.lower(::JSON.JSONStyle, p::QueryBuilder.PrefetchState) = Dict("pormg_prefetch" => copy(getfield(p, :relations)))
+
 # What `row.results` returns (#2045): two whole models and the row's key. The relation's marker, and no key.
 JSON.StructUtils.lower(s::JSON.JSONStyle, m::QueryBuilder.ReverseManager) =
   JSON.StructUtils.lower(s, getfield(m, :relation))

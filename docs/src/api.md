@@ -33,6 +33,7 @@ These methods modify the query builder and return the handler for further chaini
 | `.offset(n)` | Skip the first `n` rows. A negative value or a `Bool` raises `QueryBuildError`. | `.offset(20)` |
 | `.page(limit)` / `.page(limit, offset)` | Limit, or limit and offset in one call. The one-argument form leaves any `.offset()` already set untouched. Integers only: a negative value or a `Bool` raises `QueryBuildError`, and `nothing` is `.limit()`'s alone. | `.page(20, 40)` / `.page(20)` |
 | `.distinct()` | Add `DISTINCT` to the SELECT. | `.distinct()` |
+| `.prefetch_related(relations...)` | Load the related rows of every returned row in one extra query per relation, for the rows' own accessors to answer with. See [Loading Related Rows in One Extra Query](read/values_and_joins.md#Loading-Related-Rows-in-One-Extra-Query). | `.prefetch_related("result")` |
 | `.db("key")` | Route the query to a different connection pool. | `.db("tenant_42")` |
 | `.on("path", key => value; join_type)` | Add predicates to the ON clause of a join path, joining it if nothing else in the query does. Does **not** change the join type unless `join_type` is passed. | `.on("driverid", "nationality" => "British")` |
 | `.cjoin("field" => "Model", ...)` | Add a custom join at query time. | `.cjoin("driverid" => "Driver")` |

@@ -380,6 +380,7 @@ _renamed_projection_spelling(name::AbstractString, v) =
   "\"$(replace(name, r"_{2,}" => "_"))\" => $(_describe_projection(v))"
 
 function _create!(q::SQLObject, values; kwargs...)
+  get(kwargs, :show_query, :execute) === :execute && _drop_loaded!(q)   # #2045: `row.result.all().create(...)`
   # OrderedDict so the rendered INSERT column list follows call order deterministically (#97)
   q.insert = OrderedCollections.OrderedDict{String,Any}()
   for (k, v) in values
@@ -401,6 +402,7 @@ function _update!(q::SQLObject, values; kwargs...)
       end
     end
   end
+  show_query === :execute && _drop_loaded!(q)   # #2045: `row.result.all().update(...)` changes the loaded rows
   # OrderedDict so the rendered UPDATE SET list follows call order deterministically (#97)
   q.insert = OrderedCollections.OrderedDict{String,Any}()
   for (k, v) in values
@@ -471,6 +473,7 @@ end
 # conflict (via EXCLUDED) and are merged into the INSERT. Returns `(PormGRow, created::Bool)`.
 # All validation fires here, before any DB work, so `show_query=:dict` surfaces it.
 function _update_or_create!(q::SQLObject, lookup; defaults = Pair[], show_query::Symbol = :execute)
+  show_query === :execute && _drop_loaded!(q)   # #2045
   model = q.model
   lookup_pairs  = _normalize_uoc_pairs(lookup, "lookup")
   default_pairs = _normalize_uoc_pairs(defaults, "defaults")
@@ -526,6 +529,7 @@ end
 # fields must be a unique constraint for it to be race-safe (re-raised as an actionable error
 # otherwise). All validation fires here, before any DB work, so `show_query=:dict` surfaces it.
 function _get_or_create!(q::SQLObject, lookup; defaults = Pair[], show_query::Symbol = :execute)
+  show_query === :execute && _drop_loaded!(q)   # #2045
   model = q.model
   lookup_pairs  = _normalize_uoc_pairs(lookup, "lookup"; op = "get_or_create")
   default_pairs = _normalize_uoc_pairs(defaults, "defaults"; op = "get_or_create")
@@ -795,11 +799,11 @@ end
 # QueryBuilder so that a helper defined in a sibling module and imported here — renameable, and
 # just as capable of leaking through `_fluent_name` — stays covered.
 #
-# The 30 branches below route to 30 targets, accounted for exhaustively — and since #305 the rule
+# The 31 branches below route to 31 targets, accounted for exhaustively — and since #305 the rule
 # has NO exception list:
 #
-#   20  `_`-prefixed, all `ispublic == false`: `_filter!`, `_db!`, `_values!`, `_order_by!`,
-#       `_limit!`, `_offset!`, `_page!`, `_distinct!`, `_select_for_update!`, `_create!`,
+#   21  `_`-prefixed, all `ispublic == false`: `_filter!`, `_db!`, `_values!`, `_order_by!`,
+#       `_limit!`, `_offset!`, `_page!`, `_distinct!`, `_prefetch_related!`, `_select_for_update!`, `_create!`,
 #       `_update!`, `_update_or_create!`, `_get_or_create!`, `_count`, `_aggregate`, `_exists`,
 #       `_with`, `_cjoin`, `_cjoin_on`, `_on`
 #    6  bare and public, so the rule admits them: `list`, `delete`, `earliest`, `latest`,
@@ -848,6 +852,9 @@ function Base.getproperty(q::ObjectHandler, sym::Symbol)
     return ChainCaller(_page!, q)
   elseif sym === :distinct
     return ChainCaller(_distinct!, q)
+  elseif sym === :prefetch_related
+    # Chainable: query.prefetch_related("sponsors", "result") loads both relations for every row (#2045).
+    return ChainCaller(_prefetch_related!, q)
   elseif sym === :select_for_update
     # Chainable: query.select_for_update(; nowait=false, skip_locked=false, no_key=false, of=nothing)
     # Closure (not ChainCaller) so keyword arguments are forwarded correctly (#26).

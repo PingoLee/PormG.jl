@@ -352,6 +352,9 @@ sponsors_df = driver.sponsors.all() |> DataFrame
 brazilian_sponsors = driver.sponsors.all().filter("country__name" => "Brazil") |> DataFrame
 ```
 
+In a loop over many drivers this is one query each. `prefetch_related("sponsors")` on the drivers' query reads them all in
+one: see [Loading Related Rows in One Extra Query](read/values_and_joins.md#Loading-Related-Rows-in-One-Extra-Query).
+
 ### `.add(targets...)` — Adding relationships
 
 You can link new items to the relationship using `.add`. It accepts integers (primary keys), dictionaries, named tuples, or actual model instances.

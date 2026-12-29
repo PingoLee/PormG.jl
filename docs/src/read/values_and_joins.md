@@ -170,6 +170,74 @@ parent's key is not an integer, a text code or a UUID, the comparison is on the 
 - **It runs on the child model's own database**. For a row read with `.db("other")`, call
   `driver.result.all().db("other")`.
 
+### Loading Related Rows in One Extra Query
+
+A loop that reads a relation of each row sends one query per row:
+
+```julia
+drivers = M.Driver.objects.filter("nationality" => "Brazilian").list()   # 1 query
+for d in drivers
+    println(d.surname, ": ", d.result.all().count())                     # 1 more for each driver
+end
+```
+
+`prefetch_related` reads the relation for all the rows at once, in one extra query, and the same loop then sends
+nothing:
+
+```julia
+drivers = M.Driver.objects.filter("nationality" => "Brazilian").
+    prefetch_related("result", "driver_standings").list()                # 3 queries, whatever the number of drivers
+for d in drivers
+    println(d.surname, ": ", d.result.all().count())                     # no query
+end
+```
+
+It takes the names a row answers to: many-to-many fields, their `related_name`, and
+[reverse foreign keys](#Related-Rows-of-a-Fetched-Row). It works with every terminal that returns `PormGRow`s
+(`list()`, `first()`, `last()`, `earliest()`, `latest()`, `get()`), and calling it again adds relations.
+With no rows there is no second query. The keys are bound as one array on PostgreSQL, and on MySQL and SQLite in
+as many queries as their bind limit asks for (one per 4,096 rows on MySQL, one per 32,766 on SQLite).
+
+**What reads the loaded rows, and what sends a query.** `all()` followed directly by `list()`, `count()` or
+`exists()` reads the loaded rows. Anything else is a new query, as in Django, and inside the loop it brings the
+query per row back:
+
+| in the loop | |
+|---|---|
+| `d.result.all().list()`, `.count()`, `.exists()` | loaded rows, no query |
+| `d.result.all().first()` | loaded rows when there is at most one. With several and no order, only the database can say which is first, so it is a query |
+| `d.result.all().filter(…)`, `.values(…)`, `.order_by(…)`, `.limit(…)`, `.last()`, `.list(:dict)`, `\|> DataFrame` | a query |
+
+Filter the loaded rows in Julia instead: `[r for r in d.result.all().list() if r.points > 0]`.
+
+**When a join is better.** For one related row per row, a foreign key, select its columns:
+`M.Result.objects.values("points", "driverid__surname")` is one query, and `prefetch_related("driverid")` is refused
+with that advice. For a count or a sum per row, aggregate: `values("surname", "n" => Count("result__resultid"))`. A join
+to many rows repeats each driver once per result; `prefetch_related` is for when you want both sides whole.
+
+**The rest of the rules:**
+
+- **`values(…)` must keep the column the relation is matched on** (`driverid` here), or the query is refused, naming it.
+  An alias cannot take the relation's name, which would hide it.
+- **Each `list()` returns new rows**, so changing one changes no other read of the relation.
+- **A write through the accessor drops that row's loaded relation**: after `driver.sponsors.add(…)`, `remove`, `set` or
+  `clear`, or any write on `driver.result.all()` itself (`update`, `delete`, `create`, a bulk write), the next read asks the
+  database. A write made another way, such as `M.Result.objects.create(…)`, is not seen by rows already loaded.
+- **It reads the database of the main query.** With `.db("other")` the related rows come from `other` too, and so do the
+  queries their accessors send later. `add`, `remove`, `set` and `clear` write to the model's own database, so on a
+  relation loaded from another one they raise a `QueryBuildError`.
+- **Two queries are not one moment.** Another client may write between them, so a result may belong to a driver whose row
+  you read a moment earlier. Where that matters, run both in one transaction whose queries share one view of the data.
+  A transaction on SQLite does, and one at MySQL's default level (`REPEATABLE READ`); at PostgreSQL's default level
+  (`READ COMMITTED`) each query of the transaction still has its own view.
+- **The relations are not columns of the row.** They are not in `keys(row)`, `propertynames(row)`, `list(:json)` or
+  `JSON.json(row)`, so adding `prefetch_related` changes no response.
+- **`list(T)`, `list(:dict)`, `list(:json)` and `DataFrame(query)` refuse it**: their rows have nowhere to hold the
+  related ones.
+
+`show_query` shows the main query, as always. `inspect_query(query)[:prefetch]` holds the others, each rendered for a
+sample key, because the real keys are in the rows the main query has yet to return.
+
 ### Naming Reverse Relations
 
 By default, the name used to traverse backwards is the **lowercase name of the source model** (e.g., `result` for `Result`) — as long as that model declares exactly **one** relation to the target.

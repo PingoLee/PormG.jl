@@ -153,6 +153,7 @@ function delete(objct::SQLObjectHandler;
     show_query::Symbol = :execute,
     allow_delete_all::Bool = false)
   model = objct.object.model
+  show_query === :execute && _drop_loaded!(objct.object)   # #2045: as `update` does
   
   # Resolve settings
   return _with_connection(objct; connection = connection) do settings, connection, conn_key

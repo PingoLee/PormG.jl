@@ -260,6 +260,13 @@ function _instruction()
   )
 end
 
+# What a prefetched row keeps (#2045), with a row and a key no document may show.
+function _loaded_sponsors()
+  QB = PormG.QueryBuilder
+  source = QB._prefetch_source(JM.J_driver.objects.object, "sponsors")
+  return QB.LoadedRelation(source, Dict{Symbol,Any}(:id => 7), Some{Any}(7), [Dict{Symbol,Any}(:name => "Banco")], true)
+end
+
 # label => (value, the exact document it must produce)
 const GRAPH_CASES = Pair{String, Tuple{Any, String}}[
   "ModelType"          => (JM.J_driver,                                               "{\"pormg_model\":\"j_driver\"}"),
@@ -271,12 +278,15 @@ const GRAPH_CASES = Pair{String, Tuple{Any, String}}[
   "ReverseRelation"     => (getfield(JM.J_team, :related_objects)["j_drivers"],        "{\"pormg_reverse_relation\":\"j_driver.team\"}"),
   "ManyToManyRelation"  => (getfield(JM.J_sponsor, :related_objects)["j_drivers_m2m"], "{\"pormg_many_to_many\":\"j_sponsor.j_drivers_m2m\"}"),
   "ReverseManager"      => (PormG.PormGRow(Dict{Symbol, Any}(:id => 7), JM.J_team).j_drivers, "{\"pormg_reverse_relation\":\"j_driver.team\"}"),
+  "ManyToManyManager"   => (JM.J_driver.sponsors(7),                                   "{\"owner_model\":{\"pormg_model\":\"j_driver\"},\"related_model\":{\"pormg_model\":\"j_sponsor\"},\"relation\":{\"pormg_many_to_many\":\"j_driver.sponsors\"},\"owner_id\":7}"),
+  "PrefetchState"       => (JM.J_driver.objects.prefetch_related("sponsors").object.prefetch, "{\"pormg_prefetch\":[\"sponsors\"]}"),
+  "LoadedRelation"      => (_loaded_sponsors(),                                        "{\"pormg_loaded_relation\":\"sponsors\"}"),
   "ObjectHandler"       => (JM.J_driver.objects,                                       "{\"pormg_query\":\"j_driver\"}"),
   "SQLObjectQuery"      => (JM.J_driver.objects.object,                                "{\"pormg_query\":\"j_driver\"}"),
   "InstructionObject"   => (_instruction(),                                            "{\"pormg_instruction\":\"j_driver\"}"),
 ]
 
-const GRAPH_CEILING = 120     # fixed range 24–48; reverted minimum 244
+const GRAPH_CEILING = 160     # fixed range 24–48, and 153 for a many-to-many manager; reverted minimum 244
 
 # ─────────────────────────────────────────────────────────────────────────────
 # The gate, asserted before ANY `JSON.json` call on a graph-bearing value, for the reason in the file
@@ -292,6 +302,7 @@ const GRAPH_TYPES = [
   Models.sManyToManyField, Models.ReverseRelation, Models.ManyToManyRelation,
   PormG.QueryBuilder.SQLObjectQuery, PormG.QueryBuilder.ObjectHandler,
   PormG.QueryBuilder.InstructionObject, PormG.QueryBuilder.ReverseManager,
+  PormG.QueryBuilder.ManyToManyManager, PormG.QueryBuilder.PrefetchState, PormG.QueryBuilder.LoadedRelation,
 ]
 
 const HAS_GRAPH_LOWER = all(T -> _lower_owned_by(T, PormG), GRAPH_TYPES)

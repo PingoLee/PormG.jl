@@ -371,6 +371,9 @@ and generated SQL without ambiguity.
   - `:bucketing` (Symbol): The parameter bucketing strategy (`:numbered` for PostgreSQL, `:positional` for SQLite and MySQL)
   - `:parameter_count` (Int): Number of parameters
   - `:parameter_buckets` (Dict): Breakdown of parameters by bucket (for positional strategies)
+  - `:prefetch` (Vector): only on a query with `prefetch_related(...)`: one `Dict` per relation, with these same
+    keys and `:relation`, for the query that loads it. Its parameters hold one sample key, since the real ones are
+    in the rows this query has yet to return (#2045)
 
 # Example
 ```julia
@@ -415,7 +418,11 @@ function inspect_query(q::SQLObjectHandler; connection::Union{Nothing, _SQLEngin
       end
   
       # 2. Delegate to appropriate dry-run
-      operation === :select && return query(q, show_query=:inspection, connection=conn)
+      if operation === :select
+        shown = query(q, show_query=:inspection, connection=conn)
+        _prefetches(q.object) && (shown[:prefetch] = _inspect_prefetch(q.object, conn))   # #2045
+        return shown
+      end
       q = deepcopy(q)
       if operation === :insert
           return insert(q.object, show_query=:inspection, connection=conn)
@@ -1050,6 +1057,10 @@ end
 
 function _count(oq::SQLObjectHandler; column::Union{Nothing, AbstractString} = nothing, distinct::Bool = false,
                   table_alias::Union{Nothing, SQLTableAlias} = nothing, show_query::Symbol = :execute)
+  if oq.object.prefetch !== nothing && column === nothing && !distinct && show_query === :execute   # #2045
+    loaded = _loaded_relation(oq.object)
+    loaded === nothing || return length(loaded.rows)
+  end
   # Column form: COUNT([DISTINCT] column). Reuse the Count() aggregate so column
   # resolution, joins and dialect rendering are shared with values(Count(...)); we
   # return the scalar rather than a row. COUNT(DISTINCT col) is valid SQL (unlike
@@ -1263,6 +1274,10 @@ _fetch_row_count_on(params, settings, sql::String) = fetch(settings, sql; params
 # refusal is raised as before, and `show_query` folds away under `@constprop` for the plain call.
 Base.@constprop :aggressive function _exists(oq::SQLObjectHandler; table_alias::Union{Nothing, SQLTableAlias} = nothing, show_query::Symbol = :execute)
   show_query !== :execute && return _exists_show(oq, table_alias, show_query)
+  if oq.object.prefetch !== nothing   # #2045
+    loaded = _loaded_relation(oq.object)
+    loaded === nothing || return !isempty(loaded.rows)
+  end
   return _exists_run(oq, table_alias)
 end
 
@@ -1408,6 +1423,7 @@ df = query |> DataFrame
 """
 function query_list(objct::SQLObjectHandler; show_query::Symbol = :execute)
   show_query !== :execute && return _show_select(objct, show_query)
+  objct.object.prefetch === nothing || _refuse_prefetch(objct, "query_list()")   # #2045
   return _execute_select((result, _, _) -> result, objct)
 end
 
@@ -1430,6 +1446,7 @@ Tables.istable(::Type{<:SQLObjectHandler}) = true
 Tables.columnaccess(::Type{<:SQLObjectHandler}) = true
 
 function Tables.columns(objct::SQLObjectHandler)
+  objct.object.prefetch === nothing || _refuse_prefetch(objct, "A table (DataFrame(query), Tables.columns(query))")   # #2045
   return _execute_select(objct) do result, built, connection
     columns = Tables.columns(result)
     parsers = _projection_parsers(built, connection)
@@ -1652,12 +1669,17 @@ function _fill_column!(rows::Vector{Dict{Symbol,Any}}, name::Symbol, column, par
 end
 
 """Return model-aware `PormGRow` objects. Default format."""
-list(objct::SQLObjectHandler, ::Val{:row}; show_query::Symbol = :execute) =
-  _list_owned(objct, Val(:row); show_query=show_query)
+Base.@constprop :aggressive function list(objct::SQLObjectHandler, ::Val{:row}; show_query::Symbol = :execute)
+  # #2045: a query that asks for relations, or the `all()` of a row that has them.
+  (show_query === :execute && objct.object.prefetch !== nothing) && return _list_prefetched(objct)
+  return _list_owned(objct, Val(:row); show_query=show_query)
+end
 
 """Return plain `Dict{Symbol,Any}` rows for framework integrations that need real dictionaries."""
-list(objct::SQLObjectHandler, ::Val{:dict}; show_query::Symbol = :execute) =
-  _list_owned(objct, Val(:dict); show_query=show_query)
+Base.@constprop :aggressive function list(objct::SQLObjectHandler, ::Val{:dict}; show_query::Symbol = :execute)
+  (show_query === :execute && objct.object.prefetch !== nothing) && _refuse_prefetch(objct, "list(:dict)")   # #2045
+  return _list_owned(objct, Val(:dict); show_query=show_query)
+end
 
 # Every `list` format's body. #1589 named it for the copy it was handed; since #1624 the build writes
 # nothing, so the public `list` hands it the caller's handler as is, and a terminal (`_get`, `_first`,
@@ -1806,8 +1828,10 @@ end
 _json_row(data::Dict{Symbol, Any}) = Dict(String(k) => _json_value(v) for (k, v) in data)
 
 """Return a JSON string without allocating `PormGRow` wrappers."""
-list(objct::SQLObjectHandler, ::Val{:json}; show_query::Symbol = :execute) =
-  _list_owned(objct, Val(:json); show_query=show_query)
+Base.@constprop :aggressive function list(objct::SQLObjectHandler, ::Val{:json}; show_query::Symbol = :execute)
+  (show_query === :execute && objct.object.prefetch !== nothing) && _refuse_prefetch(objct, "list(:json)")   # #2045
+  return _list_owned(objct, Val(:json); show_query=show_query)
+end
 
 function _list_owned(q::SQLObjectHandler, ::Val{:json}; show_query::Symbol = :execute)
   show_query !== :execute && return _show_select(q, show_query)
@@ -1878,6 +1902,12 @@ first(objct::SQLObjectHandler; show_query::Symbol = :execute) = _first(objct, Va
 # #1352: `format` is `Val(:row)` or a typed-read `T` — the one body both `first()` and `first(T)` run,
 # so the slice rule (#1053) and the copy rule (#199) cannot drift between them.
 Base.@constprop :aggressive function _first(objct::SQLObjectHandler, format; show_query::Symbol)
+  _prefetch_before(objct, format, "first", show_query)   # #2045
+  if format isa Val{:row} && show_query === :execute && objct.object.prefetch !== nothing
+    loaded = _loaded_relation(objct.object)
+    answer = loaded === nothing ? nothing : _loaded_first(loaded)
+    answer === nothing || return something(answer)
+  end
   # #199: copy-first like count/exists/list — limit(1) must not leak into the caller's handler
   q = _terminal_copy(objct)
   q.limit(_probe_limit(q.object.limit, 1))   # #1053: within the caller's slice, not instead of it
@@ -1885,7 +1915,7 @@ Base.@constprop :aggressive function _first(objct::SQLObjectHandler, format; sho
   if show_query !== :execute
     return res
   end
-  return _first_of(res, format)
+  return _prefetch_one(objct, _first_of(res, format))
 end
 # The first of a terminal's rows, or `nothing` (`first()`, `last()`). #1599 layer 6: `res` comes from a call whose
 # result depends on `show_query`, so where the keyword body is compiled for any `Symbol` (a `juliac --trim` image),
@@ -1940,6 +1970,7 @@ last(objct::SQLObjectHandler; show_query::Symbol = :execute) = _last(objct, Val(
 
 Base.@constprop :aggressive function _last(objct::SQLObjectHandler, format; show_query::Symbol)
   _refuse_sliced(objct.object, "last()", "it reverses the ordering, which changes which rows the slice holds")
+  _prefetch_before(objct, format, "last", show_query)   # #2045
   # #199: copy-first like first/count/list — the ordering flip and limit(1) apply to the copy only.
   q = _terminal_copy(objct)
   if isempty(_order_terms(q.object))
@@ -1969,7 +2000,7 @@ Base.@constprop :aggressive function _last(objct::SQLObjectHandler, format; show
   if show_query !== :execute
     return res
   end
-  return _first_of(res, format)
+  return _prefetch_one(objct, _first_of(res, format))
 end
 
 # Shared body for earliest()/latest(): apply the (already-oriented) ordering fields, take one row,
@@ -1977,6 +2008,7 @@ end
 # `format` is `Val(:row)` or a typed-read `T` (#1352).
 Base.@constprop :aggressive function _extreme(objct::SQLObjectHandler, order_fields, opname::String; show_query::Symbol, format = Val(:row))
   _refuse_sliced(objct.object, "$(opname)()", "it replaces the ordering, which changes which rows the slice holds")
+  _prefetch_before(objct, format, opname, show_query)   # #2045
   q = _terminal_copy(objct)
   q.order_by(order_fields...)
   q.limit(1)
@@ -1985,7 +2017,7 @@ Base.@constprop :aggressive function _extreme(objct::SQLObjectHandler, order_fie
   # The message is rendered only when it is thrown. The build left `q`'s filters as the caller wrote
   # them (#1624: a CTE-path filter is resolved in the build's view, not rewritten in place).
   isempty(rows) && throw(DoesNotExist(q.object.model.name, "$(opname): $(_filters_repr(q))"))
-  return rows[1]
+  return _prefetch_one(objct, rows[1])
 end
 
 # Flip a single order token's direction for latest() (the ASC↔DESC inverse of what the user wrote):
@@ -2070,6 +2102,7 @@ get(objct::SQLObjectHandler, filters...; show_query::Symbol = :execute) = _get(o
 # #1352: `format` is `Val(:row)` or a typed-read `T`; one body, so `get(T, …)` raises the same
 # `DoesNotExist` / `MultipleObjectsReturned` from the same probe.
 Base.@constprop :aggressive function _get(objct::SQLObjectHandler, format, filters; show_query::Symbol)
+  _prefetch_before(objct, format, "get", show_query)   # #2045
   # #199: copy-first — inline filters and the limit(2) probe apply to the copy only,
   # so they never leak into the caller's handler.
   q = _terminal_copy(objct)
@@ -2084,7 +2117,7 @@ Base.@constprop :aggressive function _get(objct::SQLObjectHandler, format, filte
   # #1624: the messages are rendered only when one is thrown. The build left `q`'s filters as the
   # caller wrote them (a CTE-path filter is resolved in the build's view, not rewritten in place), so
   # they name `agg__total`, not the `CTEReference` the build resolved it to.
-  length(rows) == 1 && return rows[1]
+  length(rows) == 1 && return _prefetch_one(objct, rows[1])
   isempty(rows) && throw(DoesNotExist(q.object.model.name, _filters_repr(q)))
   throw(MultipleObjectsReturned(q.object.model.name, length(rows), _filters_repr(q)))
 end

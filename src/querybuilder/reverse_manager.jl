@@ -7,6 +7,7 @@ struct ReverseManager
   child_model::Models.ModelType       # the model that declares the foreign key
   relation::Models.ReverseRelation
   data::Dict{Symbol,Any}              # the row's data: the value the foreign key references is read off it
+  loaded::Union{Nothing,LoadedRelation}   # the rows `prefetch_related` loaded for that row, when it did
 end
 
 # The parent field a foreign key references, by its name in the model. `pk_field` may hold the column's name instead
@@ -57,7 +58,8 @@ end
 # many-to-many accessor refuses it (#1878). A key that is not the primary key (`pk_field` naming a unique column)
 # may be NULL on a saved row: no foreign key equals NULL, so that row has no related rows (`_reverse_query`).
 function _reverse_manager(data::Dict{Symbol,Any}, model::Models.ModelType, accessor::String,
-                          relation::Models.ReverseRelation)::ReverseManager
+                          relation::Models.ReverseRelation,
+                          loaded::Union{Nothing,LoadedRelation} = nothing)::ReverseManager
   target = _referenced_field(model, String(relation.target_pk))
   target === nothing && throw(QueryBuildError(
     "Cannot read $(accessor) from a $(model.name) row: the foreign key behind it, $(relation.model_name).$(relation.fk_field), " *
@@ -69,7 +71,7 @@ function _reverse_manager(data::Dict{Symbol,Any}, model::Models.ModelType, acces
       "Cannot read $(accessor) from this $(model.name) row: its primary key $(target) is " *
       "$(key === nothing ? "nothing" : "missing"), so it is not a saved row and nothing points at it. Save it first."))
   end
-  return ReverseManager(model, accessor, relation.model_resolved::Models.ModelType, relation, data)
+  return ReverseManager(model, accessor, relation.model_resolved::Models.ModelType, relation, data, loaded)
 end
 
 # The path that compares a child's foreign key with `target`, the parent field it references. An integer key is the
@@ -105,7 +107,7 @@ function _reverse_query(manager::ReverseManager)
     q.filter(_reverse_key_path(fk, manager.owner_model, target) => key)
   end
   q.values("*")
-  return q
+  return _with_loaded_rows!(q, manager.loaded)
 end
 
 # The writes a many-to-many manager has and this one does not, and the spellings Django gives a reverse manager.

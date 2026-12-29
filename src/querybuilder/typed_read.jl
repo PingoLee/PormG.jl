@@ -532,8 +532,10 @@ one. Integer widths convert, an integer converts to a float or `Decimal` when ex
 widens; any other mismatch, and a NULL into a field that admits neither, raises `InvalidValueError`
 naming the field and both types. See *Typed rows* in the read guide.
 """
-Base.@constprop :aggressive list(objct::SQLObjectHandler, ::Type{T}; show_query::Symbol = :execute) where T =
-  _typed_read_owned(_typed_query(objct, T), T; show_query=show_query)
+Base.@constprop :aggressive function list(objct::SQLObjectHandler, ::Type{T}; show_query::Symbol = :execute) where T
+  objct.object.prefetch === nothing || _refuse_prefetch(objct, "list(T)")   # #2045
+  return _typed_read_owned(_typed_query(objct, T), T; show_query=show_query)
+end
 
 # #1589 — the typed read on the copy a terminal (`_get`, `_first`, `_last`, `_extreme`) has already
 # made: the projection is applied to that copy, so `get(T)` copies the handler once, where it copied it

@@ -1717,6 +1717,44 @@ end
 @noinline _unlisted_node(f, @nospecialize(node), args::Vararg{Any,N}) where {N} =
   throw(MethodError(f, (node, args...)))
 
+# ── Related rows loaded in one extra query (#2045; `prefetch.jl` holds the code) ──────────────────────
+
+# One relation `prefetch_related` loads, resolved: the rows of `child` that belong to rows of `owner`, read on
+# `connect_key`, the key the parents' own query ran on.
+struct PrefetchSource
+  accessor::String
+  owner::Models.ModelType
+  relation::Union{Models.ReverseRelation,Models.ManyToManyRelation}
+  child::Models.ModelType
+  connect_key::OptionalString
+end
+
+# One parent row's rows of one relation, as its accessor answers with them. `rows` is shared between parents of the
+# same key and never handed out: a reader gets copies (`_fresh_rows`). `owner` is the row's data and `key` the value the
+# rows were loaded for: they answer only while the row still holds it (`_loaded_key_holds`).
+# A write through the accessor sets `valid` to false, and whatever still holds the entry asks the database again.
+mutable struct LoadedRelation
+  source::PrefetchSource
+  owner::Dict{Symbol,Any}
+  key::Some{Any}
+  rows::Vector{Dict{Symbol,Any}}
+  valid::Bool
+end
+
+# What a query carries for `prefetch_related`: the relations to load when it runs (`relations`), or the rows
+# already loaded when it is the `all()` of a prefetched row (`loaded`). The loaded rows answer for the query as
+# `all()` built it, so the state remembers that query's slots: `_loaded_relation` compares them, and any change
+# (a filter, another projection, an order) reads the database. A comparison and not a hook in the fluent methods,
+# so a mutator added later cannot forget it, and a query without `prefetch_related` pays one `nothing` test.
+struct PrefetchState
+  relations::Vector{String}
+  loaded::Union{Nothing,LoadedRelation}
+  values::Vector{ProjectionNode}
+  filter::Vector{FilterNode}
+  filters::Int
+  order::Vector{SQLTypeOrder}
+end
+
 mutable struct SQLObjectQuery <: SQLObject
   # #1615 / #1599 I4: the concrete model type, the only `PormGModel` there is. An abstract slot made
   # every `q.model.…` read a dynamic dispatch, and `juliac --trim` refused the write path on it (round 3
@@ -1728,12 +1766,14 @@ mutable struct SQLObjectQuery <: SQLObject
   filter::Vector{FilterNode} # filters to be used in the query
   insert::OrderedCollections.OrderedDict{String,Any} # values to be used to create or insert (ordered so INSERT/UPDATE column lists follow call order — #97)
   limit::Union{Nothing,Int} # `nothing` = no LIMIT; `0` is LIMIT 0, zero rows (#1049)
+  # Add distinct field. Declared here, in the padding after `limit`'s tag, so that `prefetch` below did not make
+  # every query object larger (#2045; `test_prefetch_related_2045.jl` holds the size).
+  distinct::Bool
   offset::Int               # `0` = no OFFSET, which is what OFFSET 0 means anyway
   order::Vector{SQLTypeOrder}
   group::Vector{String}
   having::Vector{String}
   list_joins::Vector{String} # is ther a better way to do this?
-  distinct::Bool # Add distinct field
   for_update::Union{Nothing,ForUpdateClause} # #26: row-level lock clause (nothing = no lock)
   # ORDERED for the same reason as `alias_join` below and `insert` above. `build_cte_clause`
   # emits the WITH clause by ITERATING this container, and the CTE bodies' positional parameters
@@ -1763,12 +1803,13 @@ mutable struct SQLObjectQuery <: SQLObject
   # handler these two slots stay as constructed (`nothing`, an empty map). They are kept because the
   # copy-rule tests assert exactly that (#43), and `Base.deepcopy` still does not carry them.
   projection_kinds::Dict{Symbol,CanonicalType}
+  prefetch::Union{Nothing,PrefetchState}   # #2045: `nothing` on every query that did not ask for it
 
   SQLObjectQuery(; model::Models.ModelType, connect_key=nothing, values=ProjectionNode[], filter=FilterNode[], insert=OrderedCollections.OrderedDict{String,Any}(), limit=nothing, offset=0,
     order=SQLTypeOrder[], group=String[], having=String[], list_joins=String[], distinct=false, for_update=nothing, ctes=OrderedCollections.OrderedDict{String,CTEDict}(),
     custom_join=OrderedCollections.OrderedDict{String,PathJoin}(), alias_join=OrderedCollections.OrderedDict{String,AliasJoin}(), parameters=nothing,
-    projection_kinds=Dict{Symbol,CanonicalType}()) =
-    new(model, connect_key, values, filter, insert, limit, offset, order, group, having, list_joins, distinct, for_update, ctes, custom_join, alias_join, parameters, projection_kinds)
+    projection_kinds=Dict{Symbol,CanonicalType}(), prefetch=nothing) =
+    new(model, connect_key, values, filter, insert, limit, distinct, offset, order, group, having, list_joins, for_update, ctes, custom_join, alias_join, parameters, projection_kinds, prefetch)
 end
 
 # `SQLObjectQuery.order` (#1698 phase 2, #1599 slice C): the query's ORDER BY terms. The slot stays
@@ -1998,7 +2039,8 @@ function _query_copy(obj::SQLObjectQuery, projection::Union{Nothing,Vector{Proje
       for_update=obj.for_update,  # #26: immutable/set-once lock clause — share by reference (like distinct)
       ctes=_copy_ctes(obj.ctes),  # #43: independent CTE state (a deep copy of each sub-query)
       custom_join=_copy_path_joins(obj.custom_join),  # #112/#484: fresh map, fresh filters vectors
-      alias_join=_copy_alias_joins(obj.alias_join)    # (`field` / `target` shared by ref — see above)
+      alias_join=_copy_alias_joins(obj.alias_join),    # (`field` / `target` shared by ref — see above)
+      prefetch=_copy_prefetch(obj.prefetch)   # #2045: the relations to load; never the rows already loaded
     )
   catch e
     @pormg_debug false
@@ -2833,6 +2875,13 @@ function _oper_holds_expression(o::OperObject)::Bool
   return false
 end
 
+# A row's state beyond its data: the fields assigned since it was read, and the relations `prefetch_related` loaded
+# for it (#2045). Only a prefetched row has one; any other keeps its dirty set in the slot itself.
+mutable struct RowState
+  dirty::Union{Nothing,Set{Symbol}}
+  loaded::Vector{LoadedRelation}
+end
+
 """
 A model-aware row returned by `list()`, `first()`, and `get()`.
 
@@ -2846,7 +2895,9 @@ mutable struct PormGRow
   _model::Models.ModelType   # #1615: the concrete model type, as `SQLObjectQuery.model`
   # #1591: the fields assigned since the row was read, which `save` writes. `nothing` until the first
   # assignment (`_dirty!`): most rows are only read, and `list()` builds one per result row (#41).
-  _dirty::Union{Nothing,Set{Symbol}}
+  # #2045: or a `RowState`, on a row with prefetched relations. In this slot and not in a fourth, which would make
+  # every row larger. Read it through `_dirty_fields` / `_dirty!`, and the relations through `_row_loaded`.
+  _dirty::Union{Nothing,Set{Symbol},RowState}
 end
 # The public constructor copies: the caller may keep using the `Dict` it passed, and a `Dict` of a
 # narrower value type has to be widened anyway.
@@ -2859,11 +2910,34 @@ _owned_row(data::Dict{Symbol,Any}, model::PormGModel) = PormGRow(data, model, no
 
 # The dirty set, allocated on first use. `row._dirty` goes through it, so it is a live `Set` as before.
 function _dirty!(row::PormGRow)::Set{Symbol}
-  dirty = getfield(row, :_dirty)
+  dirty = _dirty_fields(row)
   dirty === nothing || return dirty
   fresh = Set{Symbol}()
-  setfield!(row, :_dirty, fresh)
+  _set_dirty!(row, fresh)
   return fresh
+end
+# The assigned fields as they are: `nothing` when none was ever assigned.
+function _dirty_fields(row::PormGRow)::Union{Nothing,Set{Symbol}}
+  state = getfield(row, :_dirty)
+  return state isa RowState ? state.dirty : state
+end
+function _set_dirty!(row::PormGRow, dirty::Union{Nothing,Set{Symbol}})
+  state = getfield(row, :_dirty)
+  state isa RowState ? (state.dirty = dirty) : setfield!(row, :_dirty, dirty)
+  return dirty
+end
+
+# What `prefetch_related` loaded for `accessor`, or `nothing` when it was not asked to (#2045). Dropped rows are still
+# an entry: it remembers the database they came from.
+function _row_loaded(row::PormGRow, accessor::String)::Union{Nothing,LoadedRelation}
+  state = getfield(row, :_dirty)
+  state isa RowState || return nothing
+  for entry in state.loaded
+    entry.source.accessor == accessor || continue
+    entry.owner = getfield(row, :_data)     # `row._data = …` replaces it, and the key is read off what the row holds now
+    return entry
+  end
+  return nothing
 end
 
 """Validate a row-facing symbol against the declared-case storage keys used internally. Each `__`
@@ -2924,13 +2998,14 @@ function Base.getproperty(row::PormGRow, sym::Symbol)
 
   if Models.has_many_to_many_accessor(model, String(normalized))
     descriptor = ManyToManyDescriptor(model, String(normalized), Models.get_many_to_many_relation(model, String(normalized)))
-    return descriptor(data)
+    return descriptor(row)
   end
 
   # #2045: a reverse foreign key (or OneToOne) accessor: a read-only manager over the rows that point here.
   # An accessor never equals a field's name (refused at registration), so the order against the arm below is free.
   reverse = get(model.related_objects, String(normalized), nothing)
-  reverse isa Models.ReverseRelation && return _reverse_manager(data, model, String(normalized), reverse)
+  reverse isa Models.ReverseRelation &&
+    return _reverse_manager(data, model, String(normalized), reverse, _row_loaded(row, String(normalized)))
 
   if haskey(model.fields, String(normalized)) && model.fields[String(normalized)] isa Models.sRelationalColumn
     # Name the DECLARED type rather than hardcoding "ForeignKey" (#418): this branch now also serves
@@ -2951,7 +3026,8 @@ function Base.getproperty(row::PormGRow, sym::Symbol)
 end
 
 function Base.setproperty!(row::PormGRow, sym::Symbol, value)
-  sym in (:_data, :_model, :_dirty) && return setfield!(row, sym, value)
+  sym === :_dirty && return _set_dirty!(row, value)
+  sym in (:_data, :_model) && return setfield!(row, sym, value)
 
   normalized = _normalize_row_symbol(sym)
   model = getfield(row, :_model)
@@ -3062,6 +3138,9 @@ Each mutates the handler and returns it, so calls can be chained or accumulated 
   else (no argument, three arguments, a non-`Integer`, a keyword) raises `QueryBuildError`, same as
   `.limit(...)` / `.offset(...)` (#272)
 - `.distinct()` — add `DISTINCT`
+- `.prefetch_related(relations...)` — read the related rows of every returned row in one extra query per
+  relation, for the row's own accessors to answer with: `driver.sponsors.all().list()` then sends nothing.
+  Names many-to-many and reverse foreign key accessors; calls **accumulate** (#2045)
 - `.db("key")` — route the query to another connection pool
 - `.on(path, pairs...; join_type)` — add predicates to the `ON` clause of a join path, joining it if
   nothing else in the query does.

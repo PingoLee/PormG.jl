@@ -1949,7 +1949,8 @@ function _bulk_returning_key_value(numeric::Vector{Bool}, key_metas::Vector{Mode
   for j in eachindex(key)
     value = _bulk_cell(columns[j], i)
     (value === nothing || value === missing) && return nothing
-    push!(parts, _bulk_returning_key_text(numeric[j], _format_single(key_metas[j], key[j], value, "bulk_insert")))
+    formatted = _format_single(key_metas[j], key[j], value, "bulk_insert")
+    push!(parts, key_metas[j] isa Models.sFloatField ? _bulk_float_key_text(formatted) : _bulk_returning_key_text(numeric[j], formatted))
   end
   return parts
 end
@@ -1959,6 +1960,14 @@ end
 # DECIMAL only). Read once per key column (#1836).
 _bulk_key_numeric(key_metas::Vector{Models.AnyField})::Vector{Bool} =
   Bool[meta.formatter === Models.format_number_sql for meta in key_metas]
+
+# A `FloatField` key is compared as the double it is (#2054): the database hands back a `Float64`, and the caller may have
+# given any text of it, `"0.6"` or `"0.59999999999999998"`, or a `Decimal`. `+ 0.0` makes the two zeros one, which SQLite does.
+@noinline function _bulk_float_key_text(@nospecialize(formatted))::String
+  text = formatted isa Decimals.Decimal ? Models._pg_decimal_text(formatted::Decimals.Decimal) : _bulk_key_cell_text(formatted)
+  x = tryparse(Float64, text)
+  return x === nothing ? text : string(x + 0.0)
+end
 
 # A numeric column's key is compared as the integer when the text is integral, else as a normalized
 # decimal, so "042", 42 and 42.0 agree, and so do 1.5 and 1.50. Any other column compares by its text.
@@ -3212,7 +3221,7 @@ function _depuration_values_bulk_insert(fields::Vector{String}, mapping::Dict{St
     # replaced by `MethodError(getindex, (Vector{Int64}, Int64))`.
     value = _bulk_cell(_bulk_column(df, col_name), Int(index))
     try
-      _depuration_format_at(model.fields[field].formatter, _written_value(model.fields[field], nothing, value))   # as the write formats it
+      _depuration_format_at(model.fields[field].formatter, _written_value(model.fields[field], nothing, value))   # refuses what the write refuses
     catch e
       (e isa InterruptException || e isa StackOverflowError) && rethrow()
       # A collection gets the refusal every writer raises (#716), not the generic message below: the

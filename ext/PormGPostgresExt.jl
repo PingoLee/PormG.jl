@@ -1450,8 +1450,8 @@ const _DRIVER_FLOOR = v"2.9.0"
 const _DRIVER_VERSION = pkgversion(Postgres)
 # Decided here, so the check costs a connect nothing and a trimmed image holds no refusal it cannot reach.
 const _DRIVER_IS_OLD = _DRIVER_VERSION !== nothing && _DRIVER_VERSION < _DRIVER_FLOOR
-_old_driver_refusal(v::VersionNumber) = InvalidConfigurationError(
-  "PormG needs Postgres.jl $_DRIVER_FLOOR or newer, and this environment loaded $v: PormG does not connect through " *
+_old_driver_refusal(found::VersionNumber) = InvalidConfigurationError(
+  "PormG needs Postgres.jl $_DRIVER_FLOOR or newer, and this environment loaded $found: PormG does not connect through " *
   "it. Update the driver with `Pkg.update()`, or use `postgres_driver: LibPQ`")
 
 # Returns nothing and never throws.

@@ -5924,8 +5924,7 @@ else
     @test isdefined(pgx, :_dial) && _dynamic_calls(pgx._dial, (CParams,)) == String[]
     @test isdefined(pgx, :_dial) &&
           _dynamic_calls(pgx._dial, (CParams, typeof(pgx._dial_shape), typeof(pgx._dial_open))) == String[]
-    # Before Postgres.jl 2.9 no connection has a `read_timeout`, so the `Int` arm is never taken there.
-    for pw in (String, Nothing), sm in (String, Nothing), rt in (pgx._HAS_READ_TIMEOUT ? (Int, Nothing) : (Nothing,))
+    for pw in (String, Nothing), sm in (String, Nothing), rt in (Int, Nothing)
       @test isdefined(pgx, :_dial_shape) &&
             (pw, sm, rt, _dynamic_calls(pgx._dial_shape, (CParams, pw, String, sm, rt))) == (pw, sm, rt, String[])
     end

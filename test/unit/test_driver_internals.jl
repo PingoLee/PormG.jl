@@ -209,8 +209,7 @@ const PINNED_FIELDS = _FieldPin[
   (type = Postgres.ConnectionParams, fields = [:dbname, :port, :debug, :gssdelegation, :statement_cache_maxsize,
                                                :numeric_overflow, :connect_timeout, :sslrootcert, :sslcert,
                                                :sslkey, :sslcapath, :sslservername, :krbsrvname, :statement_timeout,
-                                               # `read_timeout` came with 2.9.0; `_HAS_READ_TIMEOUT` asks for it.
-                                               (hasfield(Postgres.ConnectionParams, :read_timeout) ? (:read_timeout,) : ())...],
+                                               :read_timeout],
    status = :internal, reader = "_dial, _dial_keywords"),
   # #1599: the typed read's cells, read where they are, each row's `Vector{Any}` (`getfield`: a `ResultRow`
   # answers `getproperty` with its columns). `test_postgres_ext.jl` compares the rows with the column walk's.

@@ -57,16 +57,6 @@ end
   if only_on(:postgres, "`read_timeout` is a Postgres.jl connection parameter")
     if RT_DRIVER !== :postgres
       @test_skip "read_timeout is the Postgres.jl driver's"
-    elseif !Base.get_extension(PormG, :PormGPostgresExt)._HAS_READ_TIMEOUT
-      # ─────────────────────────────────────────────────────────────────────────────
-      # What: the option on a Postgres.jl before 2.9.0. No SQL: the connect is refused first.
-      # Why: a driver that cannot apply the limit must say so, not connect without it.
-      # ─────────────────────────────────────────────────────────────────────────────
-      rt_with_pool("read_timeout" => "1") do pool
-        e = rt_raised(() -> RT_CP.fetch(pool, "SELECT 1"))
-        @test e isa PormG.PoolConnectError && e.cause isa PormG.InvalidConfigurationError
-        @test occursin("`read_timeout`, which Postgres.jl has from version 2.9.0", PormG.error_message(e.cause))
-      end
     else
       drop_scratch_tables!(RT_POOL, RT_TABLE)
       RT_CP.fetch(RT_POOL, """CREATE TABLE "$(RT_TABLE)" ("id" serial PRIMARY KEY, "note" text)""")

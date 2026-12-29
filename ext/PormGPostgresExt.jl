@@ -50,7 +50,7 @@ _session_options(user::Union{Nothing, AbstractString}) =
 struct _PormGStyle <: Postgres.AbstractPostgresStyle end
 # The concrete type of a connection `_open_connection` opens: `Postgres.Connection` is a `UnionAll` over
 # its statement type and style, and the pool's handle barrier needs the concrete type (#1683). It is
-# what Postgres.jl's constructor builds (`new{Statement{typeof(style)}, typeof(style)}`, 2.2 to 2.6).
+# what Postgres.jl's constructor builds (`new{Statement{typeof(style)}, typeof(style)}`).
 # `test_trim_shape_pins.jl` checks that it is concrete and that it is the type inference gives
 # `DBInterface.connect(Postgres.Connection, params; style = _PormGStyle())`, so a Postgres.jl that builds
 # another type fails that pin. Without the pin, every handle would take the barrier's open arm: under the
@@ -87,13 +87,8 @@ const _CONNINFO_KEYWORDS = (
   "service", "target_session_attrs", "load_balance_hosts", "sslnegotiation",
 )
 
-# Whether this Postgres.jl has `read_timeout` (2.9.0 and later). Asked of the driver's own type, not of its
-# version number, and decided when this file is compiled, which another driver version always redoes (see
-# *Driver floor* below), so a trimmed image holds only the arms its driver has.
-const _HAS_READ_TIMEOUT = hasfield(Postgres.ConnectionParams, :read_timeout)
-
 # The keywords Postgres.jl accepts — its `KNOWN_PARAMS`, then the libpq keywords it accepts and ignores
-# (`IGNORED_PARAMS`), the same from Postgres.jl 2.6.0 to 2.8.1; 2.9.0 added `read_timeout`. PormG's own
+# (`IGNORED_PARAMS`), as in Postgres.jl 2.9.0. PormG's own
 # copy, because the WORDING of a refusal is PormG's: a libpq keyword missing here is named as one this
 # driver does not support. A release that accepts more still connects, because the table is read
 # only after the driver refused (#1247); the new keyword is a row to add, never a refusal.
@@ -101,20 +96,18 @@ const _DRIVER_KEYWORDS = (
   "host", "port", "user", "password", "dbname", "application_name", "options", "connect_timeout",
   "sslmode", "sslrootcert", "sslcert", "sslkey", "sslcapath", "sslservername", "gssencmode",
   "krbsrvname", "gssdelegation", "statement_timeout", "statement_cache_maxsize", "debug", "reconnect",
-  "numeric_overflow",
+  "numeric_overflow", "read_timeout",
   "channel_binding", "target_session_attrs", "gsslib", "sslnegotiation", "sslcompression", "sslcrl",
   "sslcrldir", "sslpassword", "requiressl", "requirepeer", "hostaddr", "client_encoding", "passfile",
   "service", "fallback_application_name", "keepalives", "keepalives_idle", "keepalives_interval",
   "keepalives_count", "tcp_user_timeout", "load_balance_hosts", "replication",
-  # Only where the driver has it: on an older one `_check_dsn_params` names the release that does.
-  (_HAS_READ_TIMEOUT ? ("read_timeout",) : ())...,
 )
 
 # A refusal names a key only when it is one of these, because a keyword is never a secret. Any other
 # word in a key position may be a password fragment — `password=my secret=x` makes `secret` a key — so
 # it is referred to by its position instead (Postgres.jl's own refusal of an unknown key names none, for
 # the same reason).
-const _NAMEABLE_KEYWORDS = Set((_CONNINFO_KEYWORDS..., _DRIVER_KEYWORDS..., "read_timeout"))
+const _NAMEABLE_KEYWORDS = Set((_CONNINFO_KEYWORDS..., _DRIVER_KEYWORDS...))
 
 # Ignored keywords Postgres.jl refuses unless set to a no-op value (its `SECURITY_SENSITIVE_IGNORED`):
 # dropping `channel_binding=require` silently would leave the caller believing a protection is in place.
@@ -349,9 +342,6 @@ function _check_dsn_params(params::Vector{_DsnParam})
     p.key in _CONNINFO_KEYWORDS && throw(InvalidConfigurationError(
       "the PostgreSQL connection string sets `$(p.key)`, a libpq parameter the Postgres.jl driver " *
       "does not support; leave it out, or use `postgres_driver: LibPQ`"))
-    p.key == "read_timeout" && throw(InvalidConfigurationError(
-      "the PostgreSQL connection string sets `read_timeout`, which Postgres.jl has from version 2.9.0; " *
-      "update the driver with `Pkg.update()`, or leave it out"))
     case_hint = _lowercasable(p.key) && lowercase(p.key) in _NAMEABLE_KEYWORDS ?
                 " (parameter names are lower-case)" : ""
     throw(InvalidConfigurationError(
@@ -359,15 +349,12 @@ function _check_dsn_params(params::Vector{_DsnParam})
       "recognizes$(case_hint)$(_QUOTING_HINT)"))
   end
   last_seen = Dict(p.key => p for p in params)
-  parses_modes = _driver_parses_modes()
   for p in params
     last_seen[p.key].label == p.label || continue
     any(v -> _value_accepted(p.key, v), p.values) ||
       throw(InvalidConfigurationError(_value_refusal(p)))
-    # The TLS and GSS modes (#1744), only where the driver itself refuses them when it parses: there
-    # it refuses first, and this pass is what names the setting. A driver that checks them only in
-    # `connect` takes any value here, and `_checked_params` refuses it after the parse instead.
-    parses_modes || continue
+    # The TLS and GSS modes (#1744): the driver refuses a bad one when it parses, and this pass names the
+    # setting, which the driver's own message shows with its value.
     accepted = _mode_values(p.key)
     accepted === nothing && continue
     any(v -> _mode_accepted(v, accepted), p.values) ||
@@ -430,17 +417,12 @@ end
 # Case-insensitive, as `Postgres.parse_dsn` decides it: `POSTGRESQL://…` is parsed as a URL too.
 _is_url(s::AbstractString) = (l = lowercase(s); startswith(l, "postgresql://") || startswith(l, "postgres://"))
 
-# The values Postgres.jl accepts for the TLS and GSS modes, compared lower-cased as it compares them.
-# Where the driver checks them depends on its release (#1744):
-#   - before 2.7, only in `connect` (`gssencmode` before dialling, `sslmode` once the socket is open),
-#     so `_checked_params` reads them off the params the driver parsed and refuses a bad one before any
-#     I/O — PormG's policy on the driver's own result, like `reconnect` (#1247);
-#   - from 2.7, in `parse_dsn` itself, so the driver refuses first and `_check_dsn` names the setting.
+# The values Postgres.jl accepts for the TLS and GSS modes, compared lower-cased as it compares them. The
+# driver checks them in `parse_dsn` (#1744), so it refuses first and `_check_dsn` names the setting.
 #
-# A COPY of the driver's sets (#1257). On a driver that checks them when it parses,
-# `test_postgres_ext.jl` compares this table with the driver through the public `validate_dsn`, so a
-# release that starts accepting a mode (libpq's `allow`, `verify-ca`) turns it red instead of PormG
-# refusing a configuration the driver would connect with — the #1247 break.
+# A COPY of the driver's sets (#1257), read only to explain a refusal. `test_postgres_ext.jl` compares it with
+# the driver through the public `validate_dsn`, so a release that starts accepting a mode (libpq's `allow`,
+# `verify-ca`) turns it red instead of a message listing values that are out of date.
 const _CONNECT_TIME_VALUES = (
   :gssencmode => ("disable", "prefer", "require"),
   :sslmode => ("disable", "prefer", "require", "verify-full"),
@@ -457,20 +439,6 @@ end
 # Empty is refused, not taken for "unset": the driver keeps it, so that an unexpanded `${PGSSLMODE}`
 # fails loudly, and so does this.
 _mode_accepted(v::AbstractString, accepted) = _lowercasable(v) && lowercase(v) in accepted
-
-# Whether this Postgres.jl refuses a bad mode when it parses (2.7 and later) rather than only in
-# `connect`. Asked of the driver's behavior, not its version number; it runs only on a refusal path.
-# Through the keyword constructor, which 2.7 checks the same way and which reads no `PG*` variable:
-# `validate_dsn` applies them, so a bad `PGPORT` would make a 2.6 driver look like 2.7 (review).
-function _driver_parses_modes()::Bool
-  try
-    Postgres.ConnectionParams(; sslmode = "x")
-    return false
-  catch e
-    e isa InterruptException && rethrow()
-    return e isa ArgumentError
-  end
-end
 
 # The #1242 refusal: the setting and the values the driver accepts, never the value.
 function _mode_refusal(key::AbstractString, empty::Bool, accepted)::InvalidConfigurationError
@@ -507,16 +475,14 @@ function _driver_refusal(dsn::String, e)::InvalidConfigurationError
     return InvalidConfigurationError(
       "the PostgreSQL connection string could not be parsed ($(nameof(typeof(named))))")
   end
-  # A mode from `PGSSLMODE`/`PGGSSENCMODE` (#1744): a driver that checks the modes when it parses reads
-  # the environment for a key the string leaves out, and refuses a bad value there too. Named, never shown.
-  if _driver_parses_modes()
-    for (field, accepted) in _CONNECT_TIME_VALUES
-      key = String(field)
-      key in set_keys && continue
-      v = get(ENV, "PG" * uppercase(key), nothing)
-      (v === nothing || _mode_accepted(v, accepted)) && continue
-      return _mode_refusal(key, isempty(v), accepted)
-    end
+  # A mode from `PGSSLMODE`/`PGGSSENCMODE` (#1744): the driver reads the environment for a key the string
+  # leaves out, and refuses a bad value there too. Named, never shown.
+  for (field, accepted) in _CONNECT_TIME_VALUES
+    key = String(field)
+    key in set_keys && continue
+    v = get(ENV, "PG" * uppercase(key), nothing)
+    (v === nothing || _mode_accepted(v, accepted)) && continue
+    return _mode_refusal(key, isempty(v), accepted)
   end
   return _parse_failure(e)
 end
@@ -589,22 +555,6 @@ function _checked_params(conn_str::AbstractString;
           "password's `/` as %2F, `?` as %3F and `@` as %40"))
       end
     end
-  end
-  # #1242: a Postgres.jl before 2.7 takes any `sslmode`/`gssencmode` when it parses, and refuses one
-  # only in `connect` — `gssencmode` before dialling, `sslmode` once the socket is open — with a message
-  # that echoes the value: in the #662 spill shape, a password's tail with no `@` to catch it above.
-  # Refused here instead, before any I/O, by name. (From 2.7 the driver refuses it in `parse_dsn`, above,
-  # and `_driver_refusal` names it, #1744; a value that reached here passed that check.)
-  # Under `gssencmode=require` such a driver connects over GSS or fails before TLS, and never reads
-  # `sslmode`, so a value it would refuse there still connects and is not refused here (review). 2.7
-  # refuses it in `parse_dsn` regardless, which is the driver's decision.
-  gss = params.gssencmode
-  gss_only = gss !== nothing && _lowercasable(gss) && lowercase(gss) == "require"
-  for (field, accepted) in _CONNECT_TIME_VALUES
-    field === :sslmode && gss_only && continue
-    v = getfield(params, field)
-    (v === nothing || _mode_accepted(v, accepted)) && continue
-    throw(_mode_refusal(String(field), isempty(v), accepted))
   end
   return params
 end
@@ -824,10 +774,6 @@ end
 const _DIAL_UNSET = (:application_name, :connect_timeout, :sslrootcert, :sslcert, :sslkey, :sslcapath,
                      :sslservername, :gssencmode, :krbsrvname, :statement_timeout)
 
-# `read_timeout` (Postgres.jl 2.9.0) as the params hold it, `nothing` on a driver without the field.
-_dial_read_timeout(p::Postgres.ConnectionParams)::Union{Nothing, Int} =
-  @static _HAS_READ_TIMEOUT ? p.read_timeout : nothing
-
 _dial_keywords(p::Postgres.ConnectionParams, password::Union{Nothing, String}, options::String,
                sslmode::Union{Nothing, String}, read_timeout::Union{Nothing, Int}) =
   (host = p.host, user = p.user, password = password, dbname = p.dbname, port = p.port, debug = p.debug,
@@ -835,8 +781,7 @@ _dial_keywords(p::Postgres.ConnectionParams, password::Union{Nothing, String}, o
    sslmode = sslmode, sslrootcert = nothing, sslcert = nothing, sslkey = nothing, sslcapath = nothing,
    sslservername = nothing, gssencmode = nothing, krbsrvname = nothing, gssdelegation = p.gssdelegation,
    statement_timeout = nothing, statement_cache_maxsize = p.statement_cache_maxsize,
-   numeric_overflow = p.numeric_overflow, style = _PormGStyle(),
-   (@static _HAS_READ_TIMEOUT ? (read_timeout = read_timeout,) : (;))...)
+   numeric_overflow = p.numeric_overflow, style = _PormGStyle(), read_timeout = read_timeout)
 
 _dial_shape(p::Postgres.ConnectionParams, password::Union{Nothing, String}, options::String,
             sslmode::Union{Nothing, String}, read_timeout::Union{Nothing, Int}) =
@@ -850,7 +795,7 @@ _dial_shape(p::Postgres.ConnectionParams, password::Union{Nothing, String}, opti
 function _dial(p::Postgres.ConnectionParams, shape::S = _dial_shape, open::O = _dial_open) where {S, O}
   options = p.options
   (options isa String && all(f -> getfield(p, f) === nothing, _DIAL_UNSET)) || return open(p)
-  read_timeout = _dial_read_timeout(p)
+  read_timeout = p.read_timeout
   return read_timeout isa Int ? _dial_arm(p, shape, options, read_timeout) : _dial_arm(p, shape, options, nothing)
 end
 
@@ -866,6 +811,7 @@ function _dial_arm(p::Postgres.ConnectionParams, shape::S, options::String, read
 end
 
 function _open_connection(pool::_Pool)::Postgres.Connection
+  _DRIVER_IS_OLD && throw(_old_driver_refusal(_DRIVER_VERSION))
   params = _with_session_options(_checked_params(pool.connection_string))
   conn = _dial(params)
   try
@@ -1157,7 +1103,7 @@ end
 #
 # `close!` releases a handle the driver re-prepared outside the cache (an entry evicted between
 # `prepare` and `execute`); on a cached handle it is a no-op. On a miss the connection lock is let go
-# between the prepare and the Execute (before 2.9 between Parse and Describe too), so a cancel (#315, #1277) that lands in a gap finds
+# between the prepare and the Execute, so a cancel (#315, #1277) that lands in a gap finds
 # the backend idle and does nothing; core's settle wait then renews the connection. A hit does no I/O
 # before the Execute.
 function _execute_prepared(conn::Postgres.Connection, sql::String, params)
@@ -1195,7 +1141,7 @@ _is_stale_cached_statement(e)::Bool = false
 # PormG opens its transactions with a raw `BEGIN`, which the driver's `in_transaction` flag does not
 # see, so `server_in_transaction` is read instead: the status the last ReadyForQuery reported (a
 # Bind error skips the update, but cannot open or close a transaction block either), a field of
-# `Postgres.Connection` (2.6.0 and 2.7.0) that Postgres.jl's own pool reset reads the same way.
+# `Postgres.Connection` that Postgres.jl's own pool reset reads the same way.
 # `test_postgres_statement_cache.jl` pins it.
 function _execute(conn::Postgres.Connection, sql::String, params)
   if conn.statement_cache_maxsize == 0
@@ -1287,11 +1233,11 @@ PormG.backend_num_affected_rows(pool::_Pool, result) = something(Postgres.rows_a
 const _LOST_CONNECTION_CODES = ("08000", "08001", "08003", "08004", "08006", "57P01", "57P02", "57P03", "57P05")
 
 # The ones that also mean the statement NEVER RAN, the gate on `fetch`'s retry (#1042): all but `08006`.
-# From 2.9.0 Postgres.jl raises that code itself, when `read_timeout` runs out while it waits for the reply
+# Postgres.jl raises that code itself, when `read_timeout` runs out while it waits for the reply
 # to a statement it already sent: the server may still finish it, and a second run stored an autocommit
 # INSERT twice. The code is left out, not the driver's message recognized, so a reworded message cannot
 # bring the second write back. The price is that an `08006` the server itself sends is not retried either.
-# No other code here is raised by the client: 2.6.0 to 2.9.0 build no other `Error` with a SQLSTATE.
+# No other code here is raised by the client: 2.9.0 builds no other `Error` with a SQLSTATE.
 const _NEVER_RAN_CODES = ("08000", "08001", "08003", "08004", "57P01", "57P02", "57P03", "57P05")
 
 # Postgres.jl's own message for a connection it already closed. Matched as a PREFIX: its other
@@ -1400,7 +1346,7 @@ end
 # Out-of-band, on its own socket, safe while another task is inside `execute`. Never `isopen(conn)`
 # here: it takes the connection lock the running statement holds.
 #
-# Since Postgres.jl 2.6 (JuliaDatabases/Postgres.jl#45) `cancel_query!` also cancels after an interrupt
+# `cancel_query!` also cancels (JuliaDatabases/Postgres.jl#45) after an interrupt
 # closed the socket inside the driver's read (#1577): the request carries only the backend's pid and
 # secret key, which the connection keeps. That key is only ever this statement's, because PormG refuses
 # `reconnect` (`_checked_params`), which would open a new session under the same handle.
@@ -1418,12 +1364,11 @@ function PormG.backend_cancel_query!(pool::_Pool, conn::Postgres.Connection)
 end
 
 # A `@warn`, not a `@debug` (#1719): every error `cancel_query!` raises means the request did not reach
-# the server, so the statement the caller abandoned is still running and holding its locks. From 2.6 it
+# the server, so the statement the caller abandoned is still running and holding its locks. It
 # raises only when the cancel socket cannot be opened, when TLS or GSS encryption was required and the
 # server refused it (the driver will not send the key in the clear), or when the write failed. No
 # harmless case shares this catch: a cancel that arrives after the statement ended is delivered, and
-# PostgreSQL drops it without a reply. Below the floor, 2.4's "connection not open" lands here too,
-# which is exactly the silent failure #1719 found. An interrupt that lands during the cancel's own
+# PostgreSQL drops it without a reply. An interrupt that lands during the cancel's own
 # connect is logged here too: the cancel was not sent, so the same consequence holds.
 #
 # The cause goes through `_redacted_cause`, the one backstop that turns a connect failure into text
@@ -1488,27 +1433,31 @@ end
 
 # ── Driver floor (#1719) ─────────────────────────────────────────────────────
 #
-# `[compat]` holds `Postgres = "2.6"` (#1647), but Julia does not check a weak dependency's compat when
+# `[compat]` holds `Postgres = "2.9 - 2.9"` (#2049), but Julia does not check a weak dependency's compat when
 # it loads an extension, so an environment resolved before that floor rose loads this file against an
-# older driver without a word: the 0.10.0 release gate ran on 2.4.0. Below 2.6 `cancel_query!` refuses
-# a connection whose socket an interrupt closed (#1577), so a Ctrl+C stops the wait while the statement
-# runs on, and an interrupted autocommit write commits. `__init__` warns once and never refuses: an
-# `__init__` that throws makes `using Postgres` fail, more than a degraded cancel warrants (refusing is
-# the maintainer's call, #1719). `test/unit/test_compat_guards.jl` fails when `_DRIVER_FLOOR` and
-# `[compat]` disagree.
+# older driver without a word: the 0.10.0 release gate ran on 2.4.0 (#1719). This file reads driver fields that
+# an older driver does not have, so below the floor a connect would fail with an error that says nothing of the
+# driver. `__init__` warns once and never refuses, because an `__init__` that throws makes `using Postgres` itself
+# fail; the connect refuses, by name, before anything else (`_open_connection`, #2049).
+# `test/unit/test_compat_guards.jl` fails when `_DRIVER_FLOOR` and `[compat]` disagree.
 #
 # The version is read once, at precompile. This extension's cache file lists Postgres.jl's build id
 # among its required modules, and another Postgres.jl version is another package directory with its own
 # cache and build id, so Julia rejects this cache and rebuilds the extension: the constant is always the
 # loaded driver's. It also keeps `pkgversion`, which reads the driver's Project.toml from disk, out of
 # the load path of a trimmed image (#1599), which has no package directory to read.
-const _DRIVER_FLOOR = v"2.6.0"
+const _DRIVER_FLOOR = v"2.9.0"
 const _DRIVER_VERSION = pkgversion(Postgres)
+# Decided here, so the check costs a connect nothing and a trimmed image holds no refusal it cannot reach.
+const _DRIVER_IS_OLD = _DRIVER_VERSION !== nothing && _DRIVER_VERSION < _DRIVER_FLOOR
+_old_driver_refusal(v::VersionNumber) = InvalidConfigurationError(
+  "PormG needs Postgres.jl $_DRIVER_FLOOR or newer, and this environment loaded $v: PormG does not connect through " *
+  "it. Update the driver with `Pkg.update()`, or use `postgres_driver: LibPQ`")
 
 # Returns nothing and never throws.
 function _check_driver_floor(v::VersionNumber)
   v < _DRIVER_FLOOR || return nothing
-  @warn "Postgres.jl $v is older than $_DRIVER_FLOOR, PormG's floor for it (#1647): a Ctrl+C that closes a statement's connection does not cancel the statement on the server, which runs on holding its locks (#1719). Update the driver with `Pkg.update()`."
+  @warn "Postgres.jl $v is older than $_DRIVER_FLOOR, PormG's floor for it (#2049), and PormG will refuse to connect through it. Update the driver with `Pkg.update()`."
   return nothing
 end
 

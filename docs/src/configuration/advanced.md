@@ -91,7 +91,7 @@ dev:
 
   You vouch that the block is safe to run twice; PormG does not check. Only `OperationalError` is retried, except a cancelled statement, on any engine (on PostgreSQL SQLSTATE `57014`: a `statement_timeout`, a `pg_cancel_backend`; on MySQL error 1317, a `KILL QUERY`, and 3024, `max_execution_time`), and each retry is logged as a warning. Inside a transaction `with_read_retry` raises `TransactionError` without running the block: retry the whole `atomic` block instead (see [Error types](../errors.md)). Library code that reads on an application's behalf, such as a session or task store, cannot know whether the application's own transaction is open around the call; it passes `inside_transaction = :run_once`, and inside a transaction the block then runs once, with no retry and no error, so a drop propagates and the application's `atomic` block rolls back as a whole. The default stays strict because application code that wraps a read inside its own transaction has misread what the helper can do.
 
-  **`read_timeout` (Postgres.jl 2.9 or newer).** A server that disappears without closing the connection leaves a statement waiting until the operating system gives up, which can take hours. `read_timeout` in the connection string limits each wait for the server's next bytes, in whole seconds; `0`, a negative value or no value means no limit:
+  **`read_timeout` (Postgres.jl).** A server that disappears without closing the connection leaves a statement waiting until the operating system gives up, which can take hours. `read_timeout` in the connection string limits each wait for the server's next bytes, in whole seconds; `0`, a negative value or no value means no limit:
 
   ```yaml
   prod:

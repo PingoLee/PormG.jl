@@ -523,7 +523,7 @@ PormG.register_connection("f1", url; adapter = "PostgreSQL", postgres_driver = "
 ```
 
 **Connection parameters.** A trimmed binary connects through these connection shapes: a host, port,
-user and database, with a password or none, with an `sslmode` or none and, from Postgres.jl 2.9, with a
+user and database, with a password or none, with an `sslmode` or none and with a
 `read_timeout` or none. PormG sets `options` itself.
 The four without a `read_timeout` have run in a trimmed binary (#1599 layer 2): the workflow connects through each, the two without a
 password as a role the server trusts on the fixture's database. The `sslmode` the workflow sets is `disable`, and

@@ -1044,7 +1044,7 @@ end
                               _any_leaf(x.operand, hit, depth + 1)
   x isa Union{SQLField,SQLOrder} && return _any_leaf(x.field, hit, depth + 1)
   x isa SQLText && return _any_leaf(x.field, hit, depth + 1)
-  x isa OperObject && return _any_leaf(_oper_column(x), hit, depth + 1) || _any_leaf(x.values, hit, depth + 1)
+  x isa OperObject && return _any_leaf(_oper_column(x), hit, depth + 1) || with_oper_value(_any_leaf, x, hit, depth + 1)
   x isa Union{QObject,QorObject} && return _any_leaf(_q_nodes(x), hit, depth + 1)
   return hit(x)::Bool
 end

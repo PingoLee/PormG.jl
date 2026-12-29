@@ -168,7 +168,7 @@ const _TF_LOOKUPS = (
           () -> _TF_RACE.objects.values("k" => PormG.QueryBuilder.Value(1)))   # a constant projection: refused
     # Each engine's statement, both ways, in each inspection mode; a refusal is compared as raised.
     for conn in _TF_ENGINES, mk in qs, mode in (:sql, :dict, :params)
-      new = _tf_outcome(() -> _tf_show(_TF_QB._exists_statement(mk(), conn, nothing), mode))
+      new = _tf_outcome(() -> _tf_show(_TF_QB._exists_statement(mk(), conn, nothing, true), mode))
       old = _tf_outcome(() -> _tf_show(_tf_old_exists_statement(mk(), conn), mode))
       @test (nameof(typeof(conn)), mode, new) == (nameof(typeof(conn)), mode, old)
     end

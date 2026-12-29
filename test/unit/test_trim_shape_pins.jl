@@ -7879,13 +7879,13 @@ else
     @test only(Base.return_types(QB._exists, (OH,))) === Bool
     @test isdefined(QB, :_exists_run)
     if isdefined(QB, :_exists_run)
-      @test only(Base.return_types(QB._exists_run, (OH, Nothing))) === Bool
-      @test _dynamic_calls(QB._exists_run, (OH, Nothing)) == String[]
+      @test only(Base.return_types(QB._exists_run, (OH, Nothing, Bool))) === Bool
+      @test _dynamic_calls(QB._exists_run, (OH, Nothing, Bool)) == String[]
       # Below `_exists_run`, through each pool arm, to the count: the frames of `fetch`'s own keyword body (cancellation,
       # the decode for a pool whose result type is not registered), the lazy settings resolution and the logging
       # macro are every terminal's, reviewed with them, and are not on this answer's path.
       shared = r"^Tuple\{(PormG\.ConnectionPool\.var\"##fetch#\d+\"|typeof\(PormG\.Configuration\._resolve_lazily!\)|typeof\(Core\.kwcall\), NamedTuple, typeof\(Base\.CoreLogging\.handle_message_nothrow\))"
-      deep = _dynamic_calls_deep(QB._exists_run, (OH, Nothing); depth = 4,
+      deep = _dynamic_calls_deep(QB._exists_run, (OH, Nothing, Bool); depth = 4,
                                  skip = (QB._exists_statement, PormG.ConnectionPool._with_unlisted_pool))
       @test filter(x -> !occursin(shared, x), deep) == String[]
     end

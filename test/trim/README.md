@@ -80,6 +80,11 @@ the end of the verifier report, which a spinner line overwrote (#1599 round 1). 
 binary still links; a call with no compiled target then raises a catchable `MethodError` at run
 time, which `main` prints with the function it missed.
 
+**LazyJLLWrappers is held at 1.2.7** in the three fixture projects (#2060): a binary built with 1.2.8 stops at start while
+it loads `Libiconv_jll`, in JuliaC's code, which does not accept an artifact directory in a library path. When `TRIM_JULIAC`
+is a JuliaC release with JuliaLang/JuliaC.jl#231 and the jobs pass without the cap, remove the dependency and its `[compat]`
+line in each project, and the note in `docs/src/static_compilation.md` (*Versions*).
+
 **Roots.** Every entry calls `PormG.trim_entrypoints(<its pool type>)` at its top level, the one public
 call a trimmed app makes (`docs/src/static_compilation.md`, "A trimmed application"): the query render's
 run-time re-entries (`QueryBuilder._trim_render_roots`), the driver's own roots (the Postgres.jl
@@ -244,7 +249,7 @@ unfiltered delete reaches, #1971). It does not run on every pull request: a trim
 Any other change in `src/` that could break a trimmed entry is checked by running the workflow by hand on the
 branch, or by the next nightly run.
 The fixture's `Manifest.toml` is not committed, so each run resolves the latest SQLite.jl and its
-dependencies: a red nightly with no PormG change between it and the last green one may be an upstream
+dependencies, except LazyJLLWrappers (above): a red nightly with no PormG change between it and the last green one may be an upstream
 release, and the job's `Instantiate the fixture` step prints the versions it resolved.
 
 ## The read shapes applications use most

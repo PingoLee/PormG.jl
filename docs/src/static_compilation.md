@@ -337,10 +337,22 @@ these are the ones the workflow runs. Install JuliaC as a Julia app, which puts 
 julia -e 'using Pkg; Pkg.Apps.add(name = "JuliaC", version = "0.3.12")'
 ```
 
+**Hold LazyJLLWrappers at 1.2.7 for now** (#2060). A program built with 1.2.8 stops at start, before it runs any of your
+code, with an error that says a `LazyLibraryPath` path segment of type `LazyArtifactDir` is not supported under `--trim`.
+PormG brings the package in, through YAML and `Libiconv_jll`. From your project's directory:
+
+```
+julia --project -e 'using Pkg; Pkg.add(name = "LazyJLLWrappers", version = "1.2.7"); Pkg.compat("LazyJLLWrappers", "=1.2.7")'
+```
+
+It adds the package to your project's `Project.toml`, with `LazyJLLWrappers = "=1.2.7"` under `[compat]`, so an update does
+not move it. Remove both once a JuliaC release has [JuliaC.jl#231](https://github.com/JuliaLang/JuliaC.jl/pull/231) and your
+program starts without them. An application you do not trim needs neither.
+
 ## Building
 
 The application is a project of its own. Its `Project.toml` lists PormG, the driver (`SQLite`, `MySQL`
-or `Postgres`) and `Dates`. From the project's
+or `Postgres`), `Dates` and, for now, `LazyJLLWrappers` ([Versions](#Versions)). From the project's
 directory:
 
 ```

@@ -89,6 +89,14 @@ result = await_result(task)          # a FetchTask; releases its pooled connecti
   pre-format such values yourself.
 - `fetch(settings, sql, params)` is the synchronous twin — a method of `Base.fetch`.
 
+## Functions registered with `SQLite.register`
+
+Write such a function so that it does not yield: no `sleep`, no I/O, no `println` or log line, no lock another task may hold,
+and no PormG query on SQLite: it waits forever, and every later SQLite query with it.
+On a connection used outside PormG (`SQLite.execute`, `DBInterface.execute`), one that yields can freeze the whole process when
+Julia has more than one thread. In a query sent through PormG it does not, but every other SQLite query waits for it. Compute
+from the arguments alone.
+
 ## Ctrl+C
 
 Interrupting a query is safe: PormG cancels it and recovers the connection in the background. The

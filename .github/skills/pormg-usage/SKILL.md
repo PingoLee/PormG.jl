@@ -107,7 +107,7 @@ non-aggregate columns. Never write it yourself.
 | Query: filters, lookups, joins, `Q`/`F`, aggregates, SQL functions, dates | [`reading.md`](reading.md) |
 | Create, update, delete, bulk load, many-to-many, transactions, primary-key allocation | [`writing.md`](writing.md) |
 | Correlated subqueries, CTEs, custom joins, window functions, multiple databases, advisory locks | [`advanced.md`](advanced.md) |
-| Concurrency, `fetch_async`, what spawned tasks see inside a transaction | [`async.md`](async.md) |
+| Concurrency, `fetch_async`, what spawned tasks see inside a transaction, functions registered with `SQLite.register` | [`async.md`](async.md) |
 | Catching and reporting errors, which call raises what | [`errors.md`](errors.md) |
 | Inspecting generated SQL, testing without a database (a golden-SQL suite that pins your app's SQL across PormG upgrades), pool health, a query that returns the wrong thing | [`debugging.md`](debugging.md) |
 | Building the app into a standalone executable with `juliac --trim` (experimental) | [`static-compilation.md`](static-compilation.md) |
@@ -148,4 +148,5 @@ PormG.install_ai_skills()   # overwrites .github/skills/pormg-usage/ and its .cl
 | `Max(F("points")) - 5` | `Max("points") - 5` |
 | Writing a `GROUP BY` | Mix plain and aggregate columns in `values()`; PormG groups |
 | Expecting `row.driverid` to be the related driver (`row.driverid.surname`) | Project it: `values("driverid__surname")`, read `row.driverid__surname` — PormG never lazy-loads |
+| A loop that queries the related rows of each row (`M.Result.objects.filter("driverid" => d.driverid)`) | `prefetch_related("result")` on the outer query, then `d.result.all().list()` — see [`reading.md`](reading.md) |
 | Skipping `dry_run()` before `migrate()` | Always review the plan first — see [`models.md`](models.md) |

@@ -40,6 +40,7 @@ whole fluent-API reference; `?query.filter` cannot, because the methods are synt
 | `.order_by("field", "-field")` | Sort; `-` = descending. NULLs: see [Where NULLs land](#where-nulls-land) |
 | `.limit(n)` / `.offset(n)` / `.page(limit, offset)` | Paging (positional `Integer`s only) |
 | `.distinct()` | `SELECT DISTINCT` |
+| `.prefetch_related("relation", ...)` | Load the related rows of every row — see [Related rows](#related-rows-of-a-fetched-row-prefetch_related) |
 | `.db("key")` | Run on another configured connection |
 | `.on("path", pairs...; join_type)` | Extra predicates on an existing join's `ON` |
 | `.cjoin(...)` / `.cjoin_on(...)` / `.with(...)` | Custom joins and CTEs — see [`advanced.md`](advanced.md) |
@@ -79,7 +80,7 @@ M.Driver.objects.
 | `.get(pairs...)` | Exactly one `PormGRow`, or `DoesNotExist` / `MultipleObjectsReturned` |
 | `.list(T)` / `.first(T)` / `.get(T, pairs...)` | `Vector{T}` / `T` or `nothing` / `T` for a struct or `NamedTuple` type you declare — type-stable rows; no `values()` projects `fieldnames(T)`, with `values()` the aliases must equal `fieldnames(T)`; NULL needs `Union{Nothing,X}` or `Union{Missing,X}`; integer widths convert, float↔Decimal and float→Int are refused |
 | `.list(show_query = :struct)` | The struct `T` that query needs, as source text (`String`) to paste and review — the way to get `T`; never hand-derive the field types. Nullable columns are `Union{Nothing,X}`, an untypable column is a `# TODO` line; `list(T, show_query = :struct)` shows where a declared `T` differs |
-| `.count()` / `.exists()` | `Int` / `Bool` |
+| `.count()` / `.exists()` | `Int` / `Bool`, for the rows `.list()` would return: with a reverse, many-to-many or CTE column in `values()`, the joined rows, without a base row that has no match. For a total of the base rows, count before `values()`. A relation only `order_by()` reaches is not counted |
 | `.aggregate("alias" => Agg(...), ...)` | One `NamedTuple` of scalars, no `GROUP BY` |
 
 A row holds only what was projected, and **PormG never lazy-loads a relation**:
@@ -89,6 +90,42 @@ A row holds only what was projected, and **PormG never lazy-loads a relation**:
   `LazyTraversalError`.
 - For the related columns, project the path and read it back under the same name:
   `values("driverid__surname")` → `row.driverid__surname`.
+
+## Related rows of a fetched row: `prefetch_related`
+
+A fetched row answers for the rows that point at it, under the name a path uses (the model's name in lowercase, or the
+`related_name`). `all()` is a query:
+
+```julia
+driver = M.Driver.objects.get("driverref" => "senna")
+driver.result.all().filter("positionorder" => 1).count()
+```
+
+**Never read a relation row by row in a loop without `prefetch_related`**: it sends one query per row. With it, the
+relation comes in one extra query for all the rows, and the loop sends nothing:
+
+```julia
+drivers = M.Driver.objects.filter("nationality" => "Brazilian").
+    prefetch_related("result" => M.Result.objects.filter("points__@gt" => 0).order_by("-points", "resultid")).
+    list()
+for d in drivers
+    best = d.result.all().first()   # `nothing` for a driver with no such result
+end
+```
+
+- Reverse foreign keys, reverse OneToOne and many-to-many relations; several at once: `prefetch_related("result", "sponsors")`.
+  For a forward foreign key, project the path instead: `values("driverid__surname")`.
+- Read the loaded rows with `all()` and then `list()`, `count()` or `exists()`; `first()` too when the relation's query has
+  an order. A `filter`, `values`, `order_by` or `limit` after `all()` is a new query per row. Put a filter, an order or the
+  columns in the relation's own query (above), or work on the list in Julia.
+- The relation's own query takes no `limit`, `offset`, `distinct` or aggregate. For the first three of each row:
+  `first(d.result.all().list(), 3)`.
+- `values(…)` on the main query must keep the column the relation points at, under its own name: normally the primary key.
+- For a count or a sum per row, aggregate instead, and keep the primary key, or two drivers with one surname become one row:
+  `values("driverid", "surname", "n" => Count("result__resultid"))`. A driver with no result is not in that list.
+- Not with a typed read (`list(T)`, `first(T)`), `list(:dict)`, `list(:json)`, a `DataFrame`, or a trimmed binary.
+- The reverse accessor has no `create` or `add`. Write through the child model. For a many-to-many, see
+  [`writing.md`](writing.md#many-to-many).
 
 ## Lookups: `__` traverses, `__@` operates
 

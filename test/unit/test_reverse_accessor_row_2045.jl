@@ -44,6 +44,9 @@ for (name, key) in ((:Rev2045SL, "reverse_accessor_2045_sl"), (:Rev2045PG, "reve
   # whose names cross with their columns (`code` is the column of `legacy`), and two that swap them.
   Code = Models.Model("rv_code", id = Models.CharField(primary_key = true, max_length = 20))
   Badge = Models.Model("rv_badge", code = Models.OneToOneField(Code, pk_field = "id", primary_key = true), name = Models.CharField())
+  # No primary key, and a key on it that says nothing of what it references.
+  Loose = Models.Model("rv_loose", name = Models.CharField())
+  Tied = Models.Model("rv_tied", id = Models.IDField(), loose = Models.ForeignKey(Loose, related_name = "ties"))
   Holder = Models.Model("rv_holder", id = Models.IDField(), name = Models.CharField(),
     badge = Models.ForeignKey(Badge, pk_field = "code", related_name = "holders"))
   Pit = Models.Model("rv_pit", id = Models.IDField(db_column = "pit_pk"), name = Models.CharField())
@@ -53,7 +56,7 @@ for (name, key) in ((:Rev2045SL, "reverse_accessor_2045_sl"), (:Rev2045PG, "reve
   Kid = Models.Model("rv_kid", id = Models.IDField(), parent = Models.ForeignKey(Crossed, pk_field = "code", related_name = "kids"))
   Swapped = Models.Model("rv_swapped", a = Models.IDField(db_column = "b"), b = Models.IntegerField(db_column = "a"))
   Heir = Models.Model("rv_heir", id = Models.IDField(), parent = Models.ForeignKey(Swapped, pk_field = "a", related_name = "heirs"))
-  Models.@models Team Helmet Driver Result Plate Circuit Race Code Badge Holder Pit Stop Crossed Kid Swapped Heir
+  Models.@models Team Helmet Driver Result Plate Circuit Race Code Badge Holder Pit Stop Crossed Kid Swapped Heir Loose Tied
   end
 end
 
@@ -89,9 +92,9 @@ for ddl in (
     "CREATE TABLE rv_kid (id INTEGER PRIMARY KEY, parent INTEGER)",
     "CREATE TABLE rv_swapped (b INTEGER PRIMARY KEY, a INTEGER)",
     "CREATE TABLE rv_heir (id INTEGER PRIMARY KEY, parent INTEGER)",
-    "INSERT INTO rv_code VALUES ('007'), ('7')",
-    "INSERT INTO rv_badge VALUES ('007', 'zeros'), ('7', 'plain')",
-    "INSERT INTO rv_holder VALUES (1, 'Bond', '007'), (2, 'Seven', '7')",
+    "INSERT INTO rv_code VALUES ('007'), ('7'), ('MCL')",
+    "INSERT INTO rv_badge VALUES ('007', 'zeros'), ('7', 'plain'), ('MCL', 'letters')",
+    "INSERT INTO rv_holder VALUES (1, 'Bond', '007'), (2, 'Seven', '7'), (3, 'Senna', 'MCL')",
     "INSERT INTO rv_pit VALUES (1, 'Box 1'), (2, 'Box 2')",
     "INSERT INTO rv_stop VALUES (1, 2100, 1), (2, 2300, 2)",
     "INSERT INTO rv_crossed VALUES (1, 2), (2, 1)",
@@ -177,6 +180,17 @@ end
   SL = Rev2045SL
   @test [r.name for r in SL.Badge.objects.get("name" => "zeros").holders.all().list()] == ["Bond"]
   @test [r.name for r in SL.Badge.objects.get("name" => "plain").holders.all().list()] == ["Seven"]
+  @test [r.name for r in SL.Badge.objects.get("name" => "letters").holders.all().list()] == ["Senna"]
+  # Followed to the column the two relations end in, where a text value is compared as text.
+  shown = inspect_query(PormGRow(Dict{Symbol,Any}(:code => "007"), Rev2045PG.Badge).holders.all())
+  @test occursin("WHERE \"Tb_2\".\"id\" = \$1", shown[:sql_text]) && shown[:parameters] == Any["007"]
+
+  # An alias that takes the key's column name is not the key.
+  row = SL.Circuit.objects.filter("name" => "Monaco").values("ref", "circuit_pk" => PormG.F("ref") + 1).first()
+  @test sort([r.year for r in row.races.all().list()]) == [1988, 1989]
+
+  err = _rv_err(() -> PormGRow(Dict{Symbol,Any}(:name => "x"), SL.Loose).ties)
+  @test err isa QueryBuildError && occursin("references no field of rv_loose", _rv_msg(err))
 
   for row in (SL.Pit.objects.filter("name" => "Box 2").first(), SL.Pit.objects.filter("name" => "Box 2").values("id").first())
     @test [r.ms for r in row.stops.all().list()] == [2300]
@@ -186,12 +200,32 @@ end
 
   wild = Dict(r[:pk_code] => [k.id for k in r.kids.all().list()] for r in SL.Crossed.objects.list())
   @test wild == Dict(1 => [10], 2 => [20])
-  # Projected, `code` is the field, but the row looks the same as the wildcard's `code` column.
-  err = _rv_err(() -> SL.Crossed.objects.values("code").first().kids)
-  @test err isa QueryBuildError && occursin("does not say which of the two", _rv_msg(err))
+  # Projected, `code` is the field, but the row looks the same as the wildcard's `code` column. Without it the answer
+  # is the same: adding it would not help, so the message does not say to.
+  for projected in ("code", "legacy")
+    err = _rv_err(() -> SL.Crossed.objects.values(projected).first().kids)
+    @test err isa QueryBuildError && occursin("does not say which of the two", _rv_msg(err))
+  end
   for row in (SL.Swapped.objects.first(), SL.Swapped.objects.values("a").first())
     @test _rv_err(() -> row.heirs) isa QueryBuildError
   end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Reverse accessor: the child's own database (#2045)
+# It is the query `Child.objects.filter(...)`, so a child registered on another key than the parent is read on its own.
+# ─────────────────────────────────────────────────────────────────────────────
+@testset "the query runs on the child model's database (#2045)" begin
+  row = PormGRow(Dict{Symbol,Any}(:driverid => 1), Rev2045SL.Driver)
+  child = Rev2045SL.Result
+  key = child.connect_key
+  try
+    child.connect_key = "reverse_accessor_2045_pg"
+    @test occursin("\$1", inspect_query(row.rv_result.all())[:sql_text])          # PostgreSQL's marker, not SQLite's
+  finally
+    child.connect_key = key
+  end
+  @test occursin("?", inspect_query(row.rv_result.all())[:sql_text])
 end
 
 # ─────────────────────────────────────────────────────────────────────────────

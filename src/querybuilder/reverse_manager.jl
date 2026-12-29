@@ -21,25 +21,30 @@ end
 
 # The value of `field` on a row's data, as `(found, value)`. A wildcard read (`list()` with no `values`) returns the
 # physical columns, so a field that declares a `db_column` is under that name there, and under its own name in a
-# projected read. Each name is read only when it can mean nothing else: a column that is also another field's name, or a
-# field name that is also another field's column, would return that other field's value, and with it another row's
-# relations.
+# projected read. The field's name comes first, and each name is read only when it can mean nothing else: a field name
+# that is also another field's column (`_name_is_shared`), or a column that is also another field's name, would return
+# that other field's value, and with it another row's relations.
 function _row_field_value(data::Dict{Symbol,Any}, model::Models.ModelType, field::String)::Tuple{Bool,Any}
   own = Symbol(field)
+  (haskey(data, own) && !_name_is_shared(model, field)) && return (true, data[own])
   column = Models.field_db_column(model.fields[field], field)
-  if column != field
-    physical = Symbol(column)
-    (haskey(data, physical) && !haskey(model.fields, column)) && return (true, data[physical])
-    any(((name, other),) -> name != field && Models.field_db_column(other, name) == field, model.fields) &&
-      return (false, nothing)
+  (column == field || haskey(model.fields, column)) && return (false, nothing)
+  physical = Symbol(column)
+  return haskey(data, physical) ? (true, data[physical]) : (false, nothing)
+end
+# Whether `field`'s name is also the column of another field of the model.
+function _name_is_shared(model::Models.ModelType, field::String)::Bool
+  Models.field_db_column(model.fields[field], field) == field && return false   # two fields never share one column
+  for (name, other) in model.fields
+    name != field && Models.field_db_column(other, name) == field && return true
   end
-  return haskey(data, own) ? (true, data[own]) : (false, nothing)
+  return false
 end
 
 # The refusal of a row that does not hold the key an accessor needs: read without it, and then it names the column to
 # add, or read under a name that two fields of the model share as field and column.
-function _missing_owner_key(data::Dict{Symbol,Any}, model::Models.ModelType, accessor::String, field::String)
-  haskey(data, Symbol(field)) && return QueryBuildError(
+function _missing_owner_key(model::Models.ModelType, accessor::String, field::String)
+  _name_is_shared(model, field) && return QueryBuildError(
     "Cannot read \e[4m\e[31m$(accessor)\e[0m from this $(model.name) row: \e[4m\e[31m$(field)\e[0m is a field of " *
     "$(model.name) and also the column of another one, so the row does not say which of the two it holds. Query the " *
     "relation from its own model, filtering by the key.")
@@ -58,7 +63,7 @@ function _reverse_manager(data::Dict{Symbol,Any}, model::Models.ModelType, acces
     "Cannot read $(accessor) from a $(model.name) row: the foreign key behind it, $(relation.model_name).$(relation.fk_field), " *
     "references no field of $(model.name). Declare the model's primary key, or name the field in the key's pk_field."))
   found, key = _row_field_value(data, model, target)
-  found || throw(_missing_owner_key(data, model, accessor, target))
+  found || throw(_missing_owner_key(model, accessor, target))
   if (key === nothing || key === missing) && model.fields[target].primary_key
     throw(QueryBuildError(
       "Cannot read $(accessor) from this $(model.name) row: its primary key $(target) is " *

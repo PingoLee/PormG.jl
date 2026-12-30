@@ -5102,6 +5102,16 @@ function format_number_sql(value::Union{Float16, Float32, Float64}) # TODO: @spr
   # Use @sprintf to avoid scientific notation and ensure full precision
   return @sprintf("%.17g", value)
 end
+# #2054: the text a write binds for a `FloatField` (`_write_formatter`): the shortest one that reads back as the same
+# `Float64`, `0.1` where `%.17g` gives `0.10000000000000001`. `%.17g` was a quarter of `bulk_update`'s CPU. A whole number
+# below 1e17 keeps the digits it had, and `-0.0` its sign. A narrower float is widened first, as `%.17g` widened it, so the
+# stored double is the one it was. Only for a float column: a decimal column stores the text it is sent. Anything but a float is `format_number_sql`'s.
+function format_float_sql(value::Float64)::String
+  (isinteger(value) && abs(value) < 1e17) || return string(value)
+  return iszero(value) && signbit(value) ? "-0" : string(unsafe_trunc(Int64, value))
+end
+format_float_sql(value::Union{Float16, Float32}) = format_float_sql(Float64(value))
+format_float_sql(value) = format_number_sql(value)
 function format_number_sql(value::AbstractString)
   # `String`, not `string` — same reason as `format_uuid_sql` (#598). Safe either way today, since
   # everything below is `occursin`/`tryparse`; normalised so the family has one spelling.
@@ -5895,7 +5905,9 @@ unranged_formatter(f) = f in PERIOD_FORMATTERS || f === format_yyyy_mm ? (v -> f
 # `format_pattern_text_sql`/`format_pattern_number_sql`, `Dialect._format_mysql_duration`, and the
 # `CArray` closure `value_formatter` builds. They take `apply_formatter`'s open arm, so a caller that
 # hands one over walks it first.
-const FIELD_FORMATTERS = (identity, format_number_sql, format_text_sql, format_bool_sql, format_date_sql,
+#
+# `format_float_sql` is the one member no slot stores: a write asks for it in place of a `FloatField`'s own (#2054).
+const FIELD_FORMATTERS = (identity, format_number_sql, format_float_sql, format_text_sql, format_bool_sql, format_date_sql,
                           format_time_sql, format_timezone_sql, format_binary_sql, format_duration_sql, format_uuid_sql,
                           format_json_sql, format_tsvector_sql, format_inet_sql, format_inet_unpacked_sql,
                           format_cidr_sql, format_inet_network_sql)
@@ -5917,6 +5929,7 @@ before, through one dynamic call. Returns and raises exactly what the direct cal
 @noinline function apply_formatter(@nospecialize(f), value, ranged::Bool = true)
   # The slot formatters, most common first. `isa typeof(g)` narrows `f` to `g`'s singleton type.
   f isa typeof(format_number_sql) && return format_number_sql(value)
+  f isa typeof(format_float_sql) && return format_float_sql(value)
   f isa typeof(format_text_sql) && return format_text_sql(value)
   f isa typeof(format_date_sql) && return format_date_sql(value)
   f isa typeof(format_time_sql) && return format_time_sql(value)   # #1904: one unspecialized body (#1843)

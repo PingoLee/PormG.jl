@@ -19,6 +19,9 @@
 #   and committed while that writer was still in place. Phase 5 replaced it with PormG's own; the
 #   same bytes are the proof that nothing a COPY stores changed. It is an oracle: a difference is a
 #   change in what PostgreSQL stores, and is never fixed by re-recording.
+#   One change since, on purpose (#2054): a `FloatField` cell is the shortest text of its double, `218.3` where it was
+#   `218.30000000000001` and `1.0e20` where it was `1e+20`. What PostgreSQL stores is the same `Float64`, bit for bit,
+#   which `test/integration/test_float_write_bits.jl` checks through COPY itself.
 #
 # Hermetic: a mock PostgreSQL pool (bulk_copy is PostgreSQL-only) whose `backend_copy_in!` records
 # the data it is handed, run inside `with_tx_context` as `test_bulk_row_counts.jl` does.
@@ -103,9 +106,9 @@ const BCS1344_ROWS = (
 # the edge values, the second the quotes and line breaks inside quoted text, the third is all NULL.
 const BCS1344_EXPECTED =
   "\"\",\"\\N\",-7,9223372036854775807,\"-1.5\",\"12.50\",true,\"2009-03-29\",\"2009-03-29T06:00:00.000+00:00\",\"00:01:38.109\",\"00:01:38\",\"6f1c3b8e-2a4d-4f5e-9b7a-0c1d2e3f4a5b\",\"{\"\"team\"\":\"\"McLaren \\\"\"MP4/4\\\"\"\"\"}\",\"\\x0122ff\",\"{\"\"pole \\\"\"P1\\\"\"\"\",\"\"a,b\"\"}\"\n" *
-  "\"Räikkönen, \"\"Kimi\"\"\",\"lap 1\nlap 2\r\nlap 3\rend\",0,-9223372036854775807,\"1e+20\",\"0\",false,\"1950-05-13\",\"1950-05-13T14:00:30.000+00:00\",\"14:30:00\",\"00:00:01.5\",\"00000000-0000-0000-0000-000000000000\",\"{\"\"laps\"\":61,\"\"wet\"\":true}\",\"\\x5c4e\",\"{\"\"fastest lap\"\"}\"\n" *
+  "\"Räikkönen, \"\"Kimi\"\"\",\"lap 1\nlap 2\r\nlap 3\rend\",0,-9223372036854775807,\"1.0e20\",\"0\",false,\"1950-05-13\",\"1950-05-13T14:00:30.000+00:00\",\"14:30:00\",\"00:00:01.5\",\"00000000-0000-0000-0000-000000000000\",\"{\"\"laps\"\":61,\"\"wet\"\":true}\",\"\\x5c4e\",\"{\"\"fastest lap\"\"}\"\n" *
   "\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N,\\N\n" *
-  "\"  Senna  \",\"C:\\pit\\box\",22,5690616,\"218.30000000000001\",\"-3.25\",true,\"2021-12-12\",\"2021-12-12T13:00:00.125+00:00\",\"23:59:59\",\"00:02:00\",\"ffffffff-ffff-4fff-bfff-ffffffffffff\",\"{\"\"note\"\":\"\"a,b\\nc\"\"}\",\"\\x\",\"{}\"\n"
+  "\"  Senna  \",\"C:\\pit\\box\",22,5690616,\"218.3\",\"-3.25\",true,\"2021-12-12\",\"2021-12-12T13:00:00.125+00:00\",\"23:59:59\",\"00:02:00\",\"ffffffff-ffff-4fff-bfff-ffffffffffff\",\"{\"\"note\"\":\"\"a,b\\nc\"\"}\",\"\\x\",\"{}\"\n"
 
 @testset "bulk_copy: the COPY stream, byte for byte (#1344 phase 5, #86, #296, #28)" begin
   r, copies = bcs1344_copy(BCS1344_CELLS, BCS1344_ROWS)

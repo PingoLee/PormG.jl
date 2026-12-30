@@ -475,7 +475,7 @@ end
 # What: the text a `Float64` binds in a write to a `DecimalField` and in a filter, and what a `Decimal` and a `FloatField`
 #   bind.
 # Expected: the short text that is the same double (`0.1`); a whole number with no `.0`; a `Decimal` as itself, however
-#   wide; a `FloatField`'s write as before, and its narrow float in a filter at the widened double the column holds.
+#   wide; a `FloatField`'s write in its shortest text too (#2054), and its narrow float in a filter at the widened double the column holds.
 # Why: `%.17g` gave `0.10000000000000001`. PostgreSQL and MySQL compare a `numeric` exactly, so `filter("v" => 0.1)`
 #   found no row although `create("v" => 0.1)` had stored 0.1000.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -499,5 +499,5 @@ end
     Lap.connect_key = _D648_KEY
     @test params(Lap.objects.filter("gap" => 0.1)) == Any["0.1"]
     @test params(Lap.objects.filter("gap" => 1.1f0)) == Any["1.1000000238418579"]
-    @test Lap.objects.create("gap" => 0.1; show_query = :params) == Any["0.10000000000000001"]
+    @test Lap.objects.create("gap" => 0.1; show_query = :params) == Any["0.1"]
 end

@@ -627,9 +627,8 @@ _takes_collection(f_meta) = _is_json_field(f_meta) || _is_binary_field(f_meta) |
 # reason, this knows the field, and the refusal carries both as data — no funnel re-reads its text.
 #
 # `conn` is the connection the value is written to (#1348): the formatter is the one the value binds
-# through there (`_write_formatter`). Without one it is the field's own, which every engine but MySQL
-# writes; the callers that pass none never reach MySQL (`bulk_copy`) or only compare the text (the
-# `returning` key match).
+# through there (`_write_formatter`). Without one it is the one every engine but MySQL writes; the callers
+# that pass none never reach MySQL (`bulk_copy`) or only compare the text (the `returning` key match).
 #
 # #1599 layer 7: the value arrives untyped (`SQLObjectQuery.insert`'s `Any`, a bulk row's cell), so the
 # keyword call takes it unspecialized, and `_format_single_at` hands it to the body at its concrete type,
@@ -722,10 +721,14 @@ end
 # #1348: what a write binds a field's value through on `conn`. A `DurationField` column is its
 # microseconds on MySQL (a BIGINT, #1130 phase 2b), so a write binds what a filter binds, the
 # value-representation table's formatter (`value_formatter(CInterval(), conn)`); on PostgreSQL and
-# SQLite that is the field's own text. Narrowed to durations: for every other kind the field's
-# formatter is already what the column stores, and an array's (`ArrayFormatter`) is not the table's.
-_write_formatter(f_meta, conn) = f_meta isa Models.sDurationField ? value_formatter(CInterval(), conn) : f_meta.formatter
-_write_formatter(f_meta, ::Nothing) = f_meta.formatter
+# SQLite that is the field's own text. Narrowed to durations: for every other kind but a float (below) the
+# field's formatter is already what the column stores, and an array's (`ArrayFormatter`) is not the table's.
+#
+# #2054: a `FloatField` write binds the shortest text of the double. Chosen here and not stored on the field, whose
+# formatter also says "a number" to every reader that compares it with `format_number_sql`, and formats its filters.
+_write_formatter(f_meta, conn) = f_meta isa Models.sDurationField ? value_formatter(CInterval(), conn) :
+  f_meta isa Models.sFloatField ? Models.format_float_sql : f_meta.formatter
+_write_formatter(f_meta, ::Nothing) = f_meta isa Models.sFloatField ? Models.format_float_sql : f_meta.formatter
 # #1877: the value a write formats on `conn`. A `DurationField` duration takes the backend's rule first
 # (`_written_duration`, `value_repr.jl`): on PostgreSQL the period table, which refuses a sub-microsecond count the server
 # would round silently. The formatter stays the field's own, so the formatter walk keeps calling it statically.

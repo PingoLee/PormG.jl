@@ -51,6 +51,7 @@ include("leak_detector.jl")
     @testset "Field Expressions"            begin checked_include("test_field_expressions.jl")  end
     @testset "Value Representation (#564)"  begin checked_include("test_value_repr_property.jl") end
     @testset "Random Writes Property"       begin checked_include("test_write_property.jl")      end
+    @testset "Float Writes Bit For Bit (#2054)" begin checked_include("test_float_write_bits.jl") end
     @testset "TimeField Filter Values (#1904)" begin checked_include("test_time_filter_1904.jl") end
     @testset "TimeField Reads Whole (#2004)" begin checked_include("test_time_read_2004.jl") end
     @testset "TimeField Precision (#2005)" begin checked_include("test_time_precision_2005.jl") end

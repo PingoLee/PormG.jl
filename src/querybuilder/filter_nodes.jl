@@ -178,6 +178,43 @@ function _resolve_outer_ref_field_name(ref::OuterRefObject, outer::SQLInstructio
   return ref.field_name
 end
 
+# #2061: the entries of `values()` an `Exists(…)` keeps for the joins they reach, none when it needs none. Asked before its
+# build, which binds into the enclosing statement's collector, whose markers PostgreSQL numbers as they are rendered, so it
+# can be made only once. The two builds compared here (`_any_new_join`) print nothing, and their `OuterRef`s resolve on a
+# stand-in for the enclosing query: rendered on the real one, an `OuterRef("dob__@yyyy_q")` bound its values there once per
+# build. The one without the projection is made only when the other has a join that matters.
+function _exists_joining_values(object::SQLObjectQuery, instruc::InstructionObject)::Vector{ProjectionNode}
+  joining = _joining_values(object, instruc.object)
+  isempty(joining) && return joining
+  outer = _stand_in(instruc)
+  semi_join = object.offset <= 0
+  parameters, alias = get_parameter(outer.connection), SQLTbAlias()
+  _, cte_state = build_cte_clause(object.ctes, outer.connection, parameters, alias; correlated = true)::Tuple{String,Union{Nothing,Dict{String,CTEState}}}
+  listed = _exists_deciding_build(object, joining, String[], outer, cte_state, semi_join)
+  _any_join_matters(listed, !semi_join) || return ProjectionNode[]
+  cleared = _exists_deciding_build(object, ProjectionNode[], _projected_paths(object.values), outer, cte_state, semi_join)
+  return _any_new_join(listed, cleared, !semi_join) ? joining : ProjectionNode[]
+end
+# The same keywords, in the same order, as `_build_exists_query`'s own call, so a trimmed image has the one compiled.
+function _exists_deciding_build(object::SQLObjectQuery, values::Vector{ProjectionNode}, paths::Vector{String},
+                                outer::InstructionObject, cte_state::Union{Nothing,Dict{String,CTEState}}, semi_join::Bool)
+  q = _terminal_copy(ObjectHandler(object = object)).object
+  q.values, q.order = values, SQLTypeOrder[]
+  return build(q, table_alias = SQLTbAlias(), connection = outer.connection, parameters = get_parameter(outer.connection),
+               outer = outer, cte_state = cte_state, semi_join = semi_join, declared_paths = paths)::InstructionObject
+end
+# An instruction for the same query as `i`, with a collector, joins and records of its own: what an `OuterRef` reads of the
+# enclosing query, and nothing it could change there. Its scope is a new one: the clause the `Exists` sits in is checked by
+# the build that prints. Set after construction, as `build` sets `django` (#1698).
+function _stand_in(i::InstructionObject)::InstructionObject
+  s = InstructionObject(text = "", table_alias = SQLTbAlias(), alias = i.alias, object = i.object)
+  s.connection = i.connection
+  s.parameters = get_parameter(i.connection)
+  s.join_conditions, s.join_type_overrides = i.join_conditions, i.join_type_overrides
+  s.cte_state, s.django, s.outer = i.cte_state, i.django, i.outer
+  return s
+end
+
 # Both positions render here: the projected form (`_get_select_query`) delegates to the filter form.
 # #1907: `negated` is `NotExists`'s `NOT`, printed before the one `EXISTS (` this emits, and the whole
 # predicate is parenthesized: `(NOT EXISTS (…))`. `EXISTS (…)` is a primary expression, but `NOT` binds
@@ -187,10 +224,12 @@ end
 # for both.
 function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction, negated::Bool)::String
   q = deepcopy(subquery)
-  # #1066: the projection is kept, and probed, when it decides the subquery's rows — as `exists()`.
-  keep_values = _projection_shapes_rows(q.object; distinct = q.object.distinct && q.object.offset > 0)
+  # #1066: the projection is kept, and probed, when it decides the subquery's rows — as `exists()`: by its shape, or by
+  # a join it reaches that can drop them (#2061).
+  shapes = _projection_shapes_rows(q.object; distinct = q.object.distinct && q.object.offset > 0)
+  shapes || (q.object.values = _exists_joining_values(q.object, instruc::InstructionObject))
+  keep_values = !isempty(q.object.values)
   _keeps_order(q.object, keep_values) || (q.object.order = [])
-  keep_values || (q.object.values = ProjectionNode[])
   # #1053: the subquery's own slice is kept. It used to be reset here, so `Exists(sub.limit(0))`
   # was true whenever `sub` had a row. The probe is `LIMIT 0` or `LIMIT 1` — the smaller of the
   # caller's limit and 1, a literal the code chooses — and the caller's OFFSET binds, as `exists()`'s
@@ -247,10 +286,12 @@ function _build_exists_query(subquery::SQLObjectHandler, instruc::SQLInstruction
   # An unprojected `distinct()` past an offset is probed the same way, over the model's own columns
   # (`DISTINCT "Tb".*`, #1359), so the offset skips rows and not one per related row, as `exists()` does.
   # The `WITH` heads the EXISTS body, so a derived table's inner SELECT is in its scope too.
-  derived = keep_values || (q.object.distinct && offset > 0)
+  # A projection kept only for its joins (#2061) needs no derived table: EXISTS drops no join. It is printed, though its
+  # value is never read, because its own values are bound.
+  derived = shapes || (q.object.distinct && offset > 0)
   print(io, negated ? "(NOT EXISTS (" : "EXISTS (", with_clause)
   print(io, derived ? "SELECT 1 FROM (SELECT " * _exists_projection(q.object, instruction, keep_values) * "\n" :
-                      "SELECT 1\n")
+                      keep_values ? "SELECT " * _query_select(instruction.select, instruction.connection) * "\n" : "SELECT 1\n")
   print(io, "FROM ", safe_table_name, " as ", safe_alias, "\n")
 
   for join_sql in instruction.join

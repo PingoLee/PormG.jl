@@ -37,7 +37,7 @@ PormG provides several terminal methods to execute a query and return data in di
 | `.latest(fields...)` | `PormGRow` | Returns the latest row ordered by `fields`; raises `DoesNotExist` when empty. |
 | `.get(filters...)` | `PormGRow` | Returns exactly one row, or raises a typed exception. |
 | `.first(T)`, `.last(T)`, `.get(T, filters...)`, `.earliest(T, fields...)`, `.latest(T, fields...)` | `T` (or `nothing` for `first`/`last`) | The single-row terminals as typed reads. |
-| `.count()` | `Int` | Runs `SELECT COUNT(*)` and returns the number of rows `.list()` would return — after `distinct()`, the distinct projected rows; with an aggregate in `values()`, the groups. An aggregate with no grouping and no `HAVING` (`values("n" => Count("resultid"))`) is one row whatever matched, so its count would be a constant: it raises `QueryBuildError`. |
+| `.count()` | `Int` | Runs `SELECT COUNT(*)` and returns the number of rows `.list()` would return — after `distinct()`, the distinct projected rows; with an aggregate in `values()`, the groups; with a related column in `values()`, [the joined rows](#Counting-a-page-that-shows-related-columns). An aggregate with no grouping and no `HAVING` (`values("n" => Count("resultid"))`) is one row whatever matched, so its count would be a constant: it raises `QueryBuildError`. |
 | `.aggregate(pairs...)` | `NamedTuple` | Computes whole-queryset aggregates (no `GROUP BY`) and returns them as a single-row named tuple. |
 | `.exists()` | `Bool` | Returns `.count() > 0`: `true` if `.list()` would return at least one row. Raises `QueryBuildError` where `.count()` does. |
 
@@ -697,6 +697,23 @@ base  = M.Driver.objects.filter("nationality" => "British")
 total = base.count()
 rows  = base.order_by("surname").page(20, 40).list()
 ```
+
+#### Counting a page that shows related columns
+
+A column of a relation that has many rows makes `.list()` return one row per related row, and leaves out a row with none
+unless the relation's key is nullable.
+`.count()` counts those rows, and `.exists()` and `Exists(...)` ask about them, as in Django:
+
+```julia
+M.Driver.objects.values("driverid", "result__points").count()   # → the results, one row each in .list()
+M.Driver.objects.count()                                        # → the drivers: count before values() to number them
+```
+
+A column across a foreign key that is `NOT NULL` and has its database constraint, or across a nullable one (a `LEFT` join),
+does not change the number of rows, and the count does not join it (in a query with a `RIGHT` or `FULL` join it can, and is).
+
+One difference is left, as in Django: a relation that only `order_by()` reaches is not counted. If that join leaves rows out
+of `.list()`, `.count()` is higher. Select the column in `values()` too, or do not order by it.
 
 ### Distinct Results
 

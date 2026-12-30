@@ -338,7 +338,8 @@ function _flag_to_many!(row_join::Vector{JoinRow}, alias::String)::ModelJoin
   row.to_many && return row
   stamped = ModelJoin(a = row.a, alias_a = row.alias_a, key_a = row.key_a,
                       b = row.b, alias_b = row.alias_b, key_b = row.key_b,
-                      how = row.how, to_many = true, on_conditions = row.on_conditions)
+                      how = row.how, to_many = true, on_conditions = row.on_conditions,
+                      always_matches = row.always_matches)
   row_join[i] = stamped
   return stamped
 end
@@ -599,6 +600,7 @@ function _forward_fk_hop(instruct::SQLInstruction, src_model::PormGModel, src_ta
     alias_b = _get_alias_name(instruct),
     key_b = Models.fk_target_column(field),
     how = how,
+    always_matches = _forward_always_matches(src_model, column, field),
   )
   return (row, next_model, last_field)
 end
@@ -615,6 +617,14 @@ end
   return _forward_fk_hop(instruct, src_model, src_table, src_alias, column, field, vector, nothing;
     no_target_message = no_target_message)::Tuple{ModelJoin, Models.ModelType, Union{Nothing, Models.AnyField}}
 end
+
+# #2061: does every row of `src_model` have a match across this forward key? Only what the database enforces says so: a
+# NOT NULL key with its constraint, declared by a model PormG migrates. A `cjoin(field = …)` link is an object of its own,
+# not the model's field, and nothing enforces it. A CTE's model holds the real field, so a hop out of a CTE answers `true`
+# here although the CTE's column may be NULL: `_changes_rows` asks what the hop leaves.
+_forward_always_matches(src_model::PormGModel, column::String, @nospecialize(field))::Bool =
+  field isa Models.sRelationalColumn && !field.null && field.db_constraint &&
+  Models.model_is_managed(src_model) && get(src_model.fields, column, nothing) === field
 
 # #1002: does a forward hop's target column fail to be a declared key of the target? Declared, not
 # checked, as #174 reads a `cjoin_on` key: an unmanaged model or a view is taken at its word.

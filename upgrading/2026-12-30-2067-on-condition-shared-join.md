@@ -1,6 +1,6 @@
 ## An `on(...)` condition holds when another path reached its join first (#2067)
 
-- **Version**: Unreleased
+- **Version**: 0.14.0
 - **PormG ref**: #2067 ; `src/querybuilder/build_joins.jl` (`_settle_shared_joins!`)
 - **Recorded**: 2026-12-30
 - **Severity**: bug fix that changes rows, **in `update()` and `delete()` too**. Only a query with `on(...)` or `cjoin(...)` in which two paths read one join. Some of them now raise `QueryBuildError`. This fix changes no other query; `count()` and `exists()` also change by #2061.

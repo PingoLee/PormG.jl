@@ -1,6 +1,6 @@
 ## A `FloatField` write binds the shortest text of the number (#2054)
 
-- **Version**: Unreleased
+- **Version**: 0.14.0
 - **PormG ref**: #2054 ; `src/Models.jl` (`format_float_sql`), `src/querybuilder/value_validation.jl` (`_write_formatter`)
 - **Recorded**: 2026-12-29
 - **Severity**: performance change; the stored value is the same `Float64`, bit for bit. **No action expected** unless an application compares the bound text, or declares a `FloatField` over a column that is not a `double`.

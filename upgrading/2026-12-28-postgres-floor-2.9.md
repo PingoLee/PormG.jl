@@ -1,6 +1,6 @@
 ## Postgres.jl 2.9 is required, and PormG does not connect through an older one
 
-- **Version**: Unreleased
+- **Version**: 0.14.0
 - **PormG ref**: `Project.toml` (`[compat]`), `ext/PormGPostgresExt.jl` (`_open_connection`), #2049
 - **Recorded**: 2026-12-28
 - **Severity**: breaking for an application on Postgres.jl 2.6 to 2.8. LibPQ, MySQL and SQLite are not affected.

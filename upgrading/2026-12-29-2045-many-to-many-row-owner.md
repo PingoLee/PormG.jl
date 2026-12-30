@@ -1,6 +1,6 @@
 ## `row.<many-to-many>` finds the row's own key when a field has the name of another field's column (#2045)
 
-- **Version**: Unreleased
+- **Version**: 0.14.0
 - **PormG ref**: #2045 ; `src/querybuilder/many_to_many.jl` (`_m2m_row_owner`)
 - **Recorded**: 2026-12-29
 - **Severity**: bug fix that changes rows, **in `add`, `set`, `remove` and `clear` too**. Only a many-to-many on a model where one field has the name of the key's field as its `db_column`. **No action expected** for any other model.

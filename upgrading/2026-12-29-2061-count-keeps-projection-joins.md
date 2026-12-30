@@ -1,6 +1,6 @@
 ## `count()`, `exists()` and `Exists(...)` keep the joins that `values()` reaches (#2061)
 
-- **Version**: Unreleased
+- **Version**: 0.14.0
 - **PormG ref**: #2061 ; `src/querybuilder/execution_read.jl` (`_count`, `_exists_statement`, `_terminal_plan`), `src/querybuilder/filter_nodes.jl` (`_build_exists_query`)
 - **Recorded**: 2026-12-29
 - **Severity**: bug fix that changes a value. A query whose `values()` alone reaches a relation that repeats or drops rows gets another number from `count()`, and can get another answer from `exists()`. The three raise where `list()` raises. This fix changes no other count or probe; an `on(...)` on a shared join changes them too, see #2067.

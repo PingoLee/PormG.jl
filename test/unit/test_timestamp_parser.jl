@@ -45,7 +45,7 @@ function _tsp_old_normalize(value::AbstractString)
   m_no_ms === nothing || return "$(something(m_no_ms[1])).000$(something(m_no_ms[2]))"
   return s
 end
-# Its canonical text, as `Dates.format` wrote it for every year: PormG's writer refuses a year outside 0-9999 now.
+# Its canonical text, as `Dates.format` wrote it for every year: PormG's writer refuses a year outside 1-9999 now.
 _tsp_old_text(z) = Dates.format(_TSP_ASTZ(z, _TSP_M._DATETIME_UTC_TZ), _TSP_M._DATETIME_DATEFORMAT)
 function _tsp_old_write(value::AbstractString, format::AbstractString = PormG.DATETIME_FORMAT)
   s = replace(strip(String(value)), ' ' => 'T', count = 1)
@@ -111,7 +111,7 @@ catch e
 end
 _tsp_kind(w) = w isa String ? w : w[1]
 
-# The three refusals (#1929), written out here rather than read from `src/`, so a changed text fails a row: one per
+# The four refusals (#1929, #2035), written out here rather than read from `src/`, so a changed text fails a row: one per
 # reason, the kind that goes with it, and no text quoted (#971).
 const _TSP_SHAPE_MSG = "Not a timestamp PormG reads: expected `yyyy-mm-dd`, optionally followed by `T` or a space and " *
   "`HH:MM[:SS[.fraction]]`, then optionally `Z` or a UTC offset `±hh`, `±hhmm` or `±hh:mm` (Django's `parse_datetime`; " *
@@ -119,7 +119,8 @@ const _TSP_SHAPE_MSG = "Not a timestamp PormG reads: expected `yyyy-mm-dd`, opti
 const _TSP_RANGE_MSG = "The UTC offset is out of range: its hours run 0-23 and its minutes 0-59."
 const _TSP_FIELDS_MSG = "The date or time does not exist: the month runs 1-12, the day to the last of its month, the " *
   "hour 0-23 (24:00:00 is the next day's midnight), the minutes and seconds 0-59."
-const _TSP_REFUSAL = Dict(:shape => (:format, _TSP_SHAPE_MSG), :offset => (:range, _TSP_RANGE_MSG),
+const _TSP_YEAR_MSG = "The datetime's year, in UTC, is outside 1 to 9999."   # #2035
+const _TSP_REFUSAL = Dict(:year => (:range, _TSP_YEAR_MSG), :shape => (:format, _TSP_SHAPE_MSG), :offset => (:range, _TSP_RANGE_MSG),
                           :fields => (:format, _TSP_FIELDS_MSG))
 # The refusal a shape-table row's write column names: its reason's kind and message.
 _tsp_expected(w) = w isa String ? w : _TSP_REFUSAL[w]
@@ -135,7 +136,7 @@ const _TSP_GRAMMAR = r"^(?:[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}[T ][0-9]{1,2}:[0-9]{1,
 const _TSP_READ_GRAMMAR = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,12})?(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)$"
 # Where PormG's checks depart from Python's `datetime` on a text Django's regex takes: #79's offset range refuses an
 # hour of 24-99 or a minute of 60-99 (Python carries `+05:60` into the hour), and `Dates.validargs` takes hour 24
-# with nothing after it and year 0, which an offset can also reach from year 1.
+# with nothing after it. Year 0 is refused by both since #2035.
 # Anchored on a time part, so a date alone (`2009-05-24`, which ends in `-24`) is no offset.
 _tsp_offset_out_of_range(t) = (m = match(r"[T ][0-9]{1,2}:[0-9]{1,2}.*?[+-]([0-9]{2}):?([0-9]{2})?$", t); m !== nothing &&
                                (parse(Int, m[1]) > 23 || (m[2] !== nothing && parse(Int, m[2]) > 59)))
@@ -180,14 +181,14 @@ end
 #   one per reason, and moves a kind only where it disagreed with that reason.
 @testset "the write keeps the value and the refusal kind of every text it keeps (#1927, #1929)" begin
   changed, refused_now, accepted_now = String[], String[], String[]
-  offset_moved, shape_moved, unexplained, wrong_message = String[], String[], String[], String[]
+  offset_moved, shape_moved, year_moved, unexplained, wrong_message = String[], String[], String[], String[], String[]
   for t in vcat(first.(_TSC_SHAPES), _TSP_WRITE_FUZZ)
     new, old = _tsp_write(_TSP_M.format_timezone_sql, t), _tsp_write(_tsp_old_write, t)
     if new isa String && old isa String
       new == old || push!(changed, t)
     elseif !(new isa String) && !(old isa String)
       status = _TSP_M.parse_timestamp_text(String(strip(t))).status
-      reason = status == _TSP_M._TS_RANGE ? :offset : status == _TSP_M._TS_FIELDS ? :fields : :shape
+      reason = new[2] == _TSP_YEAR_MSG ? :year : status == _TSP_M._TS_RANGE ? :offset : status == _TSP_M._TS_FIELDS ? :fields : :shape
       new == _TSP_REFUSAL[reason] || push!(wrong_message, t)
       if new[1] !== old[1]
         # The two moves: an offset out of range not spelled `±hh:mm`, which the old tail regex never saw (`:format` →
@@ -196,6 +197,8 @@ end
           push!(offset_moved, t)
         elseif old[1] === :range && reason === :shape && occursin(r"[+-][0-9]{2}:[0-9]{2}$", String(strip(t)))
           push!(shape_moved, t)
+        elseif old[1] === :format && reason === :year   # #2035: a year out of range says so
+          push!(year_moved, t)
         else
           push!(unexplained, t)
         end
@@ -213,7 +216,11 @@ end
   @test "garbage+25:00" in shape_moved
   # Refused now: no Django shape (a truncated text, a year of other than four digits or signed, a field of three
   # digits, more than 12 fraction digits). Accepted now: a Django shape the old parsers refused.
-  @test filter(t -> occursin(_TSP_GRAMMAR, String(strip(t))), refused_now) == String[]
+  # Since #2035 a year outside 1 to 9999 in UTC too, which the grammar takes when an offset or `0000` spells it.
+  far(t) = _tsp_write(_TSP_M.format_timezone_sql, t) == _TSP_REFUSAL[:year]
+  @test filter(t -> occursin(_TSP_GRAMMAR, String(strip(t))) && !far(t), refused_now) == String[]
+  @test "0001-01-01T00:30:00+01:00" in refused_now && far("0001-01-01T00:30:00+01:00")
+  @test all(t -> occursin(r"^\s*(?:-|\+?[1-9][0-9]{4})", t), year_moved)
   @test filter(t -> !occursin(_TSP_GRAMMAR, String(strip(t))), accepted_now) == String[]
   @test length(refused_now) >= 30 && length(accepted_now) >= 100
   # What a five-digit or signed year wrote before: the year's last four digits, a wrong instant.
@@ -224,8 +231,8 @@ end
 # What: the write over the corpus Django's oracle answered (the shape table's ASCII texts and the write fuzz), against
 #   Django's `parse_datetime` regex and offset arithmetic (`fixtures/django_parse_datetime_expected.jl`).
 # Expected: PormG writes the instant Django names wherever both accept; where one accepts and the other refuses, the
-#   text is one of PormG's documented checks: an offset past ±23:59 (refused here, #79), hour 24 or a year that is
-#   or reaches 0 (accepted here, `Dates.validargs`).
+#   text is one of PormG's documented checks: an offset past ±23:59 (refused here, #79), hour 24 (accepted here,
+#   `Dates.validargs`), or a year an offset moves out of 1 to 9999 (refused here, #2035).
 # Why: #1927. Django's regex is the write's reference; a newly accepted text has no older value to compare with.
 @testset "the write takes what Django's parse_datetime regex takes, with Django's instant (#1927)" begin
   corpus = _tsc_django_corpus()
@@ -237,9 +244,9 @@ end
     if w isa String && d !== nothing
       startswith(w, d) || push!(disagree, t)
     elseif w isa String   # PormG accepts, Django refuses
-      (_tsp_hour24(t) || startswith(w, "0000-") || startswith(w, "-")) ? (by_validargs += 1) : push!(disagree, t)
+      _tsp_hour24(t) ? (by_validargs += 1) : push!(disagree, t)
     elseif d !== nothing   # Django accepts, PormG refuses
-      _tsp_offset_out_of_range(t) ? (by_range += 1) : push!(disagree, t)
+      (_tsp_offset_out_of_range(t) || w[2] == _TSP_YEAR_MSG) ? (by_range += 1) : push!(disagree, t)
     end
   end
   @test disagree == String[]
@@ -305,7 +312,7 @@ end
 # What: the SQLite read over the shape table and the read fuzz (4,000 texts near the fixed-width grammar), against the
 #   read before #1927 and against the write.
 # Expected: (1) every text the read takes is one the write takes, with the same instant, but a naive fraction of 13
-#   digits or more (the naive arm is unchanged and reads any fraction); (2) a text read as zoned before and after
+#   digits or more (the naive arm is unchanged and reads any fraction) and a year 0 (#2035); (2) a text read as zoned before and after
 #   reads the same `DateTime` and zone; (3) a text read as zoned is inside the read grammar, and one read as zoned
 #   before and no longer is outside it or has an offset past ±23:59; (4) any other read is unchanged.
 # Why: #1927 option (a). The read takes a narrower grammar and fails open for the rest, so an impossible offset
@@ -317,7 +324,8 @@ end
     if new isa _TSP_ZDT || new isa DateTime
       w = _tsp_write(_TSP_M.format_timezone_sql, t)
       naive_long = new isa DateTime && occursin(r"[.][0-9]{13,}$", t)
-      (naive_long || (w isa String && w == _tsp_canon(new))) || push!(not_written, t)
+      old_year = w == _TSP_REFUSAL[:year]   # #2035: a stored year no write takes any more reads as it did
+      (naive_long || old_year || (w isa String && w == _tsp_canon(new))) || push!(not_written, t)
     end
     if new isa _TSP_ZDT
       occursin(_TSP_READ_GRAMMAR, t) || push!(outside, t)
@@ -374,6 +382,11 @@ end
     if new === :refused
       w isa String && push!(bad, "refused " * repr(t))
     else
+      # #2035: a year outside the range is the constructor's refusal, `DateTimeField(default = …)`'s, not this converter's.
+      if w == _TSP_REFUSAL[:year]
+        @test_throws PormG.FieldValidationError PormG.Models.DateTimeField(default = t)
+        continue
+      end
       (w isa String && w == _tsp_canon(new)) || push!(bad, "instant " * repr(t))
       old = outcome(_tsp_old_default, t)
       if old === :refused
@@ -425,7 +438,7 @@ end
 end
 
 # What: `_canonicalize_datetime_utc(zdt)`, the text a timestamp is written as, against the `Dates.format` it
-#   replaced, over a grid of years (0 through 9999), months, days, milliseconds and zones, and a deterministic
+#   replaced, over a grid of years (1 through 9999), months, days, milliseconds and zones, and a deterministic
 #   sweep of 20,000 instants.
 # Expected: the same text for every one.
 # Why: it is written by hand (`Dates.format` pads through code a trimmed image has no code for, #1599 layer 7).
@@ -433,22 +446,22 @@ end
 @testset "a timestamp's canonical text is the one Dates.format wrote (#1599 layer 7)" begin
   zones = [_TSP_M._DATETIME_UTC_TZ, _TSP_M.FixedTimeZone("UTC+05:30", 19800), _TSP_M.FixedTimeZone("UTC-03:00", -10800),
            _TSP_M.FixedTimeZone("Z", 0), _TSP_M.FixedTimeZone("UTC+14:00", 50400)]
-  for y in (0, 1, 9, 10, 99, 100, 999, 1000, 1969, 1970, 2009, 9998, 9999), m in (1, 12),
+  for y in (1, 9, 10, 99, 100, 999, 1000, 1969, 1970, 2009, 9998, 9999), m in (1, 12),
       d in (1, 28), ms in (0, 7, 45, 999), tz in zones
     z = _TSP_ZDT(DateTime(y, m, d, 1, 2, 3, ms), tz)
-    0 <= year(z.utc_datetime) <= 9999 || continue   # an offset moved the instant out of the range
+    1 <= year(z.utc_datetime) <= 9999 || continue   # an offset moved the instant out of the range
     @test (z, _TSP_M._canonicalize_datetime_utc(z)) == (z, _tsp_old_text(z))
   end
   mismatches = 0
   for k in 0:19_999
-    dt = DateTime(k % 10_000, 1 + k % 12, 1 + k % 28, k % 24, (7k) % 60, (13k) % 60, (37k) % 1000)
+    dt = DateTime(1 + k % 9_999, 1 + k % 12, 1 + k % 28, k % 24, (7k) % 60, (13k) % 60, (37k) % 1000)
     z = _TSP_ZDT(dt, zones[1 + k % length(zones)])
     _TSP_M._canonicalize_datetime_utc(z) == _tsp_old_text(z) || (mismatches += 1)
   end
   @test mismatches == 0
 end
 
-# What: a `DateTime` or `ZonedDateTime` whose UTC year is outside 0 to 9999, through the field's formatter, an array
+# What: a `DateTime` or `ZonedDateTime` whose UTC year is outside 1 to 9999 (0 to 9999 until #2035), through the field's formatter, an array
 #   element's text, `create`, `update` and a filter (built, not sent).
 # Expected: `InvalidValueError`, kind `:range`, naming the field where one is known. The instant decides, not the wall
 #   clock: 9999-12-31T23:00-03:00 is in year 10000. The years at both ends are still written.
@@ -458,20 +471,20 @@ end
 _TSPYearRace::PormG.Models.ModelType = PormG.Models.Model("tsp_year_race", id = PormG.Models.IDField(),
   start_at = PormG.Models.DateTimeField(null = true))
 struct _TSPYearMock <: PormG.PormGSQLite end
-@testset "a datetime outside years 0 to 9999 is refused, not written as another year" begin
+@testset "a datetime outside years 1 to 9999 is refused, not written as another year" begin
   refused(f) = try f(); nothing catch e e end
-  is_year(e) = e isa PormG.InvalidValueError && e.kind === :range && occursin("four-digit year", e.msg)
+  is_year(e) = e isa PormG.InvalidValueError && e.kind === :range && occursin("outside 1 to 9999", e.msg)
   utc = _TSP_M._DATETIME_UTC_TZ
   west = _TSP_M.FixedTimeZone("UTC-03:00", -10800)
   bad = (DateTime(12024, 5, 6), DateTime(10000, 1, 1), DateTime(-1, 12, 31), _TSP_ZDT(DateTime(10000, 1, 1), utc),
          _TSP_ZDT(DateTime(9999, 12, 31, 23), west), "9999-12-31T23:00-03:00", "9999-12-31T24:00:00",
-         "0000-01-01T00:00+05:00")
+         "0000-01-01T00:00+05:00", DateTime(0, 1, 1), "0000-05-06", _TSP_ZDT(DateTime(0, 1, 1), west), "12024-05-06T00:00:00")
   for v in bad
     @test is_year(refused(() -> _TSP_M.format_timezone_sql(v)))
   end
-  @test _TSP_M.format_timezone_sql(DateTime(0, 1, 1)) == "0000-01-01T00:00:00.000+00:00"
+  @test _TSP_M.format_timezone_sql(DateTime(1, 1, 1)) == "0001-01-01T00:00:00.000+00:00"
   @test _TSP_M.format_timezone_sql(DateTime(9999, 12, 31, 23, 59, 59, 999)) == "9999-12-31T23:59:59.999+00:00"
-  @test _TSP_M.format_timezone_sql(_TSP_ZDT(DateTime(0, 1, 1), west)) == "0000-01-01T03:00:00.000+00:00"
+  @test _TSP_M.format_timezone_sql(_TSP_ZDT(DateTime(0, 12, 31, 21), west)) == "0001-01-01T00:00:00.000+00:00"
   naive = PormG.Models.ArrayField(PormG.Models.DateTimeField(type = "TIMESTAMP"))
   aware = PormG.Models.ArrayField(PormG.Models.DateTimeField())
   for f in (naive, aware)

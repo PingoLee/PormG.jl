@@ -338,7 +338,7 @@ pg_array_element_text(::Union{CText, CVarChar, CUUID}, v::AbstractString) = Stri
 pg_array_element_text(::CDate, v::Date) = string(v)
 pg_array_element_text(::CDateTime, v::ZonedDateTime) = _canonicalize_datetime_utc(v)
 function pg_array_element_text(::CDateTime, v::DateTime)
-  0 <= year(v) <= 9999 || _refuse_datetime_year()   # `yyyy` keeps a year's last four digits
+  _utc_in_range(v) || _refuse_datetime_year()   # `yyyy` keeps a year's last four digits
   return Dates.format(v, dateformat"yyyy-mm-ddTHH:MM:SS.sss")
 end
 

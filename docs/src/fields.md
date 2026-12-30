@@ -1112,6 +1112,10 @@ PostgreSQL's `numeric(2, 2)` does.
   month and day, ASCII digits): `"2024-01-05"` and `"2024-1-5"` are the same date, written as `"2024-01-05"`. A
   write, a filter, `default=` and a default read from the database all take this one shape (#1954): `"2024"`,
   `"2024-01"` and `"2024-02-30"` are refused.
+- **Years 1 to 9999**, on every engine, as Python's `date` has them. Any other year, `typemax(Date)` as an "open end"
+  included, raises `InvalidValueError` (`kind = :range`) in a write and in a filter, and `FieldValidationError` in a
+  `default=` ([#2035](https://github.com/PingoLee/PormG.jl/issues/2035)). For an open end, use a nullable field and
+  `null`, or `Date(9999, 12, 31)`. A row that already holds such a year reads as it did.
 - This means `DateField` is permissive about the *input* spelling; it does not reject datetime
   values automatically. It is not permissive about what it *stores* — every accepted spelling lands
   on a `Date`.
@@ -1170,9 +1174,10 @@ Sponsor_contract::Models.ModelType = Models.Model(
 - **Canonicalized to UTC (issue #79):** every `DateTimeField` value — written, bound, or used as a filter value — is canonicalized to one UTC ISO-8601 string, `yyyy-mm-ddTHH:MM:SS.sss+00:00` (millisecond precision, `+00:00` offset). This mirrors Django `USE_TZ` / Rails / SQLAlchemy and makes SQLite's lexicographic TEXT comparison and MySQL's UTC `DATETIME(3)` agree with PostgreSQL's `timestamptz` instant comparison: equality and range filters return the **same rows on every backend** regardless of how the input instant is spelled (`Z` vs `+00:00`, `.0`/`.000`/no-subsecond, or a non-UTC offset such as `-03:00`/`+05:30`).
 - Passing `ZonedDateTime` preserves the instant (converted to UTC for storage) and is the recommended path for shared Django/PostgreSQL tables.
 - Passing a plain Julia `DateTime` is interpreted as `UTC`.
-- The canonical text has a four-digit year, so an instant whose UTC year is outside 0 to 9999 raises
-  `InvalidValueError` (`kind = :range`) in a write and in a filter. An engine may hold fewer years: PostgreSQL has no
-  year `0000`.
+- **Years 1 to 9999, in UTC**, on every engine, as Python's `datetime` has them: any other year raises `InvalidValueError`
+  (`kind = :range`) in a write and in a filter, and `FieldValidationError` in a `default=`
+  ([#2035](https://github.com/PingoLee/PormG.jl/issues/2035)). `0001-01-01T00:00:00+03:00` is one of them: in UTC it is
+  still the year before. A row that already holds such a year reads as it did.
 - Internal `auto_now` and `auto_now_add` timestamps are generated in `settings.time_zone` and then canonicalized to UTC on serialization — the same instant, stored in the UTC spelling.
 - The same semantics are exercised on the PostgreSQL, SQLite and MySQL integration backends, including `bulk_insert` and `bulk_update` paths for `DateTimeField` values.
 - If your Django app uses `USE_TZ=True` with a non-UTC active timezone, you should treat plain `DateTime` as a deliberate UTC input and use `ZonedDateTime` for local civil times.
@@ -1194,22 +1199,22 @@ A date alone (`2009-05-24`, or `2009-5-4` as Django's `parse_date` reads it) is 
 whitespace is ignored. PormG's checks:
 - **ASCII digits only.** Python's `\d` matches any Unicode digit (`٢٠٠٩`); PormG's does not (#1898).
 - **An offset's hour runs 0–23 and its minute 0–59** (#79). Django's regex takes `+99:99`; `+25:00` names no instant.
-- **The fields must be a valid `DateTime`.** `T24:00:00` is the next day's midnight and year `0000` is a year, as
-  Julia's `DateTime` has it; Python's `datetime` refuses both.
+- **The fields must be a valid `DateTime`.** `T24:00:00` is the next day's midnight, as Julia's `DateTime` has it;
+  Python's `datetime` refuses it.
+- **The year, in UTC, runs 1 to 9999** (#2035), as in Python's `datetime`.
 
 Anything else raises `InvalidValueError`, with one message per reason (#1929). The message never quotes the text; the
 error names the field.
 
 | reason | `kind` | message |
 |---|---|---|
-| not the grammar's shape: a truncated text (`2009-05`, `2009-05-24T14`), a year of other than four digits, a field of three digits, a lowercase `t` or `z`, a zone name (`UTC`), more than 12 fraction digits | `:format` | "Not a timestamp PormG reads: expected `yyyy-mm-dd`, optionally followed by `T` or a space and `HH:MM[:SS[.fraction]]`, then optionally `Z` or a UTC offset `±hh`, `±hhmm` or `±hh:mm` (…)" |
+| not the grammar's shape: a truncated text (`2009-05`, `2009-05-24T14`), a year of fewer than four digits, a field of three digits, a lowercase `t` or `z`, a zone name (`UTC`), more than 12 fraction digits | `:format` | "Not a timestamp PormG reads: expected `yyyy-mm-dd`, optionally followed by `T` or a space and `HH:MM[:SS[.fraction]]`, then optionally `Z` or a UTC offset `±hh`, `±hhmm` or `±hh:mm` (…)" |
 | a UTC offset out of range, in any of its spellings (`+25:00`, `+2500`, `+24`, `+05:60`) | `:range` | "The UTC offset is out of range: its hours run 0-23 and its minutes 0-59." |
 | a date or time that does not exist (`2009-02-30`, `2009-13-01`, `T25:00`, `T14:60`) | `:format` | "The date or time does not exist: …" |
-| an offset, or a `T24:00:00`, that moves the instant out of years 0 to 9999 in UTC (`9999-12-31T23:00-03:00`) | `:range` | "The datetime's year, in UTC, is outside 0 to 9999: …" |
+| a year outside 1 to 9999 in UTC: written so (`0000-05-06`, `12024-05-06`), or moved there by an offset or a `T24:00:00` (`9999-12-31T23:00-03:00`) | `:range` | "The datetime's year, in UTC, is outside 1 to 9999." |
 
 For a `default=` string the refusal is the field's `FieldValidationError`, "Invalid default value for DateTimeField. "
-followed by the same message. The year in UTC is the exception: it is checked where the default is written, so
-`makemigrations` or the write that fills it in raises that `InvalidValueError`.
+followed by the same message.
 
 ```julia
 M.Race.objects.filter("raceid" => 1).update("start_at" => "2009-03-29 06:00:00+00")       # ±hh, a space separator

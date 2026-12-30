@@ -273,6 +273,7 @@ PormG gives a query one meaning on every backend. Where a backend computes a dif
 | **PK allocation** | real sequences (`nextval`) | emulated via `sqlite_sequence` high-water mark | `AUTO_INCREMENT`; drawing keys before the rows are written raises `BackendCapabilityError` |
 | **Drop a constraint (migrations)** | `ALTER TABLE … DROP CONSTRAINT` | full table rebuild (SQLite has no `DROP CONSTRAINT`) | `ALTER TABLE … DROP CHECK` / `DROP INDEX` / `DROP FOREIGN KEY`, in place |
 | **`ON CONFLICT`** | supported | supported (SQLite ≥ 3.24) — same syntax | `ON DUPLICATE KEY UPDATE`, which names no target: a targeted upsert runs only when the target is the one unique key a row can conflict on |
+| **Order of text**: `order_by`, `@gt`, `@gte`, `@lt`, `@lte` and `@range` on text, `Min` and `Max` of text | the database's collation. A locale such as `en_US.utf8` sorts `monza` before `Zolder`; see [Text order in tests](#Text-order-in-tests) | code points: every uppercase ASCII letter before every lowercase one, so `Zolder` before `monza` | code points, on the columns PormG creates |
 | **`JSONField` storage** | `JSONB` (binary, indexable) | `TEXT` (JSON string) | `JSON` |
 | **`UUIDField` storage** | native `UUID` | `TEXT` | `CHAR(36)` |
 | **`GenericIPAddressField` / `CIDRField`** | native `inet` / `cidr` | not supported — `makemigrations` raises `BackendCapabilityError` | not supported — `makemigrations` raises `BackendCapabilityError` |
@@ -334,6 +335,29 @@ Notes:
   `Int64`/`Float64` SQLite holds. See [Serializing rows to JSON](read/index.md#Serializing-rows-to-JSON).
 - **Primary-key allocation** (`allocate_primary_keys`) presents one API over PostgreSQL and SQLite; PostgreSQL reserves ids via the column sequence, SQLite emulates the same reservation. MySQL's `AUTO_INCREMENT` reserves none, so it raises `BackendCapabilityError` there. See [Bulk Insert, Copy, and Update](write/bulk.md).
 - **Sequence resync.** After inserting rows with *explicit* primary keys, PostgreSQL's sequence can fall behind, so a later auto-id insert collides — a class of "duplicate key" surprise that doesn't exist on SQLite's `AUTOINCREMENT` or MySQL's `AUTO_INCREMENT`, which an explicit id moves past. `bulk_insert`/`bulk_copy` resynchronize automatically (and `bulk_insert` retries a duplicate-key error once by resyncing first); row-level writers (`create`/`insert`, `update_or_create`, `get_or_create`) do not — call `resync_sequences(model)` explicitly after one of them writes an explicit primary key. See [Sequence synchronisation](schema_conventions.md#Sequence-synchronisation).
+
+### Text order in tests
+
+With PostgreSQL's usual locale, text is not only ordered but compared as a dictionary does it, so the same query can answer
+with other rows than on SQLite. With circuits named `Adelaide`, `AVUS`, `A1-Ring`, `Zolder` and `monza`:
+
+| Query | SQLite and MySQL | PostgreSQL, `en_US.utf8` |
+|---|---|---|
+| `order_by("name")` | A1-Ring, AVUS, Adelaide, Zolder, monza | A1-Ring, Adelaide, AVUS, monza, Zolder |
+| `order_by("-name").limit(2)` | monza, Zolder | Zolder, monza |
+| `filter("name__@gt" => "Zolder").count()` | 1 | 0 |
+| `Max("name")` | monza | Zolder |
+
+To get one order on SQLite and PostgreSQL in an application's tests, create the PostgreSQL test database with the `C`
+collation, which compares code points:
+
+```sql
+CREATE DATABASE f1_test TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'en_US.utf8';
+```
+
+`LC_CTYPE` stays the locale's, so `@icontains` and `Upper` still know the case of an accented letter. A database's collation is
+fixed when it is created. If production keeps a locale's order, a test that passes this way says nothing about the order there:
+sort by a column that has one order everywhere, such as a number or a date, where the order matters.
 
 ## Production notes
 

@@ -397,6 +397,7 @@ end
 
 function _validate_date_value(model::PormGModel, field::String, value::Any, operation::String)
     if value isa Union{Date, DateTime, ZonedDateTime}
+        Models._date_in_range(value) || _validation_error(operation, model, field, Models._DATE_YEAR_MESSAGE; kind = :range)   # #2035
         return true
     elseif value isa AbstractString
         try
@@ -441,6 +442,7 @@ end
 
 function _validate_datetime_value(model::PormGModel, field::String, value::Any, operation::String)
     if value isa Union{DateTime, ZonedDateTime}
+        Models._utc_in_range(value) || _validation_error(operation, model, field, Models._DATETIME_YEAR_MESSAGE; kind = :range)   # #2035
         return true
     elseif value isa AbstractString
         try

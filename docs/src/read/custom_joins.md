@@ -59,7 +59,6 @@ Create a custom join from an IntegerField to another model. The target is named 
 df = M.New_join_position.objects.
     cjoin("result" => "Result").
     values("result__statusid__status", "description", "result") |> DataFrame
-```
 
 # Output:
 # 3x3 DataFrame
@@ -81,7 +80,6 @@ Add conditions to the ON clause using fields from the joined model. When a row d
 df = M.New_join_position.objects.
     cjoin("result" => "Result", filters=["resultid" => 1]).
     values("result__statusid__status", "description", "result") |> DataFrame
-```
 
 # Output:
 # 3x3 DataFrame
@@ -91,6 +89,7 @@ df = M.New_join_position.objects.
 #    1 | Finished                    test 1            1
 #    2 | missing                     test 2            2
 #    3 | missing                     test 3            3
+```
 
 Notice that only the row whose joined `Result.resultid` is `1` has the status because the filter is applied in the ON clause, not WHERE. This returns all 3 rows, but only one row matches the join condition.
 
@@ -104,7 +103,6 @@ df = M.New_join_position.objects.
            filters=["resultid" => 1],
            join_type="INNER").
     values("result__statusid__status", "description", "result") |> DataFrame
-```
 
 # Output:
 # 1x3 DataFrame
@@ -144,7 +142,6 @@ df = M.Result.objects.
     ]).
     filter("points" => 10).
     values("driverid__surname", "points") |> DataFrame
-```
 
 # Generated SQL (simplified):
 # SELECT ... FROM result AS Tb
@@ -237,7 +234,8 @@ The reverse join is `LEFT` here because that is what PormG derives for it, not b
   meets the [#74](https://github.com/PingoLee/PormG.jl/issues/74) fan-out guard
 - a path that crosses a `ManyToManyField` raises `QueryBuildError`: that join goes through a link
   table PormG does not attach an `ON` predicate or a `join_type` to, and it used to drop them
-  silently. Put the predicate in `.filter(...)` instead
+  silently. Put the predicate in `.filter(...)` instead, or on the reverse key of the link table
+  (see [When two paths share a join](#When-two-paths-share-a-join))
 - multiple predicates are combined with `AND` unless you use `Qor(...)`
 - repeated `on()` calls for the same path merge additional predicates into the same `ON` clause
 - **`on()` does not change the join type unless you pass `join_type=`.** Without it the join keeps
@@ -250,6 +248,46 @@ The reverse join is `LEFT` here because that is what PormG derives for it, not b
 - an explicit `join_type` on any `on()` call for a path stays in effect for later `on()` calls on
   that same path
 - `.filter(...)` keeps its existing `WHERE` semantics and is not silently rewritten into `ON`
+
+### When two paths share a join
+
+Two paths can read one join. The usual case is a `ManyToManyField` and the reverse key of its link table: with
+`races = Models.ManyToManyField("Race", through = "Result")` on `Driver`, and `related_name = "results"` on `Result`'s
+key to `Driver`, `races__year` and `results__points` both go through `result`, and PormG joins it once.
+
+An `on("results", …)` condition is part of that join, so it narrows both paths:
+
+```julia
+# the races each driver won
+M.Driver.objects.
+    on("results", "positionorder" => 1).
+    values("surname", "races__year", "races__name")
+```
+
+```sql
+INNER JOIN "result" AS "Tb_1" ON "Tb"."driverid" = "Tb_1"."driverid" AND "Tb_1"."positionorder" = $1
+INNER JOIN "race" AS "Tb_2" ON "Tb_1"."raceid" = "Tb_2"."raceid"
+```
+
+The rows do not depend on the order of the columns in `values()`, nor on whether a filter, an ordering or an expression
+reaches the join first. Before [#2067](https://github.com/PingoLee/PormG.jl/issues/2067) they did: when the many-to-many
+came first, the condition was dropped with no error, in `list()` as in `update()` and `delete()`. The same holds for the
+joins after the shared one, `on("results__raceid", …)` beside `races__year`, and for a `cjoin(field = …)` link over the
+columns of a reverse key.
+
+What the shared join is when the paths ask for different things, in a query that has an `on()` or a `cjoin()` on any path:
+
+- **conditions** declared on any of the paths all hold, combined with `AND`
+- **a join type** stated on one of them is the join's type: `on(…; join_type = …)`, `cjoin(…; join_type = …)`, or the `how` of the
+  field given to `cjoin(…; field = …)`, which takes no `join_type`. Two different stated types raise `QueryBuildError`, which
+  names both paths. The `how` of a model's own `ForeignKey` is not a stated type here
+- **a stated `LEFT`** is also the type of the joins after it. `on("results", join_type = "LEFT")` with `races__name` keeps
+  a driver who has no result, as it does with `results__raceid__name`
+- **with no stated type**, the join is `INNER` when one of the paths asks for `INNER`, which a many-to-many always does. This
+  matters only where a key is nullable. A query with no `on()` and no `cjoin()` still takes the type of the path that comes first
+
+A `RIGHT` or `FULL` join is the exception to the first rule above: SQL gives different rows when it comes before or after
+another join, so with one of them the order of the columns can still matter.
 
 ### Which row each side of a condition names
 

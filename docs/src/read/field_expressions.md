@@ -770,7 +770,7 @@ the slowest lap, in the 2009 Australian GP:
 ```julia
 query = M.Lap_times.objects
 query.filter("raceid__year" => 2009, "raceid__round" => 1)
-query.values("driverid__surname", "without_slowest" => Sum("time") - Max("time"))
+query.values("driverid", "driverid__surname", "without_slowest" => Sum("time") - Max("time"))
 query.order_by("without_slowest")
 ```
 
@@ -997,6 +997,7 @@ Arithmetic that mixes a plain column with an aggregate, such as `F("grid") - Avg
 ```julia
 query = M.Result.objects
 query.values(
+    "driverid",
     "driverid__surname",
     "points_per_result" => Sum("points") / Count("resultid")
 )

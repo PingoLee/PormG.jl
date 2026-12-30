@@ -3243,7 +3243,7 @@ any_  = query.exists()
 # Inline chain — trailing dots; a leading dot on the next line is a ParseError
 podiums = M.Result.objects.
     filter("raceid__year" => 2020, "positionorder__@lte" => 3).
-    values("driverid__surname", "n" => Count("resultid")).
+    values("driverid", "driverid__surname", "n" => Count("resultid")).
     order_by("-n").
     limit(10).
     list()

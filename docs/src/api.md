@@ -330,6 +330,7 @@ M.Result.objects.values(
 
 # Aggregate ratios
 M.Result.objects.values(
+    "driverid",
     "driverid__surname",
     "avg_pts" => Sum("points") / Count("resultid")
 )

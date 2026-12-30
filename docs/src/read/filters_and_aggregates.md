@@ -1185,6 +1185,7 @@ query = M.Result.objects
 query.values(
     "statusid__status",
     "raceid__circuitid__name",
+    "driverid",
     "driverid__forename",
     "constructorid__name",
     "count_grid" => Count("grid"),
@@ -1203,10 +1204,14 @@ PormG detects which columns in `values()` are aggregates and which are plain fie
 ```sql
 SELECT ..., COUNT("Tb"."grid") as count_grid, ...
 FROM "result" as "Tb" ...
-GROUP BY 1, 2, 3, 4   -- groups by non-aggregate columns
+GROUP BY 1, 2, 3, 4, 5   -- groups by non-aggregate columns
 ```
 
 You do **not** write `GROUP BY` manually — PormG handles it.
+
+**For one row per driver, project the key, not only a name.** The F1 data has 861 drivers and 802 surnames, so
+`values("driverid__surname", …)` alone adds Michael, Ralf and Mick Schumacher into one row. `"driverid"` beside the
+surname keeps them apart. A name that is unique in the table, such as a constructor's here, needs no key beside it.
 
 ### What a `Sum` returns
 
@@ -1374,6 +1379,7 @@ When you filter on an aggregate alias, PormG automatically promotes the conditio
 query = M.Result.objects
 query.values(
     "raceid__circuitid__name",
+    "driverid",
     "driverid__forename",
     "constructorid__name",
     "count_grid" => Count("grid")
@@ -1387,6 +1393,7 @@ PormG generates:
 ```sql
 SELECT
    "Tb_2"."name" as raceid__circuitid__name,
+   "Tb"."driverid" as driverid,
    "Tb_3"."forename" as driverid__forename,
    "Tb_4"."name" as constructorid__name,
    COUNT("Tb"."grid") as count_grid
@@ -1397,7 +1404,7 @@ FROM "result" as "Tb"
  INNER JOIN "constructor" AS "Tb_4" ON "Tb"."constructorid" = "Tb_4"."constructorid"
  INNER JOIN "status" AS "Tb_5" ON "Tb"."statusid" = "Tb_5"."statusid"
 WHERE "Tb_5"."status" = $1
-GROUP BY 1, 2, 3
+GROUP BY 1, 2, 3, 4
 HAVING COUNT("Tb"."grid") <= 3
 ```
 
@@ -1456,18 +1463,18 @@ using PormG.Functions: Coalesce, Sum
 # 2009 drivers who never finished a race on the lead lap — `milliseconds` is NULL for everyone else
 query = M.Result.objects
 query.filter("raceid__year" => 2009)
-query.values("driverid__surname", "lead_lap_ms" => Coalesce(Sum("milliseconds"), 0))
+query.values("driverid", "driverid__surname", "lead_lap_ms" => Coalesce(Sum("milliseconds"), 0))
 query.filter("lead_lap_ms" => 0)
 ```
 
 ```sql
-SELECT "Tb_1"."surname" as "driverid__surname",
+SELECT "Tb"."driverid" as "driverid", "Tb_1"."surname" as "driverid__surname",
   COALESCE(SUM("Tb"."milliseconds"), $1::bigint) as "lead_lap_ms"
 FROM "result" as "Tb"
  INNER JOIN "driver" AS "Tb_1" ON "Tb"."driverid" = "Tb_1"."driverid"
  INNER JOIN "race" AS "Tb_2" ON "Tb"."raceid" = "Tb_2"."raceid"
 WHERE "Tb_2"."year" = $2
-GROUP BY 1
+GROUP BY 1, 2
 HAVING COALESCE(SUM("Tb"."milliseconds"), $3::bigint) = $4
 ```
 
@@ -1488,7 +1495,7 @@ using PormG.Functions: Avg   # `F` comes with `using PormG`
 # ✗ raises QueryBuildError: `grid` is one start's slot, but the query groups by driver
 query = M.Result.objects
 query.filter("raceid__year" => 1990)
-query.values("driverid__surname", "places_gained" => F("grid") - Avg("positionorder"))
+query.values("driverid", "driverid__surname", "places_gained" => F("grid") - Avg("positionorder"))
 ```
 
 There are two fixes, and they answer different questions. **Aggregate the column**, and each
@@ -1497,7 +1504,7 @@ driver's average grid slot is compared with their average finish:
 ```julia
 query = M.Result.objects
 query.filter("raceid__year" => 1990)
-query.values("driverid__surname", "places_gained" => Avg("grid") - Avg("positionorder"))
+query.values("driverid", "driverid__surname", "places_gained" => Avg("grid") - Avg("positionorder"))
 ```
 
 **Project the column**, and the query groups by it too, giving one row per driver and grid slot:
@@ -1505,17 +1512,17 @@ query.values("driverid__surname", "places_gained" => Avg("grid") - Avg("position
 ```julia
 query = M.Result.objects
 query.filter("raceid__year" => 1990)
-query.values("driverid__surname", "grid", "places_gained" => F("grid") - Avg("positionorder"))
+query.values("driverid", "driverid__surname", "grid", "places_gained" => F("grid") - Avg("positionorder"))
 ```
 
 ```sql
-SELECT "Tb_1"."surname" as "driverid__surname", "Tb"."grid" as "grid",
+SELECT "Tb"."driverid" as "driverid", "Tb_1"."surname" as "driverid__surname", "Tb"."grid" as "grid",
   ("Tb"."grid" - AVG("Tb"."positionorder")) as "places_gained"
 FROM "result" as "Tb"
  INNER JOIN "driver" AS "Tb_1" ON "Tb"."driverid" = "Tb_1"."driverid"
  INNER JOIN "race" AS "Tb_2" ON "Tb"."raceid" = "Tb_2"."raceid"
 WHERE "Tb_2"."year" = $1
-GROUP BY 1, 2
+GROUP BY 1, 2, 3
 ```
 
 A column grouped by any route satisfies the check: projected, named in `order_by`, or read by a
@@ -1713,7 +1720,7 @@ lookup suffix:
 
 ```julia
 query = M.Result.objects
-query.values("driverid__surname", "points" => Sum("points"))
+query.values("driverid", "driverid__surname", "points" => Sum("points"))
 query.filter("points__@gt" => 100)   # AmbiguousFieldError
 ```
 
@@ -1722,13 +1729,13 @@ Rename the alias. The alias then filters the projection, and the field name filt
 ```julia
 # Drivers with more than 100 points from finishes worth 10 or more
 query = M.Result.objects
-query.values("driverid__surname", "total_points" => Sum("points"))
+query.values("driverid", "driverid__surname", "total_points" => Sum("points"))
 query.filter("points__@gte" => 10, "total_points__@gt" => 100)
 ```
 
 ```sql
 WHERE "Tb"."points" >= $1
-GROUP BY 1
+GROUP BY 1, 2
 HAVING SUM("Tb"."points") > $2
 ```
 
@@ -1972,7 +1979,7 @@ df = M.Result.objects.
 
 ```julia
 df = M.Result.objects.
-    values("driverid__surname", "total_pts" => Sum("points")).
+    values("driverid", "driverid__surname", "total_pts" => Sum("points")).
     order_by("-total_pts").
     limit(20) |> DataFrame
 ```
@@ -1983,6 +1990,7 @@ df = M.Result.objects.
 df = M.Result.objects.
     filter("raceid__circuitid__name" => "Circuit de Monaco").
     values(
+        "driverid",
         "driverid__surname",
         "best_finish" => Min("positionorder"),
         "races" => Count("resultid")

@@ -589,7 +589,7 @@ q.order_by("-points")                    # replaces: ORDER BY points DESC only
 base_query = M.Result.objects.filter("positionorder" => 1)
 
 # Reuse for different projections — each copy evolves independently
-winners_by_driver = base_query.copy().values("driverid__surname", "wins" => Count("resultid"))
+winners_by_driver = base_query.copy().values("driverid", "driverid__surname", "wins" => Count("resultid"))
 winners_by_team   = base_query.copy().values("constructorid__name", "wins" => Count("resultid"))
 ```
 

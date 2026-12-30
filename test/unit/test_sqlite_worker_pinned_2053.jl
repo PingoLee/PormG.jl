@@ -72,10 +72,10 @@ end
   # The worker is pinned during each call and free after the last: pinned for good, it would wait for whatever
   # computation took its thread, however many others were idle.
   # ─────────────────────────────────────────────────────────────────────────
-  kinds = ("plain", "sleep", "process", "lock", "println", "log")
-  runs = [kind => Threads.@spawn(_pin_child(kind; limit = 150)) for kind in kinds]
-  @testset "$kind" for (kind, task) in runs
-    child = fetch(task)
+  # One child at a time. Started together on a Windows runner (4 cores), the six took 336 s in `using PormG, SQLite`
+  # alone, and every one met its limit before its first call; one at a time each takes 8 s.
+  @testset "$kind" for kind in ("plain", "sleep", "process", "lock", "println", "log")
+    child = _pin_child(kind; limit = 150)
     @test !child.killed
     @test occursin("ANSWERED 160 THREADS 4 PINNED true THEN false", child.text)
   end

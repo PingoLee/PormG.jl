@@ -194,7 +194,7 @@ end
 
 It takes the names a row answers to: many-to-many fields, their `related_name`, and
 [reverse foreign keys](#Related-Rows-of-a-Fetched-Row). It works with every terminal that returns `PormGRow`s
-(`list()`, `first()`, `last()`, `earliest()`, `latest()`, `get()`), and calling it again adds relations.
+(`list()`, `first()`, `last()`, `earliest()`, `latest()`, `get()`), and calling it again adds relations. A write that returns a row, `create()` for example, ignores it.
 With no rows there is no second query. The keys are bound as one array on PostgreSQL, and on MySQL and SQLite in
 as many queries as their bind limit asks for (one per 4,096 rows on MySQL, one per 32,766 on SQLite).
 

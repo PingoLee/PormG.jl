@@ -617,6 +617,17 @@ struct RelationJoin
   reaches::Union{Nothing,Vector{JoinReach}}
 end
 
+# #2067: one relation hop of a query with an `on()` / `cjoin` path, as it was reached: the row it is joined by (the alias that
+# survived dedup), its canonical path (a ManyToMany's two rows both have its path), the join type the relation gives it on
+# that path, before any `on(join_type = …)`, and whether it is a reverse or ManyToMany hop (`outward`), which a parent may
+# have no row for. Two paths that reach one row leave two of these, and `_settle_shared_joins!` gives the row what both ask for.
+struct JoinHop
+  alias::String
+  key::String
+  how::String
+  outward::Bool
+end
+
 #
 # SQLTypeArrays Objects
 #
@@ -2164,6 +2175,13 @@ end
   # dedup survivor's alias (`_finish_hop!`). `_promote_outer_joins!` derives a join type and never
   # replaces a stated one. `nothing` until the first such hop, for #41's reason.
   stated_join_types::Union{Nothing,Set{String}} = nothing
+  # #2067: every relation hop of a query that has an `on()` / `cjoin` path, and whether two of them share a join. `nothing`
+  # and `false` for every other query, which `_settle_shared_joins!` leaves as it is.
+  join_hops::Union{Nothing,Vector{JoinHop}} = nothing
+  joins_shared::Bool = false
+  # #2067: in such a query, the canonical paths a WHERE leaf that must see a parent with no row there crosses (`RenderScope.outer`,
+  # #1367), whichever of the paths of a shared join it names.
+  outer_paths::Union{Nothing,Vector{String}} = nothing
   # #174: each alias's ON conditions as `build_row_join_sql_text` rendered them — markers bound once,
   # into `:join`. The correlated UPDATE … FROM carries them into its WHERE from here; rendering them a
   # second time would bind every value twice. `nothing` until the first such ON clause (#1593).
@@ -2304,6 +2322,8 @@ _join_conditions!(i::InstructionObject)::Dict{String,Vector{FilterType}} =
   (v = i.join_conditions; v === nothing ? (i.join_conditions = Dict{String,Vector{FilterType}}()) : v)
 _join_type_overrides!(i::InstructionObject)::Dict{String,String} =
   (v = i.join_type_overrides; v === nothing ? (i.join_type_overrides = Dict{String,String}()) : v)
+_stated_join_types!(i::InstructionObject)::Set{String} =
+  (v = i.stated_join_types; v === nothing ? (i.stated_join_types = Set{String}()) : v)
 _cjoin_on_paths!(i::InstructionObject)::Vector{Vector{String}} =
   (v = i.cjoin_on_paths; v === nothing ? (i.cjoin_on_paths = Vector{String}[]) : v)
 _cjoin_on_written!(i::InstructionObject)::Vector{Tuple{String,String}} =

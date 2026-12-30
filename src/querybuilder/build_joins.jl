@@ -294,6 +294,9 @@ function _m2m_joins_at(relation::Models.ManyToManyRelation, owner_model, related
   )
 
   through_alias = _insert_join(instruct.row_join, through_row, instruct, "$(join_path)__through"; track_path=track_path)
+  noted = track_path && !isempty(instruct.object.custom_join)   # #2067
+  key = noted ? _join_key(instruct, join_path) : ""
+  noted && _record_hop!(instruct, through_row, through_alias, key, true)
 
   # `to_many` is NOT set here (#487): `_apply_many_to_many_branch` stamps it onto whichever row
   # SURVIVES dedup for this alias, which is not always this one.
@@ -310,7 +313,9 @@ function _m2m_joins_at(relation::Models.ManyToManyRelation, owner_model, related
     how = join_type,
   )
 
-  return _insert_join(instruct.row_join, related_row, instruct, join_path; track_path=track_path)
+  related_alias = _insert_join(instruct.row_join, related_row, instruct, join_path; track_path=track_path)
+  noted && _record_hop!(instruct, related_row, related_alias, key, true)
+  return related_alias
 end
 
 # #74 / #487: stamp `to_many` onto the row that SURVIVED dedup for `alias` — which may be a row an
@@ -713,14 +718,14 @@ function _finish_hop!(instruct::SQLInstruction, row::JoinRow, join_path::String;
   key = cte ? "" : _join_key(instruct, join_path)
   join_type_override = cte ? nothing : _lazy_get(instruct.join_type_overrides, key, nothing)
   join_filters = cte ? nothing : _lazy_get(instruct.join_conditions, key, nothing)
+  derived = row
   row = _with_config(row, join_type_override, join_filters)
   alias = _insert_join(instruct.row_join, row, instruct, join_path; track_path = !cte)
+  cte || _record_hop!(instruct, derived, alias, key, reach !== nothing && reach[1] === :reverse)   # #2067: when the row was there already, `row` and its config are dropped
   # #169: `alias` is the dedup SURVIVOR's, so every spelling of one relation maps to the row emitted.
   cte || _record_join_alias!(instruct, key, alias)
   if join_type_override !== nothing   # #1367: a stated join type is never promoted
-    stated = instruct.stated_join_types
-    stated === nothing && (stated = instruct.stated_join_types = Set{String}())
-    push!(stated, alias)
+    push!(_stated_join_types!(instruct), alias)
   end
   # #1002: a reverse hop always (it repeats the parent, or — a reverse OneToOne — can drop it), a
   # forward one only when it is to-many (a link to a non-unique column).
@@ -799,7 +804,102 @@ _order_join_key!(instruct::SQLInstruction, key::String) = _each_reach_on(r -> (r
 
 # #1367: an OR arm or an `__@isnull => true` column that reuses a memoized path builds no hop, so it
 # marks the hops along the path here — `_order_join_key!`'s move, for the same reason.
-_outer_join_key!(instruct::SQLInstruction, key::String) = _each_reach_on(r -> (r.outer = true), instruct, key)
+function _outer_join_key!(instruct::SQLInstruction, key::String)
+  _note_outer_path!(instruct, key)
+  return _each_reach_on(r -> (r.outer = true), instruct, key)
+end
+
+# #2067: note `path` for `_settle_shared_joins!`, in a query with an `on()` / `cjoin` path.
+function _note_outer_path!(instruct::SQLInstruction, path::String)::Nothing
+  isempty(instruct.object.custom_join) && return nothing
+  key = _join_key(instruct, path)
+  paths = instruct.outer_paths
+  paths === nothing && (paths = instruct.outer_paths = String[])
+  (isempty(key) || key in paths) || push!(paths, key)
+  return nothing
+end
+
+# #2067: note the hop `row` for `_settle_shared_joins!`, in a query with an `on()` / `cjoin` path. `alias` is the row that
+# survived dedup: another alias than `row`'s own means that another path joined it first.
+function _record_hop!(instruct::SQLInstruction, @nospecialize(row::JoinRow), alias::String, key::String, outward::Bool)::Nothing
+  (isempty(instruct.object.custom_join) || !(row isa ModelJoin)) && return nothing
+  hops = instruct.join_hops
+  hops === nothing && (hops = instruct.join_hops = JoinHop[])
+  push!(hops, JoinHop(alias, key, row.how, outward))
+  row.alias_b == alias || (instruct.joins_shared = true)
+  return nothing
+end
+
+# #2067: two paths can reach one join: a ManyToMany (`races`) and the reverse key of its link table (`results`), the hops
+# after them, or a `cjoin(field = …)` link over a reverse relation's columns. Dedup keeps the row of the path that came
+# first, and with it that path's join type and no other's `on()` conditions, so `on("results", …)` vanished from a query
+# that had joined `races` before. Here each shared row gets what every path that reaches it asks for, in an order the
+# clauses cannot change:
+#   - the conditions of all of them, ANDed as two `on()` calls on one path are;
+#   - the join type one of them states; two that state different ones are refused;
+#   - below a stated LEFT, LEFT, as a hop is built after one (`_hop_join_type`);
+#   - otherwise INNER when one of them is INNER, which is what the ManyToMany always asks for.
+# Runs once, after every row exists and before `_promote_outer_joins!`, which goes on to change the types a WHERE leaf needs.
+# A query whose paths share nothing keeps the rows it was built with.
+#
+# Returns the shared rows `_promote_outer_joins!` has to join LEFT as well: a leaf that must see a parent with no row crosses
+# the row by any of its paths, and one of them is a reverse or ManyToMany hop. The reach a row's first path recorded
+# (`JoinReach`) knows neither.
+function _settle_shared_joins!(instruct::SQLInstruction)::Union{Nothing,Vector{String}}
+  hops = instruct.join_hops
+  (hops === nothing || !instruct.joins_shared) && return nothing
+  rows = instruct.row_join
+  after_left = Set{String}()   # the rows a stated LEFT reaches: a parent comes before its children
+  outer_rows = String[]
+  for i in eachindex(rows)
+    row = rows[i]
+    row isa ModelJoin || continue
+    conditions, keys_seen = FilterType[], String[]
+    stated::Union{Nothing,String} = nothing
+    reached, inner, outward, outer = false, false, false, false
+    for hop in hops
+      hop.alias == row.alias_b || continue
+      reached = true
+      inner |= hop.how == "INNER"
+      outward |= hop.outward
+      outer |= _crossed_outward(instruct, hop.key)
+      hop.key in keys_seen && continue
+      type = _stated_join_type(instruct, hop.key)
+      if type !== nothing
+        stated === nothing || stated == type || _refuse_join_type_conflict(instruct, keys_seen, stated, hop.key, type)
+        stated = type
+      end
+      push!(keys_seen, hop.key)
+      append!(conditions, something(_lazy_get(instruct.join_conditions, hop.key, nothing), ()))
+    end
+    reached || continue
+    follows = row.alias_a in after_left
+    join_how = stated !== nothing ? stated : follows ? "LEFT" : inner ? "INNER" : row.how
+    join_how == "LEFT" && (stated !== nothing || follows) && push!(after_left, row.alias_b)
+    stated === nothing || push!(_stated_join_types!(instruct), row.alias_b)
+    rows[i] = _with_config(row, join_how, conditions)
+    (outer && outward) && push!(outer_rows, row.alias_b)
+  end
+  return outer_rows
+end
+# Does a WHERE leaf that must see a parent with no row there (#1367) cross the hop `key`?
+function _crossed_outward(instruct::SQLInstruction, key::String)::Bool
+  paths = instruct.outer_paths
+  paths === nothing && return false
+  for path in paths
+    (path == key || startswith(path, string(key, "__"))) && return true
+  end
+  return false
+end
+
+@noinline function _refuse_join_type_conflict(instruct::SQLInstruction, keys_seen::Vector{String}, stated::String,
+                                              key::String, type::String)
+  other = keys_seen[findfirst(k -> _stated_join_type(instruct, k) == stated, keys_seen)::Int]
+  throw(QueryBuildError(
+    "The paths \e[4m\e[31m$(other)\e[0m and \e[4m\e[31m$(key)\e[0m reach the same join, and their join types " *
+    "differ: $(stated) and $(type). One join has one type, so PormG refuses the query instead of dropping one of the two.\n" *
+    "  State the same join_type on both paths, or on one of them only (#2067)."))
+end
 
 # #1367: a reverse or ManyToMany hop that a WHERE leaf needing the parent with NO row there reached
 # (`JoinReach.outer`) is joined LEFT. Its derived type comes from the CHILD's key: NOT NULL gives INNER,
@@ -813,10 +913,11 @@ _outer_join_key!(instruct::SQLInstruction, key::String) = _each_reach_on(r -> (r
 # `on(path, join_type = …)` stated is kept as stated, here as at build (`_with_config` applies it last).
 # A plain AND filter never reaches this: it matches only a parent that has the row, so INNER keeps its
 # plan. A CTE-rooted hop records no reach and keeps its declared type.
-function _promote_outer_joins!(instruct::SQLInstruction)
+function _promote_outer_joins!(instruct::SQLInstruction, shared::Union{Nothing,Vector{String}} = nothing)
   reaches = instruct.join_reaches
   outer_hop(r) = r.outer && (r.kind === :reverse || r.kind === :many_to_many)
-  (reaches === nothing || !any(outer_hop, values(reaches))) && return nothing   # #41: allocate nothing
+  more = shared !== nothing && !isempty(shared)   # #2067
+  (more || (reaches !== nothing && any(outer_hop, values(reaches)))) || return nothing   # #41: allocate nothing
   rows = instruct.row_join
   stated = instruct.stated_join_types
   is_stated(alias) = stated !== nothing && alias in stated
@@ -828,7 +929,12 @@ function _promote_outer_joins!(instruct::SQLInstruction)
       push!(promoted, row.alias_b)
     end
   end
-  for (alias, r) in reaches
+  if more
+    for i in eachindex(rows)
+      _join_alias_b(rows[i]) in shared && promote!(i)
+    end
+  end
+  for (alias, r) in something(reaches, Dict{String,JoinReach}())
     outer_hop(r) || continue
     i = findfirst(row -> row.alias_b == alias, rows)
     i === nothing && continue
@@ -891,6 +997,7 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
   column = field[end]
   relation_path = _relation_name(field)
   relation_key = memo_key(cte ? :cte : :base, relation_path)
+  (instruct.scope.outer && !cte && !isempty(instruct.object.custom_join)) && _note_outer_path!(instruct, join(field[1:end-1], "__"))   # #2067
   known = memo_relation(instruct, relation_key)
   if known !== nothing
     known_field = get(known.model.fields, column, nothing)
@@ -923,6 +1030,10 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
   # they skip `_finish_hop!` — which also means a `cjoin`/`on()` config keyed on an M2M path is
   # never consulted. Long-standing behavior; #68 preserves it rather than fixing it in passing.
   inserted = false
+  # #2067: the join type of the ManyToMany hop just taken, on this path. The row it returns is the one that survived dedup, whose
+  # type is the path's that joined it first. Only in a query with an `on()` / `cjoin` path: any other keeps the type it read.
+  m2m_how::Union{String, Nothing} = nothing
+  configured = !cte && !isempty(instruct.object.custom_join)
   hop_reach = nothing   # #1002: what the hop is, for `_finish_hop!`; a CTE hop leaves it `nothing`
   reaches::Union{Nothing,Vector{JoinReach}} = nothing   # #2042: what the path's hops recorded, for the memo
 
@@ -1106,6 +1217,7 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
     )
     foreign_table_name = foreign_model
     inserted = true
+    configured && (m2m_how = "INNER")
   elseif (first_field = _segment_field(instruct.object, instruct.object.model, join_path, true)) !== nothing
     # A `cjoin(field = …)` entry on this path supplies the link field itself; the first hop is the
     # only one that can carry such an override. `_segment_field` is the one place that reads it
@@ -1144,6 +1256,7 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
       )
       foreign_table_name = foreign_model
       inserted = true
+      configured && (m2m_how = "INNER")
     else
       rel = related_object::Models.ReverseRelation
       # No check of `vector[2]` against the child's field names — an unknown terminal column falls
@@ -1219,7 +1332,8 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
 
     # Read the hop we came from before the arms below construct the next row (#487: a fresh
     # `JoinRow` per hop, so nothing previously inserted is ever edited).
-    prev_how = _prev_how(row_join)
+    prev_how = m2m_how === nothing ? _prev_how(row_join) : m2m_how
+    m2m_how = nothing
     prev_b = row_join.b
 
     inserted = false
@@ -1232,6 +1346,7 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
       )
       foreign_table_name = foreign_model
       inserted = true
+      configured && (m2m_how = prev_how == "LEFT" ? "LEFT" : "INNER")
     elseif first_column in new_object.field_names
       first_field = new_object.fields[first_column]
       # This guard fires BEFORE the join type is derived — so a non-FK column here never reaches
@@ -1255,6 +1370,7 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
         )
         foreign_table_name = foreign_model
         inserted = true
+        configured && (m2m_how = prev_how == "LEFT" ? "LEFT" : "INNER")
       else
         rel = related_object::Models.ReverseRelation
         # #1112: no check of `vector[2]` against the child's columns, as at the first hop. That check

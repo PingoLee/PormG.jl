@@ -421,28 +421,30 @@ using PormG.Functions: Case, When, Sum
 query = M.Result.objects
 query.filter(&quot;raceid__year&quot; =&gt; 2009)
 query.values(
+    &quot;driverid&quot;,
     &quot;driverid__surname&quot;,
     &quot;win_pts&quot; =&gt; Sum(Case([When(&quot;positionorder&quot; =&gt; 1, then = F(&quot;points&quot;))], default = 0))
 )
 query.filter(&quot;win_pts__@gt&quot; =&gt; 0)
 query.order_by(&quot;-win_pts&quot;)
-df = query |&gt; DataFrame</code></pre><p>Generated SQL (PostgreSQL):</p><pre><code class="language-sql hljs">SELECT &quot;Tb_1&quot;.&quot;surname&quot; AS driverid__surname,
+df = query |&gt; DataFrame</code></pre><p>Generated SQL (PostgreSQL):</p><pre><code class="language-sql hljs">SELECT &quot;Tb&quot;.&quot;driverid&quot; AS driverid,
+       &quot;Tb_1&quot;.&quot;surname&quot; AS driverid__surname,
        SUM(CASE WHEN &quot;Tb&quot;.&quot;positionorder&quot; = $1 THEN &quot;Tb&quot;.&quot;points&quot; ELSE $2::bigint END) AS win_pts
 FROM &quot;result&quot; AS &quot;Tb&quot;
 INNER JOIN &quot;driver&quot; AS &quot;Tb_1&quot; ON &quot;Tb&quot;.&quot;driverid&quot; = &quot;Tb_1&quot;.&quot;driverid&quot;
 INNER JOIN &quot;race&quot;   AS &quot;Tb_2&quot; ON &quot;Tb&quot;.&quot;raceid&quot;   = &quot;Tb_2&quot;.&quot;raceid&quot;
 WHERE &quot;Tb_2&quot;.&quot;year&quot; = $3
-GROUP BY 1
+GROUP BY 1, 2
 HAVING SUM(CASE WHEN &quot;Tb&quot;.&quot;positionorder&quot; = $4 THEN &quot;Tb&quot;.&quot;points&quot; ELSE $5::bigint END) &gt; $6
-ORDER BY &quot;win_pts&quot; DESC NULLS FIRST</code></pre><p>Output:</p><pre><code class="nohighlight hljs">6×2 DataFrame
- Row │ driverid__surname  win_pts
-─────┼────────────────────────────
-   1 │ Button                55.0
-   2 │ Vettel                40.0
-   3 │ Webber                20.0
-   4 │ Hamilton              20.0
-   5 │ Barrichello           20.0
-   6 │ Räikkönen             10.0</code></pre><p><code>THEN &quot;Tb&quot;.&quot;points&quot;</code> carries no placeholder: the branch is a column, not a value. Button&#39;s <code>55.0</code> is his six 2009 wins, one of them the half-points Malaysian Grand Prix. Arithmetic works in the branch too — <code>then = F(&quot;points&quot;) * 2</code> binds the <code>2</code> in its place in the SQL text, after the condition&#39;s own value.</p><p>The column in the branch is part of the projection, so it groups like one: beside an aggregate it must sit inside the aggregate (as <code>F(&quot;points&quot;)</code> does here, inside <code>Sum</code>) or be listed in <code>values()</code> — see <a href="../filters_and_aggregates/#A-Column-Beside-an-Aggregate-in-One-Expression">A Column Beside an Aggregate in One Expression</a>.</p><h3 id="Case-in-Filters"><a class="docs-heading-anchor" href="#Case-in-Filters">Case in Filters</a><a id="Case-in-Filters-1"></a><a class="docs-heading-anchor-permalink" href="#Case-in-Filters" title="Permalink"></a></h3><p><code>Case</code> expressions can be used as the right-hand side of a <code>filter()</code> predicate to apply dynamic thresholds. For example, the F1 points system awarded points to the top 10 finishers from 2010 onwards, but only the top 8 before that:</p><pre><code class="language-julia hljs">using PormG.Functions: Case, When
+ORDER BY &quot;win_pts&quot; DESC NULLS FIRST</code></pre><p>Output:</p><pre><code class="nohighlight hljs">6×3 DataFrame
+ Row │ driverid  driverid__surname  win_pts
+─────┼──────────────────────────────────────
+   1 │       18  Button                55.0
+   2 │       20  Vettel                40.0
+   3 │       17  Webber                20.0
+   4 │        1  Hamilton              20.0
+   5 │       22  Barrichello           20.0
+   6 │        8  Räikkönen             10.0</code></pre><p><code>THEN &quot;Tb&quot;.&quot;points&quot;</code> carries no placeholder: the branch is a column, not a value. Button&#39;s <code>55.0</code> is his six 2009 wins, one of them the half-points Malaysian Grand Prix. Arithmetic works in the branch too — <code>then = F(&quot;points&quot;) * 2</code> binds the <code>2</code> in its place in the SQL text, after the condition&#39;s own value.</p><p>The column in the branch is part of the projection, so it groups like one: beside an aggregate it must sit inside the aggregate (as <code>F(&quot;points&quot;)</code> does here, inside <code>Sum</code>) or be listed in <code>values()</code> — see <a href="../filters_and_aggregates/#A-Column-Beside-an-Aggregate-in-One-Expression">A Column Beside an Aggregate in One Expression</a>.</p><h3 id="Case-in-Filters"><a class="docs-heading-anchor" href="#Case-in-Filters">Case in Filters</a><a id="Case-in-Filters-1"></a><a class="docs-heading-anchor-permalink" href="#Case-in-Filters" title="Permalink"></a></h3><p><code>Case</code> expressions can be used as the right-hand side of a <code>filter()</code> predicate to apply dynamic thresholds. For example, the F1 points system awarded points to the top 10 finishers from 2010 onwards, but only the top 8 before that:</p><pre><code class="language-julia hljs">using PormG.Functions: Case, When
 
 # Keep only results where the driver finished inside the points-scoring positions,
 # applying the correct threshold for each era.
@@ -508,4 +510,4 @@ mermaid.initialize({
     startOnLoad: true,
     theme: "neutral"
 });
-</script></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../filters_and_aggregates/">« Filters and Aggregates</a><a class="docs-footer-nextpage" href="../rounding/">Rounding »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 30 December 2026 12:26">Wednesday 30 December 2026</span>. Using Julia version 1.13.6.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+</script></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../filters_and_aggregates/">« Filters and Aggregates</a><a class="docs-footer-nextpage" href="../rounding/">Rounding »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 30 December 2026 13:36">Wednesday 30 December 2026</span>. Using Julia version 1.13.6.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>

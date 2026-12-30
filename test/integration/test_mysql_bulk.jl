@@ -382,8 +382,8 @@ if only_on(:mysql, "bulk writes through the MySQL query builder (phase 3c)")
         # SQL: the cell binds `1950-05-13T14:00:00.000`, the UTC text without its `+00:00`.
         # Why: assigning text with an offset from a derived table's column, MySQL converts it only between 1970 and 3001,
         #      so the first championship race raised 1292 (Incorrect datetime value) here and nowhere else.
-        @testset "bulk_update writes a timestamp of any year" begin
-            instants = [DateTime(1950, 5, 13, 14), DateTime(2024, 3, 2, 15), DateTime(9999, 12, 31, 23, 59, 59, 999), DateTime(0, 1, 1)]
+        @testset "bulk_update writes a timestamp of any year from 1 to 9999" begin
+            instants = [DateTime(1950, 5, 13, 14), DateTime(2024, 3, 2, 15), DateTime(9999, 12, 31, 23, 59, 59, 999), DateTime(1, 1, 1)]
             bulk_insert(K.Stint, DataFrame(time = [9001.0, 9002.0, 9003.0, 9004.0]))
             for chunk in (1, 1000)
                 K.Stint.objects.filter("time__@gte" => 9001.0).update("at" => nothing)

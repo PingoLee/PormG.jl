@@ -1732,6 +1732,7 @@ using PormG.Functions: Case, When, Sum
 query = M.Result.objects
 query.filter("raceid__year" => 2009)
 query.values(
+    "driverid",
     "driverid__surname",
     "win_pts" => Sum(Case([When("positionorder" => 1, then = F("points"))], default = 0))
 )
@@ -1742,28 +1743,29 @@ df = query |> DataFrame
 
 Generated SQL (PostgreSQL):
 ```sql
-SELECT "Tb_1"."surname" AS driverid__surname,
+SELECT "Tb"."driverid" AS driverid,
+       "Tb_1"."surname" AS driverid__surname,
        SUM(CASE WHEN "Tb"."positionorder" = $1 THEN "Tb"."points" ELSE $2::bigint END) AS win_pts
 FROM "result" AS "Tb"
 INNER JOIN "driver" AS "Tb_1" ON "Tb"."driverid" = "Tb_1"."driverid"
 INNER JOIN "race"   AS "Tb_2" ON "Tb"."raceid"   = "Tb_2"."raceid"
 WHERE "Tb_2"."year" = $3
-GROUP BY 1
+GROUP BY 1, 2
 HAVING SUM(CASE WHEN "Tb"."positionorder" = $4 THEN "Tb"."points" ELSE $5::bigint END) > $6
 ORDER BY "win_pts" DESC NULLS FIRST
 ```
 
 Output:
 ```
-6×2 DataFrame
- Row │ driverid__surname  win_pts
-─────┼────────────────────────────
-   1 │ Button                55.0
-   2 │ Vettel                40.0
-   3 │ Webber                20.0
-   4 │ Hamilton              20.0
-   5 │ Barrichello           20.0
-   6 │ Räikkönen             10.0
+6×3 DataFrame
+ Row │ driverid  driverid__surname  win_pts
+─────┼──────────────────────────────────────
+   1 │       18  Button                55.0
+   2 │       20  Vettel                40.0
+   3 │       17  Webber                20.0
+   4 │        1  Hamilton              20.0
+   5 │       22  Barrichello           20.0
+   6 │        8  Räikkönen             10.0
 ```
 
 `THEN "Tb"."points"` carries no placeholder: the branch is a column, not a value. Button's `55.0`

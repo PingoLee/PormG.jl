@@ -43,12 +43,18 @@ end
   `Core.MissingCodeError`. Never root PormG's internals by hand. It refuses (`ArgumentError`) no
   argument, a type that is not a concrete pool type (`PostgresConnectionPool` without `{:postgres}`)
   and a pool whose driver is not loaded yet.
+- **Hold LazyJLLWrappers at 1.2.7 for now** (#2060). A binary built with 1.2.8 stops at start with an error about a
+  `LazyArtifactDir` path segment. In the application's project:
+  `julia --project -e 'using Pkg; Pkg.add(name = "LazyJLLWrappers", version = "1.2.7"); Pkg.compat("LazyJLLWrappers", "=1.2.7")'`.
+  Remove it when the guide linked above no longer asks for it.
 - **Register the connection inside `main`**, from the environment or the arguments. A literal at the
   top level is frozen into the binary; a trimmed binary cannot read `connection.yml` (no YAML).
 - **Bind models with `set_models(models.MODEL_SET; key)`**.
 - **Read with a declared type** (`list(T)`, `first(T)`): the row struct from `list(show_query = :struct)`.
 - **PostgreSQL: use Postgres.jl** (`postgres_driver = "Postgres"`). A LibPQ binary aborts before `main`.
 - **`close_all!()` before `main` returns**, in a `finally`.
+- **`prefetch_related` is not supported trimmed** (#2045): read the related rows with a second typed `list(T)`,
+  filtered by the parents' keys.
 - **Errors:** catch PormG's error types as usual and print their typed fields (`e.sqlstate`,
   `e.message`), never the exception or `e.cause` itself.
 

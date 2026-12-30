@@ -1601,7 +1601,7 @@ Fetches a list of records from the database for the given `SQLObjectHandler`.
 ```julia
 query = M.Result |> object
 query.filter("raceid__year" => 2020)
-query.values("driverid__forename", "constructorid__name", "laps" => Count("laps"))
+query.values("driverid", "driverid__forename", "constructorid__name", "laps" => Count("laps"))
 query.order_by("-laps")
 df = query |> DataFrame
 ```

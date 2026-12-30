@@ -247,8 +247,9 @@ best = drivers[1].result.all().first()      # no query: the order says which one
 
 **When a join is better.** For one related row per row, a foreign key, select its columns:
 `M.Result.objects.values("points", "driverid__surname")` is one query, and `prefetch_related("driverid")` is refused
-with that advice. For a count or a sum per row, aggregate: `values("surname", "n" => Count("result__resultid"))`. A join
-to many rows repeats each driver once per result; `prefetch_related` is for when you want both sides whole.
+with that advice. For a count or a sum per row, aggregate:
+`values("driverid", "surname", "n" => Count("result__resultid"))`. Keep the key in it: drivers can share a surname. A
+join to many rows repeats each driver once per result; `prefetch_related` is for when you want both sides whole.
 
 **The rest of the rules:**
 
@@ -550,6 +551,7 @@ df = query |> DataFrame
 ```julia
 query = M.Result.objects
 query.values(
+    "driverid",
     "driver" => "driverid__surname",
     "total_pts" => Sum("points"),
     "bonus" => F("points") * 0.1

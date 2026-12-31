@@ -366,6 +366,9 @@ function add_parameter!(pq::PormGPostgresParam, value::AbstractArray; contains::
   # #2005: a list holding a `Time` is refused where the server would round one. Asked first, while `value` still has its
   # own type: the two arms below may replace it, and after them `any` is a run-time call a trimmed image does not hold.
   any(v -> v isa Dates.Time, value) && _pg_written_time(value)
+  for v in value   # #2035: and one holding a date or a timestamp of a year outside 1 to 9999; nothing for a list of texts
+    v isa Union{Dates.Date,Dates.DateTime,TimeZones.ZonedDateTime} && Models._check_literal_year(v)
+  end
   # #466: a membership list over a BinaryField arrives as `PormGBytes` elements (the formatter maps
   # per element, #411), and LibPQ's array renderer would `show` the wrapper into the literal. Unwrap
   # to the scalar arm's hex text; `= ANY($N)` infers `bytea[]` from the column. Any other list is
@@ -388,6 +391,7 @@ function add_parameter!(pq::PormGPostgresParam, value; contains::Bool=false, ope
   pq.parameter_count += 1
   # #1877: a duration is pushed in a unit PostgreSQL's interval input takes (`_pg_interval_period`, the one table):
   # `Quarter(1)` as `Month(3)`, an exact `Nanosecond` as microseconds; an inexact one is refused here.
+  value isa Union{Dates.Date,Dates.DateTime,TimeZones.ZonedDateTime} && Models._check_literal_year(value)   # #2035: a literal, `Value(Date(…))`
   value isa Dates.Time && _pg_written_time(value)   # #2005: a `Value(Time(…))` literal, refused where the server would round it
   _push_parameter!(pq, value isa Union{Dates.Period,Dates.CompoundPeriod} ? _pg_interval_period(value) : value)
   return "\$$(pq.parameter_count)$(_postgres_parameter_cast(sql_type))"  # PostgreSQL style
@@ -540,6 +544,8 @@ function _mysql_collect_value(v::Dates.Time)::Dates.Time
   Models._submicrosecond_time(v) && Models._refuse_submicrosecond_time("MySQL")
   return v
 end
+# #2035: a literal date or timestamp, for the same reason.
+_mysql_collect_value(v::Union{Dates.Date,Dates.DateTime,TimeZones.ZonedDateTime}) = Models._check_literal_year(v)
 _mysql_collect_value(v) = v
 
 # #903: a scalar `Sockets.IPAddr` literal — `Value(ip"…")`, a `Value` operand, a `Case` branch — binds

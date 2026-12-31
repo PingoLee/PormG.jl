@@ -2294,6 +2294,7 @@ function DateField(; kwargs...)
   # the formatter renders a value into SQL text and returns a String, which is not what this slot
   # holds (#631). The two roles are separate on purpose — see that function's docstring.
   default = validate_default(default, Union{Date, Nothing}, "DateField", normalize_date_default)
+  _check_default_year(default, "DateField")
   # Return the field instance
   return sDateField(
     verbose_name,
@@ -2384,6 +2385,7 @@ function DateTimeField(; kwargs...)
   # `FieldValidationError` text (#1968). #1929 called the converter ahead of it for that, while it still rewrapped
   # every refusal as "Expected type: …, got: String".
   default = validate_default(default, Union{ZonedDateTime, DateTime, Nothing}, "DateTimeField", normalize_datetime_default)
+  _check_default_year(default, "DateTimeField")
   # #603: the `!(type isa String)` guard that stood here is gone, because the two lines around it
   # already cover everything it did. `type` is piped through `uppercase` above, which returns a
   # plain `String` for ANY `AbstractString` — so no string spelling could ever reach the guard.
@@ -2450,6 +2452,7 @@ function normalize_date_default(value)
   elseif value isa AbstractString
     d = _date_of_text(String(value))
     d isa Date && return d
+    _names_far_date(String(value)) && throw(_fielderr("Invalid default value for DateField. " * _DATE_YEAR_MESSAGE))   # #2035
     throw(_fielderr("Invalid default value for DateField. The date $(repr(String(value))) is invalid: " *
                     (d === :range ? "it is not a calendar date." : "it is not a date in the form yyyy-m-d.")))
   else
@@ -2528,12 +2531,26 @@ function normalize_datetime_default(value)
     # A refusal names the write's reason (#1929, `_timestamp_refusal_message`): the field's constructor raises it as
     # it is, and introspection's warn-and-drop line logs it for a catalog default.
     t = parse_timestamp_text(String(strip(String(value))))
+    t.status == _TS_FORMAT && _names_far_timestamp(String(strip(String(value)))) &&
+      throw(_fielderr("Invalid default value for DateTimeField. " * _DATETIME_YEAR_MESSAGE))   # #2035
     t.status == _TS_OK || throw(_fielderr("Invalid default value for DateTimeField. " * _timestamp_refusal_message(t.status)))
     t.zone == _TS_NAIVE ? t.local_time : _zoned_of(t)
   else
     throw(_fielderr("Invalid default value for DateTimeField. Expected a DateTime, ZonedDateTime, or parseable " *
                     "datetime string, got $(typeof(value))."))
   end
+end
+
+# #2035: a `DateField`'s or a `DateTimeField`'s `default` holds a year a write may store. Asked of a declaration, not in the two
+# converters above, which also read the defaults of a live database (`Migrations._coerce_default`).
+_check_default_year(::Nothing, ::String) = nothing
+function _check_default_year(value::Date, name::String)
+  _date_in_range(value) || throw(_fielderr("Invalid default value for $(name). " * _DATE_YEAR_MESSAGE))
+  return nothing
+end
+function _check_default_year(value::Union{DateTime, ZonedDateTime}, name::String)
+  _utc_in_range(value) || throw(_fielderr("Invalid default value for $(name). " * _DATETIME_YEAR_MESSAGE))
+  return nothing
 end
 
 mutable struct sDecimalField <: PormGField

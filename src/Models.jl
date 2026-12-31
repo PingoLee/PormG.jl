@@ -5202,20 +5202,44 @@ end
 _ascii_lower_is(s::AbstractString, word::String)::Bool =
   ncodeunits(s) == ncodeunits(word) && isascii(s) && lowercase(s) == word
 
+# The years a date and a timestamp may have (#2035), on every engine: 1 to 9999, which is Python's range, so Django's too.
+# Outside it SQLite stored a text it could not read back as a date nor sort with the others, and PostgreSQL refused some of
+# them with a server error that names no field. Checked where a value is written or compared, never where a stored one is
+# read. As two comparisons of dates, since a bulk write asks it of every row.
+const _FIRST_DATE = Date(1, 1, 1)
+const _LAST_DATE = Date(9999, 12, 31)
+_date_in_range(d::Date)::Bool = _FIRST_DATE <= d <= _LAST_DATE
+_date_in_range(d::DateTime)::Bool = _date_in_range(Date(d))
+# A `ZonedDateTime` given for a date is its own calendar date; for a timestamp, its instant in UTC (`_utc_in_range`).
+_date_in_range(d::ZonedDateTime)::Bool = _date_in_range(Date(d))
+_utc_in_range(d::DateTime)::Bool = _date_in_range(d)
+_utc_in_range(d::ZonedDateTime)::Bool = _date_in_range(d.utc_datetime)
+const _DATE_YEAR_MESSAGE = "The date's year is outside 1 to 9999."
+const _DATETIME_YEAR_MESSAGE = "The datetime's year, in UTC, is outside 1 to 9999."
+@noinline _refuse_date_year() = throw(InvalidValueError(_DATE_YEAR_MESSAGE, :range))
+# A literal in an expression (`Value(Date(…))`, a `Case` branch), checked where a server engine binds it: no column's formatter
+# sees it. On SQLite its text is written by the two formatters below, which refuse the same years.
+_check_literal_year(v::Date)::Date = _date_in_range(v) ? v : _refuse_date_year()
+_check_literal_year(v::Union{DateTime, ZonedDateTime}) = _utc_in_range(v) ? v : _refuse_datetime_year()
+# A text written like a date, or like a timestamp, but for a year of more than four digits or a negative one:
+# `string(Date(12024, 5, 6))`. No grammar here takes it, so this only tells a year out of range from a text that is no date.
+const _FAR_YEAR_DATE = r"^(?:-[0-9]{4,}|\+?[1-9][0-9]{4,})-[0-9]{1,2}-[0-9]{1,2}\z"
+const _FAR_YEAR_TIMESTAMP = r"^(?:-[0-9]{4,}|\+?[1-9][0-9]{4,})-[0-9]{1,2}-[0-9]{1,2}(?:[T ][0-9:.,Z+ -]*)?\z"
+_names_far_date(s::String)::Bool = occursin(_FAR_YEAR_DATE, s)
+_names_far_timestamp(s::String)::Bool = occursin(_FAR_YEAR_TIMESTAMP, s)
+
 function format_date_sql(value::Date)
-    # return string("'", value, "'")    
-  return value |> string
+  _date_in_range(value) || _refuse_date_year()
+  return string(value)
 end
 function format_date_sql(value::Union{Missing, Nothing})
     return missing
 end
 function format_date_sql(value::DateTime)
-  # return string("'", value |> Dates.Date, "'")
-  return value |> Dates.Date |> string
+  return format_date_sql(Date(value))
 end
 function format_date_sql(value::ZonedDateTime)
-  # return string("'", value |> Dates.Date, "'")
-  return value |> Dates.Date |> string
+  return format_date_sql(Date(value))
 end
 function format_date_sql(value::AbstractString)
   # `occursin` and `Date` both accept any `AbstractString`, so this method never had the #598
@@ -5231,7 +5255,8 @@ function format_date_sql(value::AbstractString)
   # #1954: the shape is Django's `parse_date` (`_date_of_text`), and the text bound is the date's own
   # (`string(::Date)`), so `"2024-1-5"` is stored and compared as `"2024-01-05"`, as SQLite keeps a date.
   d = _date_of_text(String(value))
-  d isa Date && return string(d)
+  d isa Date && return format_date_sql(d)
+  _names_far_date(String(value)) && _refuse_date_year()
   d === :range &&
     throw(InvalidValueError("The date is invalid: it is not a calendar date in the format YYYY-MM-DD", :format))
   throw(InvalidValueError("The date is invalid", :format))
@@ -5523,7 +5548,7 @@ or a date alone, as Django's `parse_date` regex reads it (`\\d{4}-\\d{1,2}-\\d{1
 - an offset's hour runs 0-23 and its minute 0-59 (#79: `+25:00` names no instant; Django's regex takes `+99:99`),
   else `_TS_RANGE`;
 - the fields are checked by `Dates.validargs`' rules (`_datetime_fields_valid`), so `T24:00:00` is the next day's
-  midnight and year `0000` is a year, where Python's `datetime` refuses both; fields no `DateTime` holds are
+  midnight and year `0000` is a year, where Python's `datetime` refuses both (the callers refuse the year, #2035); fields no `DateTime` holds are
   `_TS_FIELDS`. The offset is checked first, so a text with both faults is `_TS_RANGE`.
 
 A text with no offset is naive: the caller reads it as UTC. Read byte by byte at concrete types, with no regex and no
@@ -5678,14 +5703,14 @@ end
 # so SQLite's lexicographic TEXT comparison agrees with PostgreSQL's timestamptz instant
 # comparison. Mirrors Django USE_TZ / Rails / SQLAlchemy. Idempotent.
 #
-# Written by hand for a year from 0 to 9999 (#1599 layer 7, #1694): `Dates.format` pads a field through `rpad` and
+# Written by hand for a year from 1 to 9999 (#1599 layer 7, #1694): `Dates.format` pads a field through `rpad` and
 # `repeat(::Char, ::Int)` called from untyped code, which a trimmed image has no code for, so the full fixture
 # entry's auto-filled timestamp raised `MissingCodeError` whenever one of its fields needed a leading zero. The text
 # is the one `Dates.format` writes: each field zero-padded to its width (`yyyy`, `mm`, …, `sss`) and UTC's offset,
 # `+00:00`. Any other year is refused: `Dates.format` keeps a year's last four digits, so year 12024 was written as 2024.
 function _canonicalize_datetime_utc(value::ZonedDateTime)::String
   dt = value.utc_datetime
-  0 <= year(dt) <= 9999 || _refuse_datetime_year()
+  _utc_in_range(dt) || _refuse_datetime_year()
   io = IOBuffer()
   _print_zero_padded(io, year(dt), 4); print(io, '-')
   _print_zero_padded(io, month(dt), 2); print(io, '-')
@@ -5698,8 +5723,7 @@ function _canonicalize_datetime_utc(value::ZonedDateTime)::String
   return String(take!(io))
 end
 # The rule a timestamp's text already has (`parse_timestamp_text`: a year of exactly four digits), for a value.
-@noinline _refuse_datetime_year() = throw(InvalidValueError(
-  "The datetime's year, in UTC, is outside 0 to 9999: a timestamp is written with a four-digit year.", :range))
+@noinline _refuse_datetime_year() = throw(InvalidValueError(_DATETIME_YEAR_MESSAGE, :range))
 
 function _print_zero_padded(io::IOBuffer, v::Int, width::Int)
   for _ in (ndigits(v) + 1):width
@@ -7001,6 +7025,7 @@ function validate_timezone(value::AbstractString, format::AbstractString)
   # `…+2500` `:format`; the parser's status decides both now. `format` no longer appears in the text: it named one
   # spelling of a grammar that takes many.
   t = parse_timestamp_text(s)
+  t.status == _TS_FORMAT && _names_far_timestamp(s) && _refuse_datetime_year()   # #2035
   t.status == _TS_OK || throw(InvalidValueError(_timestamp_refusal_message(t.status), _timestamp_refusal_kind(t.status)))
   return _canonicalize_datetime_utc(_zoned_of(t))
 end

@@ -1,6 +1,6 @@
 ## `connection.yml` is created with mode 600, and a bad port, adapter or `SQLOrder` keyword is refused by PormG
 
-- **Version**: Unreleased
+- **Version**: 0.14.0
 - **PormG ref**: `src/Generator.jl` (`create_db_folder_and_yml`), `src/tools.jl` (`setup`), `src/querybuilder/types.jl` (`SQLOrder`)
 - **Recorded**: 2026-12-27
 - **Severity**: behavior change. The first row can stop an application that runs as another user from reading a new file.

@@ -746,8 +746,8 @@ A filter on the alias is a `HAVING`, which can remove that one row, so the secon
 written. A shape that only the build shows is ungrouped is refused the same way — an aggregate beside a
 `Value(...)` literal that a filter reads, say.
 
-`Exists(...)` is different, and follows Django: it ignores the subquery's `SELECT` list and keeps its
-grouping and `HAVING`, so `Exists(standings)` over `standings.values("t" => Count("driverstandingsid"))`
+`Exists(...)` is different, and follows Django: it ignores the subquery's `SELECT` list, but for the joins its
+columns reach ([above](#Counting-a-page-that-shows-related-columns)), and keeps its grouping and `HAVING`, so `Exists(standings)` over `standings.values("t" => Count("driverstandingsid"))`
 asks whether any standing matched. That is what lets one correlated handle serve both `Subquery(...)`
 and `Exists(...)` (see [Subqueries and CTEs](subqueries_and_ctes.md)). `Exists(...)` can only clear a
 projection it recognizes before building the query, so the ungrouped shapes that only the build shows —

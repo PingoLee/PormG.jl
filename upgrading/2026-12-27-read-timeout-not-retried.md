@@ -1,10 +1,10 @@
 ## Postgres.jl: a statement that raised `08006` is not run again, and `read_timeout` is honored
 
-- **Version**: Unreleased
+- **Version**: 0.14.0
 - **PormG ref**: `ext/PormGPostgresExt.jl` (`backend_is_retry_safe`, `_dial`)
 - **Recorded**: 2026-12-27
-- **Severity**: behavior change (bug fix), only with `postgres_driver: Postgres`. The first two rows of the
-  table need Postgres.jl 2.9.0 or newer and `read_timeout` in the connection string.
+- **Severity**: behavior change (bug fix), only with `postgres_driver: Postgres`. An `INSERT` may already be stored twice: see the end.
+  The first two rows of the table need `read_timeout` in the connection string and Postgres.jl 2.9, which this release requires.
 
 ### What changed
 

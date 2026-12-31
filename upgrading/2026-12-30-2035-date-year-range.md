@@ -1,6 +1,6 @@
 ## A date or a timestamp outside years 1 to 9999 raises `InvalidValueError` on every engine (#2035)
 
-- **Version**: Unreleased
+- **Version**: 0.14.0
 - **PormG ref**: #2035 ; `src/Models.jl` (`format_date_sql`, `_date_in_range`), `src/querybuilder/value_validation.jl`
 - **Recorded**: 2026-12-30
 - **Severity**: behavior change. A call that writes or compares such a year raises, and so does a model that declares one as a `default`, when it is loaded. No other value changes.

@@ -1,6 +1,6 @@
 ## A `FloatField` write binds the shortest text of the number (#2054)
 
-- **Version**: Unreleased
+- **Version**: 0.14.0
 - **PormG ref**: #2054 ; `src/Models.jl` (`format_float_sql`), `src/querybuilder/value_validation.jl` (`_write_formatter`)
 - **Recorded**: 2026-12-29
 - **Severity**: performance change; the stored value is the same `Float64`, bit for bit. **No action expected** unless an application compares the bound text, or declares a `FloatField` over a column that is not a `double`.
@@ -23,7 +23,8 @@ Every engine reads both texts as the same double. Three things can show the diff
 - **The parameters of `show_query` and `inspect_query`** on a write, and the text `validate_value` returns.
 - **A `FloatField` declared over a `numeric`, `decimal` or text column** of an adopted table. Such a column stores the text it
   is sent, so it now stores `0.1` and not `0.10000000000000001`. A PostgreSQL `real` column rounds the text it is sent, so a
-  double exactly halfway between two `real` values can round to the other one.
+  double exactly halfway between two `real` values can round to the other one. A text column holds both spellings after the
+  update, and `filter("points" => 0.1)`, which binds `0.1` as before, finds only the rows written since.
 - **`bulk_insert(…; returning = …)` keyed on a `FloatField` that the rows give as text or as a `Decimal`.** The key is now
   compared as a number: `"0.1"` raised "could not match the rows" and now matches its row, as `"0.10000000000000001"` did.
 

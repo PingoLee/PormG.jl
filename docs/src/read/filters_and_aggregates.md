@@ -1056,6 +1056,9 @@ query.values("surname", "nationality")
 query.order_by("nationality", "surname")
 ```
 
+Text does not sort the same way on every engine: PostgreSQL follows the database's collation, SQLite and MySQL compare code points, so
+`monza` comes before `Zolder` on one and after it on the others ([Text order in tests](../postgres.md#Text-order-in-tests)).
+
 ### Where NULLs land
 
 Nullable sort keys are normalized to sort **the same way on every engine** (PostgreSQL's native

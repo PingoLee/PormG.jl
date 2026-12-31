@@ -382,7 +382,8 @@ function build(object::SQLObjectQuery;   # #1698: the body stores it in `Instruc
             isempty(rel) || _order_join_key!(instruct, rel)
           end
         end
-        _promote_outer_joins!(instruct)   # #1367: LEFT where an OR arm or `__@isnull => true` needs it
+        shared = _settle_shared_joins!(instruct)   # #2067: an `on()` on a join another path reached first
+        _promote_outer_joins!(instruct, shared)   # #1367: LEFT where an OR arm or `__@isnull => true` needs it
         _check_join_cardinality(instruct; semi_join = semi_join, distinct_rows = distinct_rows)
 
         build_row_join_sql_text(instruct)

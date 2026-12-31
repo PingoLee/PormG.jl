@@ -528,6 +528,19 @@ function _covers_unique_key(target::PormGModel, keyed::Set{String})::Bool
   return false
 end
 
+# #2067: the join type a path STATES: its `on(join_type = …)`, or the `how` of the `cjoin` link it is (`cjoin(join_type = …)`
+# folds into it, and a `field =` of the caller's carries its own).
+function _stated_join_type(instruct::SQLInstruction, key::String)::Union{Nothing,String}
+  type = _lazy_get(instruct.join_type_overrides, key, nothing)
+  type === nothing || return type
+  occursin("__", key) && return nothing   # a link is a first segment
+  q = instruct.object
+  link = _segment_field(q, q.model, key, true)
+  (link isa Models.sRelationalColumn && link !== get(q.model.fields, key, nothing)) || return nothing
+  how = link.how
+  return how === nothing || isempty(how) ? nothing : _normalize_join_type(how)
+end
+
 # The canonical key of a hop being built (`_finish_hop!`, the PATH loop) — the one `_bind_join_conditions!`
 # files its conditions under.
 _join_key(instruct::SQLInstruction, join_path::AbstractString) = _canonical_join_path(instruct.object, join_path)

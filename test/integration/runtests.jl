@@ -63,6 +63,7 @@ include("leak_detector.jl")
     @testset "Updates"                      begin checked_include("test_updates.jl")            end
     @testset "bulk_update Empty SET (#1841)" begin checked_include("test_bulk_update_empty_set_1841.jl") end
     @testset "Deletes"                      begin checked_include("test_deletes.jl")            end
+    @testset "Deletes through a key to another column" begin checked_include("test_delete_pk_field.jl") end
     @testset "Cascade key read decode (#1599 layer 7)" begin checked_include("test_cascade_keys_equivalence_1694.jl") end
     @testset "Mutation Fence Race (#765)"   begin checked_include("test_mutation_fence_concurrency.jl") end
     @testset "Fluent parity (#208)"         begin checked_include("test_fluent_parity_208.jl")  end

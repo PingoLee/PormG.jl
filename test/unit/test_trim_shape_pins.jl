@@ -3281,8 +3281,9 @@ else
     # terminal's shallow copy, whose `values` the planner replaces, and the entry predicate's is `update`'s copy.
     @test !occursin("deepcopy(", del_src)
     # (Four calls since #1599 layer 7: `prepare_related_query` copies a parent's query in its `ObjectHandler` arm, and
-    # its open arm makes the same call.)
-    @test count("_terminal_copy(", del_src) == 4 && occursin("work = _mutation_copy(_entry_query(key))", del_src)
+    # its open arm makes the same call. A fifth since `_parent_scope`, which copies the parent's query in the same arm to
+    # project the column a child's key names, and calls the same open arm.)
+    @test count("_terminal_copy(", del_src) == 5 && occursin("work = _mutation_copy(_entry_query(key))", del_src)
     # `plan` and `run_plan` are defined before `run_deletions`, which calls them: defined after, each was captured
     # in a `Core.Box` and called by run-time dispatch on the boxed value.
     @test findfirst("    plan = function", del_src).start < findfirst("    run_deletions = function", del_src).start

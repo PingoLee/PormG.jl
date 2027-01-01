@@ -226,6 +226,9 @@ WHERE "Tb"."raceid" = ANY($1)
     A genuinely acyclic hierarchy more than 50 levels deep hits the same ceiling; there is no way to
     raise it, so delete such a graph in stages, from the far end inward.
 
+A cascade follows each key to the column it names. With `driver = ForeignKey("Driver", pk_field = "number", on_delete = CASCADE)`,
+deleting a driver deletes the results that hold the driver's **number**, and `PROTECT` and `SET_NULL` read the same column.
+
 ### Rows that reference each other
 
 A `SET_NULL` or `SET_DEFAULT` relation never constrains the order of the deletes: PormG runs its
@@ -281,9 +284,10 @@ statement, so the delete raises `BackendCapabilityError` naming `deferred_foreig
 looped keys, before anything is written. The 50-level cap bounds a loop too, to 51 rows. Break the
 loop first (`update("predecessor" => nothing)` on one of the rows), then delete.
 
-The walk covers the model the delete is on, when that model has one `CASCADE` key to itself. A tree
-reached through another model (deleting a constructor whose teams form a lineage), a model with two
-self-referential `CASCADE` keys, and an unfiltered delete (`allow_delete_all`) of a tree whose rows
+The walk covers the model the delete is on, when that model has one `CASCADE` key to its own primary
+key. A tree reached through another model (deleting a constructor whose teams form a lineage), a model
+with two self-referential `CASCADE` keys, a row with children through a key to another column of the
+model (`pk_field = "code"`), and an unfiltered delete (`allow_delete_all`) of a tree whose rows
 reference each other are still refused as a cycle, below. `show_query` on a mock connection shows the
 root's statements only, since a mock reads no keys.
 

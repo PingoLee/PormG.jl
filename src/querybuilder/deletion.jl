@@ -722,7 +722,9 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-The fields of `model` that are a CASCADE foreign key to `model` itself, by reverse relation.
+The fields of `model` that are a CASCADE foreign key to the primary key of `model` itself, by reverse relation: the walk finds a
+level's children by the keys it deletes. One that names another column is not walked. The collector descends it, and refuses the
+delete when a row has children (`topological_sort`).
 """
 function _self_cascade_fields(model::PormGModel)::Vector{String}
   # #1599 layer 7: the model at its type and each field's `on_delete` read through `_relation_on_delete`, as the other
@@ -734,7 +736,7 @@ function _self_cascade_fields(model::PormGModel)::Vector{String}
     rel = related_value::Models.ReverseRelation
     rel.model_resolved === model || continue
     fk = String(rel.fk_field)
-    _relation_on_delete(model.fields[fk]) === CASCADE && push!(fields, fk)
+    _relation_on_delete(model.fields[fk]) === CASCADE && _references_key(model.fields[fk], model) && push!(fields, fk)
   end
   return fields
 end
@@ -745,9 +747,15 @@ end
     rel = related_value::Models.ReverseRelation
     rel.model_resolved === model || continue
     fk = String(rel.fk_field)
-    model.fields[fk].on_delete === CASCADE && push!(fields, fk)
+    model.fields[fk].on_delete === CASCADE && _references_key(model.fields[fk], model) && push!(fields, fk)
   end
   return fields
+end
+function _references_key(@nospecialize(field), model::PormGModel)::Bool
+  referenced = _deleted_key_of(field, model)
+  referenced === nothing && return true
+  key = get_model_pk_field(model)
+  return key === nothing || string(key) == referenced
 end
 
 """
@@ -1102,20 +1110,23 @@ function _find_related_objects!(collector::DeletionCollector, model::PormGModel,
     rel = related_value::Models.ReverseRelation
     field_name = rel.fk_field
     related_model = rel.model_resolved::Models.ModelType   # #1599 layer 7: the only model type, as `Models` reads it
-    # #1377: the root's self-referential CASCADE was walked by keys; this plan is one level of it.
+    # #1377: the root's self-referential CASCADE was walked by keys; this plan is one level of it. Only the one that was: a second
+    # one, which names another column, is descended and its rows refused by `topological_sort`.
     collector.skip_self_cascade && model === collector.model && related_model === model &&
-      _relation_on_delete(related_model.fields[String(field_name)]) === CASCADE && continue
+      _relation_on_delete(related_model.fields[String(field_name)]) === CASCADE &&
+      _references_key(related_model.fields[String(field_name)], model) && continue
 
     _query = related_model |> object;
+    referenced = _deleted_key_of(related_model.fields[String(field_name)], model)
     if size(dict, 1) == 1
-      _filter_in_parent!(_query, "$(field_name)__@in", dict[1][:objct])   # #1599 layer 7
+      _filter_in_parent!(_query, "$(field_name)__@in", _parent_scope(dict[1], referenced))   # #1599 layer 7
     else
-      or_object = Qor("$(field_name)__@in" => dict[1][:objct])
+      or_object = Qor("$(field_name)__@in" => _parent_scope(dict[1], referenced))
       for (index, dict_) in enumerate(dict)
         if index == 1
           continue # already added via Qor constructor
         end
-        push!(or_object, "$(field_name)__@in" => dict_[:objct])
+        push!(or_object, "$(field_name)__@in" => _parent_scope(dict_, referenced))
       end
       _query.filter(or_object)
     end
@@ -1154,6 +1165,26 @@ end
                                   model::PormGModel, keys::Dict{Symbol, Union{String, SQLObjectHandler}},
                                   related_model::PormGModel) =
   handle_on_delete!(collector, field_name, field, model, keys, related_model)
+
+# The field of `model` that the foreign key `field` names: its `pk_field`, which is the primary key unless the declaration says
+# another unique column, by its field name or its column's (`_referenced_field`, in reverse_manager.jl). `nothing` when it names
+# neither, and the caller keeps the key the entry has.
+function _deleted_key_of(@nospecialize(field), model::PormGModel)::Union{String, Nothing}
+  field isa Models.sRelationalColumn || return nothing
+  name = field.pk_field
+  return name === nothing ? nothing : _referenced_field(model::Models.ModelType, String(name))
+end
+
+# A collected entry's query as a child's foreign key must read it: projecting the column the key names. An entry projects its own
+# model's primary key, which a key to another column does not hold: scoped by it, the cascade deleted the rows of whichever
+# parent had that number in the other column.
+function _parent_scope(entry::Dict{Symbol, Union{String, SQLObjectHandler}}, referenced::Union{String, Nothing})
+  parent = entry[:objct]
+  (referenced === nothing || referenced == entry[:key]) && return parent
+  scope = parent isa ObjectHandler ? _terminal_copy(parent) : _terminal_copy_other(parent)
+  scope.values(referenced)
+  return scope
+end
 
 # APPEND a SET_NULL / SET_DEFAULT path, never overwrite one (#459 (a)).
 #

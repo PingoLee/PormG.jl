@@ -527,6 +527,8 @@ introspection reads it back as declared:
 registration = Models.ForeignKey("driver_registry", pk_field="licence_no", on_delete=CASCADE)
 ```
 
+Joins, the reverse accessor, `prefetch_related` and [`delete()`](write/delete.md#Cascade-Deletion) all follow the key to that column.
+
 !!! warning "A multi-column foreign key is not read back"
     PormG has no composite-`ForeignKey` field type, so `FOREIGN KEY (a, b) REFERENCES parent(x, y)`
     is **skipped** by `inspectdb`/`makemigrations` introspection on every engine: the

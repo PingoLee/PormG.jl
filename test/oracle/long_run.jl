@@ -1,4 +1,4 @@
-# The long run of the query oracle (`test/unit/helper_query_oracle.jl`): random queries against answers worked out in Julia,
+# The long run of the query oracle (`test/oracle/helper_query_oracle.jl`): random queries against answers worked out in Julia,
 # until the time is up. Prints each wrong answer made small, with its SQL and the rows it needs, and the counts at the end.
 #
 #   julia -t 1 --project=test/integration test/oracle/long_run.jl filters            # SQLite, in a file of its own
@@ -6,6 +6,7 @@
 #
 # Arguments: the family, the seconds (60) and the seed (1). `PORMG_DB` runs it on that test database, under its suite lock, in
 # tables of its own (`pormg_qo_…`), which it drops. The exit status is 1 when an answer was wrong.
+# No suite and no CI job runs it: `CONTRIBUTING.md` → *Query oracle* says when to.
 using Random, Logging
 using PormG
 length(ARGS) >= 1 || error("name a family: writes, filters, aggregates, subqueries, ctes, windows, slices, prefetch, typed")
@@ -21,7 +22,7 @@ else
   PormG.config[ORACLE_KEY] = PormG.Configuration.Settings(change_data = true, db_def_folder = ORACLE_KEY,
     connections = PormG.ConnectionPool.SQLiteConnectionPool(joinpath(mktempdir(), "oracle.sqlite"); pool_size = 2))
 end
-isdefined(Main, :QueryOracle) || include(joinpath(@__DIR__, "..", "unit", "helper_query_oracle.jl"))
+isdefined(Main, :QueryOracle) || include(joinpath(@__DIR__, "helper_query_oracle.jl"))
 const O = QueryOracle
 
 check(t, q, tables, rng = MersenneTwister(1)) =

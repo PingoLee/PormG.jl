@@ -1,5 +1,5 @@
-# Random queries with two readers: `build` writes one as PormG calls, `answer` works its rows out in Julia. Read by the unit
-# file (`test_query_oracle.jl`: a fixed seed on SQLite) and by the long run (`test/oracle/long_run.jl`: any seed and engine).
+# Random queries with two readers: `build` writes one as PormG calls, `answer` works its rows out in Julia. Read by the
+# sample (`test_query_oracle.jl`: a fixed seed on SQLite) and by the long run (`long_run.jl`: any seed and engine).
 #
 # `answer` never reads what PormG renders. It joins the rows below by nested loops and evaluates the conditions with SQL's
 # three-valued logic, by the rules the documentation states:

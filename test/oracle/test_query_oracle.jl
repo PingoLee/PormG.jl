@@ -3,9 +3,10 @@ Random queries on SQLite, each against an answer worked out in Julia.
 
 `helper_query_oracle.jl` makes small tables and queries over them. `build` writes a query as PormG calls; `answer` joins the same
 rows by nested loops and evaluates the conditions with SQL's three-valued logic, and never reads the SQL PormG renders. This file
-runs a fixed seed of each family; `test/oracle/long_run.jl` runs any seed for any time, on SQLite, PostgreSQL or MySQL.
+runs a fixed seed of each family; `long_run.jl` runs any seed for any time, on SQLite, PostgreSQL or MySQL. Both run by hand: the
+unit suite and CI run neither, and `CONTRIBUTING.md` → *Query oracle* says when to.
 
-    julia --project=test/integration test/unit/test_query_oracle.jl
+    julia -t 1 --project=test/integration test/oracle/test_query_oracle.jl
 """
 
 using Test
@@ -15,7 +16,7 @@ using PormG
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 isdefined(Main, :QueryOracle) || include(joinpath(@__DIR__, "helper_query_oracle.jl"))
 
-const QO_KEY = "query_oracle_unit"
+const QO_KEY = "query_oracle_sample"
 # family => how many queries. Nearly all of the time is compiling PormG for a new shape of query, so more of them cost more.
 const QO_FAMILIES = (writes = 9, filters = 11, aggregates = 15, subqueries = 8, ctes = 10, windows = 6, slices = 7, prefetch = 20, typed = 6)
 
@@ -46,7 +47,7 @@ end
   quiet = ConsoleLogger(stderr, Logging.Error)   # a CTE crossed with its query warns on each run
   try
     with_logger(quiet) do
-      t = QueryOracle.target(:QueryOracleUnitModels, QO_KEY)
+      t = QueryOracle.target(:QueryOracleSampleModels, QO_KEY)
       # ─────────────────────────────────────────────────────────────────────────────
       # What: every answer PormG gives equals the one worked out in Julia: the rows of a read and their order where the query
       #   sets one, count(), exists(), first() and last(), and, after a write, every row of every table.

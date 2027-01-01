@@ -240,14 +240,41 @@ gh workflow run floor-resolve.yml --ref <branch>
 `test/unit/test_compat_guards.jl` records why some floors are load-bearing and must not be raised;
 read a red run against that file before moving a bound.
 
-**Query oracle.** `test/unit/helper_query_oracle.jl` writes random queries and works their answers out in Julia, without reading
-the SQL. The unit suite runs a fixed seed. A change to the joins, the filters, the aggregates, a write or a terminal is worth a few
-minutes of other seeds, one family at a time; each wrong answer is printed made small, with its SQL and the rows it needs. Its header
-lists the families. `PORMG_DB` runs it on a test database, in tables of its own:
+**Query oracle.** `test/oracle/` writes random queries and works their answers out in Julia, without reading the SQL. Neither
+the unit suite nor CI runs it; it runs by hand, at two moments. `long_run.jl` takes a family, the seconds and the seed. It prints
+each wrong answer made small, with its SQL and the rows it needs, ends with a line of counts, and exits with 1 when an answer was
+wrong.
+
+*Before a release tag*: all nine families with a new seed, on the three engines, about 45 minutes on each. `db_2` runs through
+LibPQ unless `PORMG_POSTGRES_DRIVER=Postgres` is set:
+
+```
+SEED=$(date +%Y%m%d)
+for family in writes filters aggregates subqueries ctes windows slices prefetch typed; do
+  julia -t 1 --project=test/integration test/oracle/long_run.jl $family 300 $SEED
+  PORMG_DB=db_2 julia -t auto --project=test/integration test/oracle/long_run.jl $family 300 $SEED
+  PORMG_DB=db_my julia -t auto --project=test/integration test/oracle/long_run.jl $family 300 $SEED
+done
+```
+
+Each run must end with its line of counts and `wrong 0`: 27 lines. Record the seed and the counts (accepted, refused, wrong) of
+each family and engine in the release pull request. A wrong answer stops the release.
+
+*On a pull request that changes joins, `delete()` or `update()`*: the affected family, before asking for review. Put the command
+and its line of counts in the description. For `delete()` and `update()` it is `writes`. For joins it is `filters` and `writes`,
+because an update or a delete finds its rows through the same joins, and also the family of any other query the change reaches
+(`aggregates`, `subqueries`, `ctes`, `windows`, `slices`, `prefetch`, `typed`). Use SQLite, and also the engine whose SQL changes:
 
 ```
 julia -t 1 --project=test/integration test/oracle/long_run.jl writes 300 7
-PORMG_DB=db_2 julia -t auto --project=test/integration test/oracle/long_run.jl aggregates 300 7
+julia -t 1 --project=test/integration test/oracle/long_run.jl filters 300 7
+PORMG_DB=db_2 julia -t auto --project=test/integration test/oracle/long_run.jl writes 300 7
+```
+
+After a change to the oracle itself, run the fixed-seed sample, which also checks that a wrong answer is reported:
+
+```
+julia -t 1 --project=test/integration test/oracle/test_query_oracle.jl
 ```
 
 **Docs build** — the package environment has no Documenter:

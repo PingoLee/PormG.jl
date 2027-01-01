@@ -71,7 +71,7 @@ function fill_keyed(t::KeyedTarget, tables::Tables)
   for table in reverse(KEYED_ORDER); keyed_sql(t, "DELETE FROM $(keyed_table(table))"); end
   for table in KEYED_ORDER
     isempty(tables[table]) && continue
-    names = first.(KEYED[table])
+    names = [c[1] for c in KEYED[table] if table !== :entry || c[1] !== :id]     # a link is numbered by the database, which then goes on from there
     rows = join(["(" * join([_sql(r[n]) for n in names], ", ") * ")" for r in tables[table]], ", ")
     keyed_sql(t, "INSERT INTO $(keyed_table(table)) ($(join(names, ", "))) VALUES $rows")
   end

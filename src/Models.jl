@@ -3111,10 +3111,16 @@ function resolve_fk_target!(field, field_name::AbstractString,
     # #2081: written in another letter case (`inspectdb` copies the constraint's), it takes the field's own spelling, which every
     # statement quotes. Here, before the relations are wired: they keep a copy of it.
     pk = String(field.pk_field)
-    name = referenced_field_name(resolved, pk)
-    name === nothing || name == pk || field_db_column(resolved.fields[name], name) == pk || (field.pk_field = name)
+    own = _own_spelling(resolved, pk)
+    own == pk || (field.pk_field = own)
   end
   return resolved
+end
+# `pk_field` as `target` spells it, when it differs in letter case only; any other text as it is.
+function _own_spelling(target::PormGModel, pk::String)::String
+  target isa ModelType || return pk
+  name = referenced_field_name(target, pk)
+  return name === nothing || name == pk || field_db_column(target.fields[name], name) == pk ? pk : name
 end
 
 # Resolve a field-name string to its physical column within `model` (db_column when
@@ -6493,8 +6499,8 @@ function _relation_from_many_to_many(
     # than across the field set's 29 members, 27 of them throwing arms (#1690).
     owner_fk = through_model.fields[owner_field]::sRelationalColumn
     related_fk = through_model.fields[related_field]::sRelationalColumn
-    owner_pk = owner_fk.pk_field === nothing ? owner_pk : String(owner_fk.pk_field)
-    related_pk = related_fk.pk_field === nothing ? related_pk : String(related_fk.pk_field)
+    owner_pk = owner_fk.pk_field === nothing ? owner_pk : _own_spelling(owner_model, String(owner_fk.pk_field))   # #2081: the link model may be wired later
+    related_pk = related_fk.pk_field === nothing ? related_pk : _own_spelling(related_model, String(related_fk.pk_field))
     # #377: the through side's PHYSICAL columns, resolved ONCE — the column-axis mirror of the
     # `model_table_name` call above. The eight sites that render these (both through-side join keys
     # in `_insert_many_to_many_joins`, the four manager mutators, and the `_m2m_current_ids`

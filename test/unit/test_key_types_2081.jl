@@ -174,6 +174,23 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
       @test Base.invokelatest(() -> occursin("\"Tb_1\".\"r_col\"", M.Lap.objects.values("b__driverId").list(show_query = :sql)))
       @test Base.invokelatest(() -> occursin("\"Tb\".\"r_col\" = \"Tb_1\".\"b\"", M.Driver.objects.values("b__id").list(show_query = :sql)))   # and from the other side
     end
+    # A declared link table takes it too, whichever model is registered first.
+    for order in ("Tag Driver Link", "Link Tag Driver")
+      kt_scratch("key_types_case_link") do pool, settings, folder, key
+        text = """module models\nimport PormG.Models
+          Tag = Models.Model("pormg_kt_case_tag", id = Models.IDField(), name = Models.CharField(max_length = 9))
+          Driver = Models.Model("pormg_kt_case_driver", driverId = Models.IDField(), name = Models.CharField(max_length = 9), tags = Models.ManyToManyField("Tag", through = "Link", source_field = "d", target_field = "t", related_name = "drivers"))
+          Link = Models.Model("pormg_kt_case_link", id = Models.IDField(), d = Models.ForeignKey("Driver", pk_field = "driverid", related_name = "+"), t = Models.ForeignKey("Tag", pk_field = "ID", related_name = "+"))
+          Models.@models $order\nend"""
+        KeyTypes2081.plan(pool, settings, folder, text); KeyTypes2081.apply(pool, settings)
+        M = KeyTypes2081.load_models(text, key)
+        Base.invokelatest() do
+          tag, driver = M.Tag.objects.create("name" => "wet"), M.Driver.objects.create("name" => "Senna")
+          driver.tags.add(tag)
+          @test M.Driver.objects.values("tags__id").list()[1].tags__id == tag.id
+        end
+      end
+    end
     # A database whose constraint is written so: `inspectdb` and the next plan change nothing, for an integer key and a text one.
     kt_scratch("key_types_case_live") do pool, settings, folder, key
       foreach(s -> PormG.ConnectionPool.fetch(pool, s), ("CREATE TABLE dr (driverId INTEGER PRIMARY KEY AUTOINCREMENT, Code TEXT(3) NOT NULL UNIQUE)",

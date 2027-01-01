@@ -1784,7 +1784,7 @@ M.Result.objects.create("driver" => "007")
 M.Result.objects.filter("driver" => "007")      # never the results of "7"
 ```
 
-- A `default` is a value of the referenced field too, given as a number, a string, a `Date`, a `DateTime`, a `Time` or a `UUID`, and
+- A `default` is a value of the referenced field too, given as a number, a string, a `Date`, a `Time`, a `UUID`, or a `DateTime` for a timestamp, and
   `set_models` checks it.
 - A target given by name (`ForeignKey("Driver")`) is found by `set_models`. Until then the key is taken as an integer one, so read
   `Dialect` types and run queries after it. The migration commands find the targets themselves.

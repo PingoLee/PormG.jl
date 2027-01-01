@@ -17,7 +17,7 @@ using PormG
 using Random
 import PormG: QueryBuildError
 using PormG.QueryBuilder: F, Qor, Case, When, Exists, OuterRef, Joined
-using PormG.Functions: Count, RowNumber, WindowOver
+using PormG.Functions: Count, RowNumber, Sum, WindowOver
 import PormG.Models
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 isdefined(Main, :OnShapes2067) || include(joinpath(@__DIR__, "helper_on_shapes_2067.jl"))
@@ -169,6 +169,19 @@ _sql_os(s) = replace(s, r"\s+" => " ", '`' => '"', r"\$\d+" => "?")
       q = h().with("w" => entries, join_field = "id" => "drv", join_type = "INNER").values("surname", columns...)
       @test _rows_os(q, "surname", b) == want
     end
+    # A filter that must see a driver with no test day still does (#1367), on a path `values()` already joined. Nobody (4) has
+    # one result here and no test day. Before, the order that reached `tests` first returned no row.
+    OS.Result.objects.create("id" => 7, "driver" => 4, "race" => 1, "team" => 1, "position" => 9)
+    w(columns...) = OS.Driver.objects.with("w" => entries, join_field = "id" => "drv", join_type = "INNER").values("surname", columns...)
+    unmatched = [("Mansell",); ("Nobody",); fill(("Senna",), 3)]
+    for columns in ((a, b), (b, a), (b,)), leaf in ("w__drv__tests__name", columns == (b,) ? b : a)
+      leaf == "w__drv__tests__name" && (columns = (columns..., leaf))
+      @test _rows_os(w(columns...).filter("$(leaf)__@isnull" => true), "surname") == unmatched
+    end
+    for columns in ((a, "w__drv__tests__name"), ("w__drv__tests__name", a))
+      @test ("Nobody",) in _rows_os(w(columns...).filter(Qor("w__drv__tests__name" => "Japan", "id" => 4)), "surname")
+    end
+    _refill_os()
   end
 
   # ─────────────────────────────────────────────────────────────────────────
@@ -229,6 +242,41 @@ _sql_os(s) = replace(s, r"\s+" => " ", '`' => '"', r"\$\d+" => "?")
     # A relation of the related row repeats it again: each race of a driver once per result of the race.
     err = try D().values("surname", races, "races__results__id").list(); nothing catch e; e end
     @test err isa QueryBuildError && occursin("fan-out guard", err.msg)
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # A link key that names a column not declared unique: one link row can have two races, so the link's own columns are repeated
+  # Two races share the code JPN. Senna scored 15 points in two entries; a join that counts one of them twice says 24.
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "the fan-out guard over a link key that is not unique" begin
+    @eval Main module OnShared2067Codes
+    import PormG.Models
+    Race = Models.Model("pormg_oc_race", id = Models.IDField(generated = false), code = Models.CharField(max_length = 3))
+    Driver = Models.Model("pormg_oc_driver", id = Models.IDField(generated = false), surname = Models.CharField(max_length = 40),
+      races = Models.ManyToManyField(Race, through = "Entry", related_name = "drivers"))
+    Entry = Models.Model("pormg_oc_entry", id = Models.IDField(generated = false), driver = Models.ForeignKey(Driver, related_name = "entries"),
+      race = Models.ForeignKey(Race, pk_field = "code", db_constraint = false, related_name = "entries"), points = Models.IntegerField())
+    Models.@models Race Driver Entry
+    end
+    m = Base.invokelatest(getglobal, Main, :OnShared2067Codes)
+    Base.invokelatest(PormG.Models.set_models, m, "on_2067_sl")
+    Base.invokelatest() do
+      foreach(_run_os, ("CREATE TABLE pormg_oc_race (id BIGINT PRIMARY KEY, code VARCHAR(3))", "CREATE TABLE pormg_oc_driver (id BIGINT PRIMARY KEY, surname VARCHAR(40))",
+        "CREATE TABLE pormg_oc_entry (id BIGINT PRIMARY KEY, driver BIGINT, race VARCHAR(3), points BIGINT)",
+        "INSERT INTO pormg_oc_race VALUES (1, 'JPN'), (2, 'JPN'), (3, 'BRA')", "INSERT INTO pormg_oc_driver VALUES (1, 'Senna')",
+        "INSERT INTO pormg_oc_entry VALUES (1, 1, 'JPN', 9), (2, 1, 'BRA', 6)"))
+      D() = m.Driver.objects
+      points, races = "p" => Sum("entries__points"), "n" => Count("races__id")
+      @test D().values("surname", points).list()[1].p == 15
+      for columns in ((points, races), (races, points), (points, "races__code"), ("races__code", points))
+        err = try D().values("surname", columns...).list(); nothing catch e; e end
+        @test err isa QueryBuildError && occursin("fan-out guard", err.msg)
+      end
+      # The related rows themselves are what the relation repeats: three of them, in both orders.
+      @test D().values("surname", races).list()[1].n == 3
+      @test sort!([(r.entries__id, r.n) for r in D().values("entries__id", races).list()]) ==
+            sort!([(r.entries__id, r.n) for r in D().values(races, "entries__id").list()]) == [(1, 2), (2, 1)]
+    end
   end
 
   # ─────────────────────────────────────────────────────────────────────────
@@ -335,7 +383,8 @@ _sql_os(s) = replace(s, r"\s+" => " ", '`' => '"', r"\$\d+" => "?")
     end
     @test ran >= 6 && telling >= 4
     # without an `on()` or a `cjoin`
-    rng, ran = MersenneTwister(5), 0
+    rng = MersenneTwister(33)   # chosen so that several of these queries would show the first path deciding
+    ran = telling = 0
     for _ in 1:20
       q = OnShapes2067.random_query(rng; on = false)
       n = length(q.values)
@@ -350,8 +399,9 @@ _sql_os(s) = replace(s, r"\s+" => " ", '`' => '"', r"\$\d+" => "?")
       @test got[1] == got[2]
       got[1] === :refused && continue
       ran += 1
+      telling += OnShapes2067.depends_on_the_rule(q)
       @test got[1] == OnShapes2067.expected(q)
     end
-    @test ran >= 8
+    @test ran >= 8 && telling >= 2
   end
 end

@@ -542,6 +542,8 @@ function _get_filter_query(v::SQLTypeField, instruc::SQLInstruction)
     # marks the hops along it for promotion here.
     if instruc.scope.outer && v.field isa String
       _outer_join_key!(instruc, _relation_prefix(instruc.object, v.field))
+    elseif instruc.scope.outer && v.field isa CTEReference
+      _outer_cte_path!(instruc, v.field.name, v.field.path)
     end
     return _alias_lhs(key, cached, instruc)
   else

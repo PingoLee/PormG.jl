@@ -1353,7 +1353,7 @@ query.filter("raceid" => 1)
 df = query |> DataFrame
 ```
 
-**A many-to-many and its link table are one relation here.** With `races` declared `through = "Result"`, `races__…` and the reverse key `results__…` read the same join, and each result has one race. So a count over either is exact, and both can be in one query:
+**A many-to-many and its link table are one relation here.** With `races` declared `through = "Result"`, `races__…` and the reverse key `results__…` read the same join, and each result has one race. So a count over either is exact, and both can be in one query. Over a link table whose key is nullable, the many-to-many drops the link rows that have no related row ([why](custom_joins.md#When-two-paths-share-a-join)), and the other count then leaves them out too:
 
 ```julia
 # ✓ one repetition, not two

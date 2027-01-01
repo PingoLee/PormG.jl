@@ -86,7 +86,8 @@ const _OJ_MODELS = OnShapes2067.define(:OnSharedJoin2067, PORMG_DB_FOLDER)
                 @test sort!([r.surname for r in q.list()]) == ["Prost", "Senna"]
                 @test q.count() == 2
             end
-            rng, ran = MersenneTwister(5), 0
+            rng = MersenneTwister(33)   # chosen so that several of these queries would show the first path deciding
+            ran = telling = 0
             for _ in 1:30
                 q = OnShapes2067.random_query(rng; on = false)
                 q.extra !== nothing && q.extra[1] === :outer_ref && continue
@@ -101,9 +102,10 @@ const _OJ_MODELS = OnShapes2067.define(:OnSharedJoin2067, PORMG_DB_FOLDER)
                 @test got[1] == got[2]
                 got[1] === :refused && continue
                 ran += 1
+                telling += OnShapes2067.depends_on_the_rule(q)
                 @test got[1] == OnShapes2067.expected(q)
             end
-            @test ran >= 10
+            @test ran >= 10 && telling >= 3
         end
     finally
         drop_scratch_tables!(pool, OnShapes2067.TABLES...)

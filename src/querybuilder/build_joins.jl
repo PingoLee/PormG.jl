@@ -295,7 +295,7 @@ function _m2m_joins_at(relation::Models.ManyToManyRelation, owner_model, related
 
   through_alias = _insert_join(instruct.row_join, through_row, instruct, "$(join_path)__through"; track_path=track_path)
   key = track_path && !isempty(instruct.object.custom_join) ? _join_key(instruct, join_path) : ""   # #2067: read in such a query only
-  _record_hop!(instruct, through_row, through_alias, key, true)
+  _record_hop!(instruct, through_row.alias_b, through_row.how, through_alias, key, true)
 
   # `to_many` is NOT set here (#487): `_apply_many_to_many_branch` stamps it onto whichever row
   # SURVIVES dedup for this alias, which is not always this one.
@@ -313,7 +313,7 @@ function _m2m_joins_at(relation::Models.ManyToManyRelation, owner_model, related
   )
 
   related_alias = _insert_join(instruct.row_join, related_row, instruct, join_path; track_path=track_path)
-  _record_hop!(instruct, related_row, related_alias, key, true)
+  _record_hop!(instruct, related_row.alias_b, related_row.how, related_alias, key, true)
   return related_alias
 end
 
@@ -448,6 +448,9 @@ function _apply_many_to_many_branch(
   # #1002: the related row is the hop the path names; the link-table row is internal.
   _record_join_reach!(instruct, tb_alias, track_path ? _join_key(instruct, join_path) : "", join_path,
                       :many_to_many, foreign_model.name, relation.related_binding; repeats = true)
+  reach = (instruct.join_reaches::Dict{String,JoinReach})[tb_alias]
+  reach.many_to_many = true
+  reach.one_per_link = _is_unique_key(foreign_model, String(relation.related_pk))
   return (tb_alias, row_join, foreign_model, last_field)
 end
 
@@ -637,9 +640,10 @@ function _forward_target_not_unique(field::PormGField, target::PormGModel)::Bool
   pk === nothing && return false
   name = String(pk)
   haskey(target.fields, name) || return false
-  _is_sole_primary_key(target, name) && return false   # nearly every ForeignKey, answered without the sets below (#2042)
-  return !_covers_unique_key(target, Set([name]))
+  return !_is_unique_key(target, name)
 end
+# The primary key first: nearly every ForeignKey, answered without the sets below (#2042).
+_is_unique_key(target::PormGModel, name::String)::Bool = _is_sole_primary_key(target, name) || _covers_unique_key(target, Set([name]))
 function _is_sole_primary_key(target::PormGModel, name::String)::Bool
   found = false
   for (n, f) in target.fields
@@ -720,7 +724,7 @@ function _finish_hop!(instruct::SQLInstruction, row::JoinRow, join_path::String;
   derived = row
   row = _with_config(row, join_type_override, join_filters)
   alias = _insert_join(instruct.row_join, row, instruct, join_path; track_path = !cte)
-  _record_hop!(instruct, derived, alias, key, reach !== nothing && reach[1] === :reverse)   # #2067: when the row was there already, `row` and its config are dropped
+  derived isa ModelJoin && _record_hop!(instruct, derived.alias_b, derived.how, alias, key, reach !== nothing && reach[1] === :reverse)   # #2067: when the row was there already, `row` and its config are dropped
   # #169: `alias` is the dedup SURVIVOR's, so every spelling of one relation maps to the row emitted.
   cte || _record_join_alias!(instruct, key, alias)
   if join_type_override !== nothing   # #1367: a stated join type is never promoted
@@ -808,6 +812,16 @@ function _outer_join_key!(instruct::SQLInstruction, key::String)
   return _each_reach_on(r -> (r.outer = true), instruct, key)
 end
 
+# The same for a path that starts at a CTE, whose hops have no canonical path: the relation memo holds their reaches (#2042).
+function _outer_cte_path!(instruct::SQLInstruction, name::String, path::String)
+  known = memo_relation(instruct, memo_key(:cte, _relation_name(String[name; split(path, "__")])))
+  (known === nothing || known.reaches === nothing) && return nothing
+  for r in known.reaches
+    r.outer = true
+  end
+  return nothing
+end
+
 # #2067: note `path` for `_settle_shared_joins!`, in a query with an `on()` / `cjoin` path.
 function _note_outer_path!(instruct::SQLInstruction, path::String)::Nothing
   isempty(instruct.object.custom_join) && return nothing
@@ -818,18 +832,18 @@ function _note_outer_path!(instruct::SQLInstruction, path::String)::Nothing
   return nothing
 end
 
-# #2067: note the hop `row` for `_settle_shared_joins!`. `alias` is the row that survived dedup: another alias than `row`'s own
-# means that another path joined it first. Without an `on()` / `cjoin` path the join type is all two paths can differ in, and
-# only an INNER that met a LEFT changes the row, so nothing else is noted and no other query allocates here.
-function _record_hop!(instruct::SQLInstruction, @nospecialize(row::JoinRow), alias::String, key::String, outward::Bool)::Nothing
-  row isa ModelJoin || return nothing
+# #2067: note a hop for `_settle_shared_joins!`: the alias its row was built with, and the join type of its path. `alias` is the
+# row that survived dedup: another than the hop's own means that another path joined it first. Without an `on()` / `cjoin` path
+# the join type is all two paths can differ in, and only an INNER that met a LEFT changes the row, so nothing else is noted.
+# The row's two strings and not the row, which would be boxed for every hop of every query.
+function _record_hop!(instruct::SQLInstruction, own::String, how::String, alias::String, key::String, outward::Bool)::Nothing
   if isempty(instruct.object.custom_join)
-    (row.alias_b == alias || row.how != "INNER" || !_joined_left(instruct.row_join, alias)) && return nothing
+    (own == alias || how != "INNER" || !_joined_left(instruct.row_join, alias)) && return nothing
   end
   hops = instruct.join_hops
   hops === nothing && (hops = instruct.join_hops = JoinHop[])
-  push!(hops, JoinHop(alias, key, row.how, outward))
-  row.alias_b == alias || (instruct.joins_shared = true)
+  push!(hops, JoinHop(alias, key, how, outward))
+  own == alias || (instruct.joins_shared = true)
   return nothing
 end
 

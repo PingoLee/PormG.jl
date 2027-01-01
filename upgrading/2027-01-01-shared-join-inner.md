@@ -21,7 +21,8 @@ M.Driver.objects.values("surname", "tests__circuitid__name", "testdays__raceid__
 stated, the join is `INNER` when one of the paths asks for it. `list()`, `count()`, `exists()`, subqueries and CTE bodies all follow it,
 and so do two paths that start at a CTE, **also in a query with an `on(...)`**, where 0.14.0 still followed the order.
 
-A filter that needs the base row with no match, `__@isnull => true` or a `Qor` arm, still makes the join `LEFT`. In about 1,000 random
+A filter that needs the base row with no match, `__@isnull => true` or a `Qor` arm, still makes the join `LEFT`. It now does so on a
+path through a CTE that `values()` also reads, where it returned too few rows. In about 1,000 random
 `update()` and `delete()` calls on the old version, none changed a wrong row: their filters already decide which unmatched rows count.
 
 The fan-out guard (#74) had the same dependence on the order. It now counts the two paths as one repetition, because each link row
@@ -31,6 +32,9 @@ has one related row. These raised `QueryBuildError` in one column order or in bo
 M.Driver.objects.values("results__resultid", "n" => Count("races__raceid"))
 M.Driver.objects.values("surname", "results" => Count("results__resultid"), "races" => Count("races__raceid"))
 ```
+
+Over a nullable key the `INNER` join leaves the link rows with no related row out of both counts. `select_for_update()` on such a query
+was refused in one column order, because PostgreSQL cannot lock the nullable side of a `LEFT` join, and now runs in both.
 
 ### How to find the calls to migrate
 

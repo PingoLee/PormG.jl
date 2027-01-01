@@ -31,7 +31,8 @@ Four more differences, for these models only:
 
 - **A column the model does not declare leaves the row.** `SELECT *` returned every column of the table. Declare the field to read it.
 - The columns come in the order the model declares its fields, where they came in the table's order. `DataFrame(query)` shows it.
-- `values("*", "note" => x)` is refused when `note` is a field of the model, as on any other model. `values("*", "obs" => x)`, where
+- `values("*", "id")` and `values("*", "note" => x)` are refused when `id` and `note` are fields of the model, as on any other model:
+  the wildcard has them now. If you added `"id"` beside `"*"` to get the key, remove it. `values("*", "obs" => x)`, where
   `obs` is only a column's name, is now accepted.
 - A reverse accessor and `prefetch_related()` answer on a row whose names cross, which raised `QueryBuildError`.
 
@@ -61,4 +62,9 @@ df = DataFrame(M.Driver.objects.filter("active" => true)); df.dob
 df = DataFrame(M.Driver.objects.filter("active" => true)); df.born
 ```
 
-Code that worked around it with `values("id", "born", …)` runs as before.
+Code that worked around it with `values("id", "born", …)` runs as before. Code that did it with `values("*", "id", …)` raises
+`QueryBuildError`: write `values("*")`, or nothing. This finds the calls:
+
+```
+grep -rnE 'values\("\*", *"' --include=*.jl .
+```

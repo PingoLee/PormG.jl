@@ -698,7 +698,7 @@ function _wildcard_sql(model::Models.ModelType, alias::String, connection)::Stri
     field = model.fields[name]
     Models.is_many_to_many_field(field) && continue
     position(io) > 0 && print(io, ", \n  ")
-    print(io, tb, ".", safe_column_identifier(Models.field_db_column(field, name), connection), " as ", quote_identifier(name, connection))
+    print(io, tb, ".", safe_column_identifier(Models.field_db_column(field, name), connection), " as ", safe_column_identifier(name, connection))   # a field's name, which the model accepted
   end
   return String(take!(io))
 end
@@ -719,9 +719,34 @@ function _name_wildcard_columns!(instruc::SQLInstruction, connection)::Nothing
     push!(instruc.select, SQLField(text, "*"))
     return nothing
   end
+  _group_named_wildcard!(instruc)
   for i in eachindex(values)
     _is_wildcard_projection(values[i]) && (instruc.select[i] = SQLField(text, "*"))
   end
+  return nothing
+end
+
+# GROUP BY names a projection by its position. Written out, the wildcard takes one position for each column, so its own is the
+# key's (every column's, in a model with no key), and the positions after it move. Left as they were, `GROUP BY 1` grouped by the
+# model's first field, and two drivers with one surname became one row.
+function _group_named_wildcard!(instruc::SQLInstruction)::Nothing
+  isempty(instruc.group) && return nothing
+  model = instruc.object.model
+  columns = [name for name in model.field_names if !Models.is_many_to_many_field(model.fields[name])]
+  keys_at = [i for (i, name) in enumerate(columns) if model.fields[name].primary_key]
+  isempty(keys_at) && (keys_at = collect(eachindex(columns)))
+  values = instruc.object.values
+  group = String[]
+  for term in instruc.group
+    slot = tryparse(Int, term)
+    if slot === nothing
+      push!(group, term)
+      continue
+    end
+    before = count(_is_wildcard_projection, view(values, 1:slot-1)) * (length(columns) - 1)
+    _is_wildcard_projection(values[slot]) ? append!(group, string.(keys_at .+ (slot - 1 + before))) : push!(group, string(slot + before))
+  end
+  copy!(instruc.group, group)
   return nothing
 end
 

@@ -25,7 +25,11 @@ Driver = Models.Model("pormg_rn_driver", id = Models.IDField(db_column = "driver
 Race = Models.Model("pormg_rn_race", id = Models.IDField(db_column = "year"), year = Models.IntegerField(db_column = "id"), name = Models.CharField(max_length = 20))
 Result = Models.Model("pormg_rn_result", id = Models.IDField(), driver = Models.ForeignKey(Driver, related_name = "results", on_delete = "CASCADE"), points = Models.IntegerField())
 Plain = Models.Model("pormg_rn_plain", id = Models.IDField(), name = Models.CharField(max_length = 20, db_column = "name"))
-Models.@models Team Driver Race Result Plain
+# The key is not the first field here, and the table has a column the model leaves out.
+Lap = Models.Model("pormg_rn_lap", note = Models.CharField(max_length = 20), id = Models.IDField(db_column = "lap_pk"), driver = Models.ForeignKey(Driver, null = true, db_column = "drv", related_name = "laps"),
+  var"lap time" = Models.IntegerField(default = 0))
+Stop = Models.Model("pormg_rn_stop", id = Models.IDField(), lap = Models.ForeignKey(Lap, related_name = "stops", on_delete = "CASCADE"))
+Models.@models Team Driver Race Result Plain Lap Stop
 end
 
 @testset "a row is keyed by the field name (#2080)" begin
@@ -41,7 +45,8 @@ end
       # `notes` is a column the model does not declare.
       "CREATE TABLE pormg_rn_driver (driver_pk INTEGER PRIMARY KEY, id BIGINT, surname TEXT, active BOOLEAN, dob TEXT, team_fk BIGINT, notes TEXT)",
       "CREATE TABLE pormg_rn_race (year INTEGER PRIMARY KEY, id BIGINT, name TEXT)", "CREATE TABLE pormg_rn_result (id INTEGER PRIMARY KEY, driver BIGINT, points BIGINT)",
-      "CREATE TABLE pormg_rn_plain (id INTEGER PRIMARY KEY, name TEXT, notes TEXT)"))
+      "CREATE TABLE pormg_rn_plain (id INTEGER PRIMARY KEY, name TEXT, notes TEXT)",
+      "CREATE TABLE pormg_rn_lap (lap_pk INTEGER PRIMARY KEY, drv BIGINT, note TEXT, \"lap time\" BIGINT, extra TEXT)", "CREATE TABLE pormg_rn_stop (id INTEGER PRIMARY KEY, lap BIGINT)"))
     link = M.Driver.cache.many_to_many["races"]
     sql("CREATE TABLE $(link.through_table) (id INTEGER PRIMARY KEY, $(link.owner_column) BIGINT, $(link.related_column) BIGINT)")
     function fill()
@@ -97,6 +102,24 @@ end
       for r in D().prefetch_related("results", "races").order_by("id").list()
         @test [x.id for x in r.results.all().list()] == [10 * r.id] && [x.id for x in r.races.all().list()] == [r.id]
       end
+    end
+
+    # ─────────────────────────────────────────────────────────────────────────────
+    # What: an aggregate beside the wildcard, over a model whose key is not its first field.
+    # Expected SQL: … GROUP BY 2, the key's position among the columns written out; GROUP BY 2, 6 with a joined column after the count.
+    # Why: `GROUP BY 1` became the model's first field: two laps with one note were added into one row, with no error.
+    # ─────────────────────────────────────────────────────────────────────────────
+    @testset "an aggregate beside the wildcard" begin
+      fill()
+      foreach(sql, ("INSERT INTO pormg_rn_lap VALUES (1, 1, 'wet', 90, 'x'), (2, 2, 'wet', 91, 'y'), (3, NULL, 'dry', 92, 'z')", "INSERT INTO pormg_rn_stop VALUES (1, 1), (2, 1), (3, 2), (4, 3)"))
+      q(more...) = M.Lap.objects.values("*", "n" => Count("stops__id"), more...)
+      @test [(r.id, r.note, r.n) for r in q().order_by("id").list()] == [(1, "wet", 2), (2, "wet", 1), (3, "dry", 1)]
+      @test q().count() == 3 && occursin(r"GROUP BY 2\s", q().list(show_query = :sql))
+      rows_of = [(r.id, r.n, r.who) for r in q("who" => "driver__surname").order_by("id").list()]
+      @test isequal(rows_of, [(1, 2, "Senna"), (2, 1, "Prost"), (3, 1, missing)])
+      @test occursin(r"GROUP BY 2, 6\s", q("who" => "driver__surname").list(show_query = :sql))
+      # A field whose name is no plain identifier is read like any other.
+      @test [r[Symbol("lap time")] for r in M.Lap.objects.order_by("id").list()] == [90, 91, 92]
     end
 
     # ─────────────────────────────────────────────────────────────────────────────

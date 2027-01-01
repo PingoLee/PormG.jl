@@ -389,12 +389,11 @@ function build(object::SQLObjectQuery;   # #1698: the body stores it in `Instruc
         build_row_join_sql_text(instruct)
       end
 
-      renamed_wildcard && _name_wildcard_columns!(instruct, connection)   # #2080: after every reader of the select list
-
       _check_aggregate_fanout(instruct)      # #74: refuse silently-inflated aggregates over to-many joins
       _check_grouped_correlation(instruct)   # #194: refuse a correlated projection on an ungrouped column
       _check_mixed_grouping(instruct)        # #798: refuse a mixed column+aggregate term on an ungrouped column
       _refuse_late_shadowed_null_key(object, instruct)   # #1130: a NULL key alias a later join shadows
+      renamed_wildcard && _name_wildcard_columns!(instruct, connection)   # #2080: last, after every reader of the select list and of the groups
 
       return instruct
     end

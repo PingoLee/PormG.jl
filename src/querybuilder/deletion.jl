@@ -752,7 +752,7 @@ end
   return fields
 end
 function _references_key(@nospecialize(field), model::PormGModel)::Bool
-  referenced = _referenced_field(field, model)
+  referenced = _deleted_key_of(field, model)
   referenced === nothing && return true
   key = get_model_pk_field(model)
   return key === nothing || string(key) == referenced
@@ -1110,12 +1110,14 @@ function _find_related_objects!(collector::DeletionCollector, model::PormGModel,
     rel = related_value::Models.ReverseRelation
     field_name = rel.fk_field
     related_model = rel.model_resolved::Models.ModelType   # #1599 layer 7: the only model type, as `Models` reads it
-    # #1377: the root's self-referential CASCADE was walked by keys; this plan is one level of it.
+    # #1377: the root's self-referential CASCADE was walked by keys; this plan is one level of it. Only the one that was: a second
+    # one, which names another column, is descended and its rows refused by `topological_sort`.
     collector.skip_self_cascade && model === collector.model && related_model === model &&
-      _relation_on_delete(related_model.fields[String(field_name)]) === CASCADE && continue
+      _relation_on_delete(related_model.fields[String(field_name)]) === CASCADE &&
+      _references_key(related_model.fields[String(field_name)], model) && continue
 
     _query = related_model |> object;
-    referenced = _referenced_field(related_model.fields[String(field_name)], model)
+    referenced = _deleted_key_of(related_model.fields[String(field_name)], model)
     if size(dict, 1) == 1
       _filter_in_parent!(_query, "$(field_name)__@in", _parent_scope(dict[1], referenced))   # #1599 layer 7
     else
@@ -1164,27 +1166,13 @@ end
                                   related_model::PormGModel) =
   handle_on_delete!(collector, field_name, field, model, keys, related_model)
 
-# APPEND a SET_NULL / SET_DEFAULT path, never overwrite one (#459 (a)).
-#
-# `handle_on_delete!` fires once per cascade path, so a child of a MULTI-PATH parent reaches this
-# twice with two different scoping queries — the same shape `collector.objects` handles by pushing.
-# This slot assigned instead, so the second path silently replaced the first and its rows were never
-# written. Measured on `root -CASCADE(owner|backup)-> mid -SET_NULL-> leaf`: the emitted UPDATE
-# scoped through `"owner"` only, and which of the two survived was `related_objects` Dict order —
-# arbitrary, exactly like the `keys[1][:key]` defect #452 removed from `delete_objects`.
-#
-# Loud rather than silent wherever the FK constraint exists: the un-nulled rows still point at
-# `mid` rows the cascade then deletes, so PostgreSQL's DEFERRABLE INITIALLY DEFERRED check (and
-# SQLite's deferred pragma) raises at COMMIT and the whole delete rolls back. Silent only against a
-# table with no constraint.
 # The field of `model` that the foreign key `field` names: its `pk_field`, which is the primary key unless the declaration says
-# another unique column. `nothing` when the model has no such field, and the caller keeps the key the entry has.
-function _referenced_field(@nospecialize(field), model::PormGModel)::Union{String, Nothing}
+# another unique column, by its field name or its column's (`_referenced_field`, in reverse_manager.jl). `nothing` when it names
+# neither, and the caller keeps the key the entry has.
+function _deleted_key_of(@nospecialize(field), model::PormGModel)::Union{String, Nothing}
   field isa Models.sRelationalColumn || return nothing
   name = field.pk_field
-  name === nothing && return nothing
-  name = String(name)
-  return haskey(model.fields, name) ? name : nothing
+  return name === nothing ? nothing : _referenced_field(model::Models.ModelType, String(name))
 end
 
 # A collected entry's query as a child's foreign key must read it: projecting the column the key names. An entry projects its own
@@ -1198,6 +1186,19 @@ function _parent_scope(entry::Dict{Symbol, Union{String, SQLObjectHandler}}, ref
   return scope
 end
 
+# APPEND a SET_NULL / SET_DEFAULT path, never overwrite one (#459 (a)).
+#
+# `handle_on_delete!` fires once per cascade path, so a child of a MULTI-PATH parent reaches this
+# twice with two different scoping queries — the same shape `collector.objects` handles by pushing.
+# This slot assigned instead, so the second path silently replaced the first and its rows were never
+# written. Measured on `root -CASCADE(owner|backup)-> mid -SET_NULL-> leaf`: the emitted UPDATE
+# scoped through `"owner"` only, and which of the two survived was `related_objects` Dict order —
+# arbitrary, exactly like the `keys[1][:key]` defect #452 removed from `delete_objects`.
+#
+# Loud rather than silent wherever the FK constraint exists: the un-nulled rows still point at
+# `mid` rows the cascade then deletes, so PostgreSQL's DEFERRABLE INITIALLY DEFERRED check (and
+# SQLite's deferred pragma) raises at COMMIT and the whole delete rolls back. Silent only against a
+# table with no constraint.
 # `q.filter(column => parent)` with the parent's query at its type (#1599 layer 7): from an entry, held as
 # `Union{String, SQLObjectHandler}`, the `Pair` was `Pair{String, <:SQLObjectHandler}`, and the call dispatched at run
 # time. Anything else takes that call.

@@ -26,7 +26,18 @@ Ban = Models.Model("pormg_dp_ban", id = Models.IDField(generated = false),
   driver = Models.ForeignKey(Driver, pk_field = "number", related_name = "bans", on_delete = "PROTECT", db_constraint = false))
 Team = Models.Model("pormg_dp_team", id = Models.IDField(generated = false), code = Models.IntegerField(unique = true),
   parent = Models.ForeignKey("Team", pk_field = "code", related_name = "children", null = true, on_delete = "CASCADE", db_constraint = false))
-Models.@models Driver Result Note Seat License Ban Team
+# `number` under its column's name, as `inspectdb` writes it, and two paths into one child, one of them by the key.
+Car = Models.Model("pormg_dp_car", id = Models.IDField(generated = false), plate = Models.IntegerField(unique = true, db_column = "Car-No"))
+Part = Models.Model("pormg_dp_part", id = Models.IDField(generated = false), car = Models.ForeignKey(Car, pk_field = "Car-No", related_name = "parts", on_delete = "CASCADE", db_constraint = false))
+Share = Models.Model("pormg_dp_share", id = Models.IDField(generated = false),
+  owner = Models.ForeignKey(Driver, pk_field = "number", related_name = "shares", on_delete = "CASCADE", db_constraint = false),
+  backup = Models.ForeignKey(Driver, related_name = "backups", on_delete = "CASCADE", db_constraint = false))
+Claim = Models.Model("pormg_dp_claim", id = Models.IDField(generated = false), share = Models.ForeignKey(Share, related_name = "claims", on_delete = "CASCADE", db_constraint = false))
+# Two keys to itself, one to the primary key and one to another column.
+Club = Models.Model("pormg_dp_club", id = Models.IDField(generated = false), code = Models.IntegerField(unique = true),
+  parent = Models.ForeignKey("Club", related_name = "children", null = true, on_delete = "CASCADE", db_constraint = false),
+  sponsor = Models.ForeignKey("Club", pk_field = "code", related_name = "sponsored", null = true, on_delete = "CASCADE", db_constraint = false))
+Models.@models Driver Result Note Seat License Ban Team Car Part Share Claim Club
 end
 
 @testset "delete() through a key to another column than the primary key" begin
@@ -37,7 +48,10 @@ end
   try
     PormG.Models.set_models(DeletePkField, "delete_pk_field")
     foreach(sql, ("CREATE TABLE pormg_dp_driver (id INTEGER PRIMARY KEY, number BIGINT, surname TEXT)", "CREATE TABLE pormg_dp_team (id INTEGER PRIMARY KEY, code BIGINT, parent BIGINT)",
-      ("CREATE TABLE pormg_dp_$t (id INTEGER PRIMARY KEY, driver BIGINT)" for t in ("result", "seat", "license", "ban"))..., "CREATE TABLE pormg_dp_note (id INTEGER PRIMARY KEY, result BIGINT)"))
+      ("CREATE TABLE pormg_dp_$t (id INTEGER PRIMARY KEY, driver BIGINT)" for t in ("result", "seat", "license", "ban"))..., "CREATE TABLE pormg_dp_note (id INTEGER PRIMARY KEY, result BIGINT)",
+      "CREATE TABLE pormg_dp_car (id INTEGER PRIMARY KEY, \"Car-No\" BIGINT)", "CREATE TABLE pormg_dp_part (id INTEGER PRIMARY KEY, car BIGINT)",
+      "CREATE TABLE pormg_dp_share (id INTEGER PRIMARY KEY, owner BIGINT, backup BIGINT)", "CREATE TABLE pormg_dp_claim (id INTEGER PRIMARY KEY, share BIGINT)",
+      "CREATE TABLE pormg_dp_club (id INTEGER PRIMARY KEY, code BIGINT, parent BIGINT, sponsor BIGINT)"))
     # Prost's number is Mansell's key, and the other way round.
     function fill()
       foreach(t -> sql("DELETE FROM pormg_dp_$t"), ("driver", "team", "result", "seat", "license", "ban", "note"))
@@ -65,6 +79,27 @@ end
       @test column("result") == [10, 12] && isequal(column("seat", "driver"), [27, missing])
     end
 
+    # ─────────────────────────────────────────────────────────────────────────────
+    # What: the key written with the column's name, and a child reached by two paths whose own children follow both.
+    # Expected SQL: … "owner" IN (SELECT "number" …) OR "backup" IN (SELECT "id" …) for the claims of both shares.
+    # Why: `inspectdb` writes the column's name for a renamed field; a lookup by field name alone fell back to the primary key.
+    # ─────────────────────────────────────────────────────────────────────────────
+    @testset "by the column's name, and by two paths" begin
+      fill()
+      foreach(sql, ("INSERT INTO pormg_dp_car VALUES (1, 27), (27, 1)", "INSERT INTO pormg_dp_part VALUES (60, 27), (61, 1)"))
+      @test DeletePkField.Car.objects.filter("id" => 1).delete()[1] == 2
+      @test column("car") == [27] && column("part") == [61]
+      # Shares: 70 is Prost's by number, 71 is backed up by Prost's key, 72 is Mansell's by number and Senna's by key.
+      foreach(sql, ("INSERT INTO pormg_dp_share VALUES (70, 27, 3), (71, 12, 1), (72, 1, 3)", "INSERT INTO pormg_dp_claim VALUES (80, 70), (81, 71), (82, 72)"))
+      D("Prost").delete()
+      @test column("share") == [72] && column("claim") == [82]
+    end
+
+    # ─────────────────────────────────────────────────────────────────────────────
+    # What: `show_query` names the referenced column and writes nothing.
+    # Expected SQL: DELETE FROM "pormg_dp_result" … "driver" IN (SELECT … "number" …)
+    # Why: the text is what a reader checks before running such a delete.
+    # ─────────────────────────────────────────────────────────────────────────────
     @testset "the statements" begin
       fill()
       texts = [replace(s isa AbstractString ? s : string(s), r"\s+" => " ") for s in D("Prost").delete(show_query = :sql)]
@@ -74,6 +109,8 @@ end
 
     # ─────────────────────────────────────────────────────────────────────────────
     # What: PROTECT refuses the driver the ban names and lets the other one go.
+    # Expected SQL: the check is EXISTS over the ban with "driver" IN (SELECT "number" …); no DELETE runs when it finds one.
+    # Why: it guarded the driver whose key equals the number, and let the banned one be deleted.
     # ─────────────────────────────────────────────────────────────────────────────
     @testset "protect" begin
       fill(); sql("INSERT INTO pormg_dp_ban VALUES (50, 1)")   # Mansell's number
@@ -97,6 +134,13 @@ end
       @test err isa QueryBuildError && occursin("Circular dependency", err.msg)
       @test column("team") == [1, 3]
       @test T(3).delete()[1] == 1 && T(1).delete()[1] == 1
+      # Beside a key to the primary key, whose tree is walked: the rows of the other key are refused and not skipped.
+      sql("INSERT INTO pormg_dp_club VALUES (1, 100, NULL, NULL), (2, 200, 1, NULL), (3, 300, NULL, 100)")
+      @test_throws QueryBuildError DeletePkField.Club.objects.filter("id" => 1).delete()
+      @test column("club") == [1, 2, 3]
+      sql("UPDATE pormg_dp_club SET sponsor = NULL")
+      @test DeletePkField.Club.objects.filter("id" => 1).delete()[1] == 2
+      @test column("club") == [3]
     end
   finally
     delete!(PormG.config, "delete_pk_field")

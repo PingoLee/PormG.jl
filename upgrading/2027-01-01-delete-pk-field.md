@@ -3,7 +3,7 @@
 - **Version**: Unreleased
 - **PormG ref**: `src/querybuilder/deletion.jl` (`_parent_scope`)
 - **Recorded**: 2027-01-01
-- **Severity**: bug fix that changes rows, and **it deleted the wrong ones**. Only a `ForeignKey` or `OneToOneField` whose `pk_field` is not the primary key of the model it points at. **No action expected** for any other model, except to read the last section if you have one.
+- **Severity**: bug fix that changes rows, and **it deleted the wrong ones**. Only a `ForeignKey` or `OneToOneField` whose `pk_field` is not the primary key of the model it points at. **No action expected** for any other model. If you have such a key, read the last section.
 
 ### What changed
 
@@ -24,18 +24,19 @@ M.Driver.objects.filter("surname" => "Prost").delete()
 | `SET_NULL`, `SET_DEFAULT` | wrote Mansell's rows | writes Prost's |
 | `PROTECT`, `RESTRICT` | refused or allowed by Mansell's rows | by Prost's |
 
-Nothing was raised when the database had PormG's own constraints, or none. With `ON DELETE CASCADE` in the database, Prost's rows went as
-well, without being in the returned count.
+For `CASCADE` and `SET_NULL` nothing was raised when the database had PormG's own constraints, or none. With `ON DELETE CASCADE` in the
+database, Prost's rows went as well, without being in the returned count. A `PROTECT` key that looked at the wrong driver could end in the
+database's own `IntegrityError`.
 
-A `CASCADE` key from a table to another column of **itself** is now refused with `QueryBuildError` when the row has children. Delete the
-children first.
+A `CASCADE` key from a table to another column of **itself** is now refused with `QueryBuildError` when the row has children. Clear the
+key first (`update("parent" => nothing)`), or delete the children first.
 
 ### How to find the calls to migrate
 
 List the keys that name a column, and check whether it is the primary key of the model they point at:
 
 ```
-grep -rnE 'pk_field *= *"' --include=*.jl .
+grep -rnE 'pk_field *= *[":]' --include=*.jl .
 ```
 
 ### Migrate your app

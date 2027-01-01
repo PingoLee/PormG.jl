@@ -39,7 +39,7 @@ function define_crossed(mod::Symbol)
 end
 crossed_target(mod::Symbol, key::String) = (define_crossed(mod); Base.invokelatest(_crossed_target, Base.invokelatest(getproperty, Main, mod), key))
 function _crossed_target(m::Module, key::String)
-  PormG.Models.set_models(m, key)
+  PormG.Models.set_models(m; key)
   t = CrossedTarget(m, PormG.config[key].connections)
   drop_crossed(t)
   for table in CROSSED_ORDER; PormG.Migrations.ensure_table!(model(m, table), key; force = true); end

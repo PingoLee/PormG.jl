@@ -48,18 +48,19 @@ _order_term_select(part, instruc::SQLInstruction, group_key::Bool) =
 # and `value_parser(::CBool, ::PormGSQLite)` turns the one into the other.
 _field_read_kind(f::PormGField)::Union{CanonicalType,Nothing} = _stored_read_view(_field_kind(f))
 
-function _record_wildcard_projection_kinds!(instruc::SQLInstruction)
+# Returns whether the projection has a wildcard over a model where a field's column has another name, which `build()` then
+# writes out (`_name_wildcard_columns!`). Asked here because this loop already reads every field's column.
+function _record_wildcard_projection_kinds!(instruc::SQLInstruction)::Bool
   # An EXPLICIT `"*"` counts too, not only an empty projection list. `values("*")` and
   # `values("*", "team__founded")` both put every model column in the result under its own name, and
   # the second spelling is the one PormG's own error message recommends for a joined query ("Tip: Use
   # .values(\"*\", \"joined_model__field_name\")"). Recording only the empty case left that spelling
   # returning a MIX — the joined alias typed, the wildcard columns raw — in one row.
-  isempty(instruc.object.values) || any(_is_wildcard_projection, instruc.object.values) || return nothing
+  isempty(instruc.object.values) || any(_is_wildcard_projection, instruc.object.values) || return false
   # Every output name an EXPLICIT projection already owns — whether or not it recorded a kind. This
-  # runs AFTER `get_select_query`, and this loop claims both a field's name and its `db_column` while
-  # the duplicate-name guard only reserves the star's PHYSICAL columns, so an alias equal to a renamed
-  # field's NAME is legal: `values("*", "moved" => "d")`. The explicit projection is the more specific
-  # answer and wins; the model-derived kinds are only the fallback for names nothing else claimed.
+  # runs AFTER `get_select_query`. An alias equal to a field's name is refused where it is declared
+  # (`_reject_duplicate_projection_names`), and a query assembled by hand did not pass there: the explicit projection is the
+  # more specific answer and wins, and the model-derived kinds are only the fallback for names nothing else claimed.
   #
   # Kinded or not (#648). Guarding only against CLOBBERING a recorded kind (a `get!`) left an
   # untyped alias exposed: `values("*", "price" => Count("id"))`, with `price` a
@@ -74,14 +75,15 @@ function _record_wildcard_projection_kinds!(instruc::SQLInstruction)
     name = _projection_output_name(v)
     name === nothing || push!(claimed, Symbol(name))
   end
+  renamed = false
   for (fname, fmeta) in instruc.object.model.fields
+    renamed |= Models.field_db_column(fmeta, fname) != fname
     kind = _field_read_kind(fmeta)
     kind === nothing && continue
-    for key in unique((Symbol(fname), Symbol(Models.field_db_column(fmeta, fname))))
-      key in claimed || get!(instruc.projection_kinds, key, kind)
-    end
+    key = Symbol(fname)   # the row's key, whatever the column is called (#2080)
+    key in claimed || get!(instruc.projection_kinds, key, kind)
   end
-  return nothing
+  return renamed
 end
 
 # #1099: what one `values()` entry adds to GROUP BY — the rule stated once. `get_select_query` asks it

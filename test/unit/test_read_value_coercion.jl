@@ -483,14 +483,13 @@ end
     @test kinds[:b] == PormG.CDate()
   end
 
-  # `SELECT "Tb".*` returns PHYSICAL column names, so a recorder keyed only on the field name never
-  # coerces a renamed column. Both keys are registered; the read loop only visits the one the row has.
-  @testset "the wildcard branch records the db_column name too" begin
+  # A wildcard row is keyed by the field names (#2080), so a renamed column has one key, its field's.
+  @testset "the wildcard branch records the field names" begin
     for build! in (q -> nothing, q -> q.values("*"))
       kinds = _rvc_kinds(build!)
       @test kinds[:ts] == PormG.CDateTime(true)
-      @test kinds[:moved] == PormG.CDateTime(true)      # the field name…
-      @test kinds[:moved_at] == PormG.CDateTime(true)   # …and the physical one
+      @test kinds[:moved] == PormG.CDateTime(true)
+      @test !haskey(kinds, :moved_at)                   # the column's name is no key of the row
       @test !haskey(kinds, :note)
     end
   end
@@ -505,20 +504,13 @@ end
     @test kinds[:team__founded] == PormG.CDate()
   end
 
-  # The wildcard recorder runs AFTER `get_select_query`, so it must never CLOBBER a kind an explicit
-  # projection already recorded. It claims both a field's name and its `db_column`, while the
-  # duplicate-name guard only reserves the star's PHYSICAL columns — so an alias equal to a renamed
-  # field's NAME is legal, and a plain assignment would overwrite it with the wrong kind.
-  #
-  # Here `moved` is a `DateTimeField(db_column = "moved_at")` and the alias `moved` is bound to `d`,
-  # a `DateField`. Before the `get!`, the star's `CDateTime` won and the SQLite read handed back a
-  # `String` (the DATE text fails open through the timestamp parser) where the pre-#564 code gave a
-  # `Date` — a silent type regression introduced by the wildcard branch itself.
-  @testset "an explicit projection outranks the wildcard's model-derived kind" begin
-    kinds = _rvc_kinds(q -> q.values("*", "moved" => "d"))
-    @test kinds[:moved] == PormG.CDate()          # the alias's own column decides…
-    @test kinds[:moved_at] == PormG.CDateTime(true)  # …and the physical name keeps the field's kind
-    # Without the star, the same alias resolves the same way — which is the invariant that matters.
+  # `moved` is a `DateTimeField(db_column = "moved_at")`. An alias that takes a field's name is refused beside the star, and
+  # one that takes the column's is its own column: the alias `moved_at`, bound to the `DateField` `d`, reads as a date.
+  @testset "an alias beside the wildcard is typed by its own column" begin
+    @test_throws PormG.QueryBuildError _rvc_kinds(q -> q.values("*", "moved" => "d"))
+    kinds = _rvc_kinds(q -> q.values("*", "moved_at" => "d"))
+    @test kinds[:moved_at] == PormG.CDate()
+    @test kinds[:moved] == PormG.CDateTime(true)
     @test _rvc_kinds(q -> q.values("moved" => "d"))[:moved] == PormG.CDate()
   end
 
@@ -974,22 +966,18 @@ end
     end
   end
 
-  # #648: the wildcard fills only names NO explicit projection claimed — typed or not. `cost` is a
-  # `DecimalField(db_column = "cost_eur")`, so the star returns `cost_eur` and the alias `cost` is
-  # legal. Before, the star claimed an alias that recorded no kind of its own as `CDecimal(10, 2)`, and
-  # on SQLite the aliased value — a string, an integer count, a computed double — was run through the
-  # decimal parser, which (unlike the temporal ones) converts a number it is handed. A text alias
-  # records nothing; a computed decimal records its own width-less kind (#1121), never the star's.
+  # #648: the wildcard types its own columns only. `cost` is a `DecimalField(db_column = "cost_eur")`: since #2080 the star
+  # returns `cost`, so the alias `cost_eur` is legal and never takes the field's decimal parser, which converts a number it is
+  # handed. A text alias records nothing; a computed decimal records its own width-less kind (#1121).
   @testset "the wildcard never types an alias it did not project (#648)" begin
     for (alias, own) in (("note", nothing), (PormG.F("amount") * 2, PormG.CDecimal(nothing, nothing)))
-      kinds = _rvc_kinds(q -> q.values("*", "cost" => alias))
-      @test get(kinds, :cost, nothing) == own            # the alias's own kind, never the star's
-      @test kinds[:cost_eur] == PormG.CDecimal(10, 2)    # the star's own column is still typed
+      kinds = _rvc_kinds(q -> q.values("*", "cost_eur" => alias))
+      @test get(kinds, :cost_eur, nothing) == own        # the alias's own kind, never the star's
+      @test kinds[:cost] == PormG.CDecimal(10, 2)        # the star's own column is still typed
     end
-    # With no collision the star still claims both spellings of the renamed field.
     kinds = _rvc_kinds(q -> q.values("*"))
     @test kinds[:cost] == PormG.CDecimal(10, 2)
-    @test kinds[:cost_eur] == PormG.CDecimal(10, 2)
+    @test !haskey(kinds, :cost_eur)
   end
 
   # ───────────────────────────────────────────────────────────────────────────

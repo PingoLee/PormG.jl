@@ -285,9 +285,8 @@ function _load_relation!(rows::Vector{PormGRow}, source::PrefetchSource)
   keys_of = Any[]
   for row in rows
     data = getfield(row, :_data)
-    found, key = _row_field_value(data, source.owner, field)
-    found || throw(_missing_owner_key(source.owner, source.accessor, field))
-    push!(keys_of, key)
+    haskey(data, Symbol(field)) || throw(_missing_owner_key(source.owner, source.accessor, field))
+    push!(keys_of, data[Symbol(field)])
   end
   groups = Dict{Any,Vector{Dict{Symbol,Any}}}()
   wanted = Any[]
@@ -420,8 +419,8 @@ end
 # Whether the row still holds the key its rows were loaded for: a unique column a foreign key references can be assigned
 # (`driver.number = 28`), and the accessor then answers for the new value.
 function _loaded_key_holds(entry::LoadedRelation)::Bool
-  found, key = _row_field_value(entry.owner, entry.source.owner, _prefetch_owner_field(entry.source))
-  return found && isequal(key, something(entry.key))
+  field = Symbol(_prefetch_owner_field(entry.source))
+  return haskey(entry.owner, field) && isequal(entry.owner[field], something(entry.key))
 end
 
 # The loaded rows that answer for `q`, or `nothing` when only the database can: they were dropped by a write, or `q` is

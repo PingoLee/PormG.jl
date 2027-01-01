@@ -632,7 +632,7 @@ end
     ("no parent key", () -> PF.Driver.objects.values("surname").prefetch_related("results").list(), QueryBuildError, ("needs driverid", "Add \"driverid\" to values(...)")),
     ("no parent key, no rows", () -> PF.Driver.objects.filter("surname" => "Nobody").values("surname").prefetch_related("results").list(), QueryBuildError, ("needs driverid",)),
     ("no parent key, first()", () -> PF.Driver.objects.values("surname").prefetch_related("sponsors").first(), QueryBuildError, ("needs driverid",)),
-    ("a key the row cannot tell from another field", () -> PF.Crossed.objects.values("id", "code").prefetch_related("kids").list(), QueryBuildError, ("does not say which of the two",)),
+    ("no parent key, and another field's column of its name", () -> PF.Crossed.objects.values("id").prefetch_related("kids").list(), QueryBuildError, ("Add \"code\" to values(...)",)),
     ("an alias that hides the accessor", () -> PF.Driver.objects.values("driverid", "results" => _QB2045.Count("results__resultid")).prefetch_related("results").list(), QueryBuildError, ("another alias",)),
     ("a key the database answers with another value than it was asked for", () -> PF.Driver.objects.values("driverid" => _QB2045.Cast("driverid", "text")).prefetch_related("results").list(), QueryBuildError, ("a pf_driver key that differs",)),
     ("list(T)", () -> PF.Driver.objects.prefetch_related("results").list(@NamedTuple{surname::String}), QueryBuildError, ("list(T) cannot hold", "list()")),
@@ -645,7 +645,7 @@ end
   )
   err, sent = _count2045(() -> _pf_err(f))
   @test err isa type
-  @test length(sent) == (startswith(why, "a key the row cannot tell") ? 1 : startswith(why, "a key the database") ? 2 : 0)   # seen on the rows
+  @test length(sent) == (startswith(why, "a key the database") ? 2 : 0)   # seen on the rows
   for fragment in fragments
     @test occursin(fragment, _pf_msg(err))
   end

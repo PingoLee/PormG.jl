@@ -162,7 +162,7 @@ end
 
   @test [r[:car] for r in senna.plates.all().list()] == ["MP4/4"]
 
-  # Wildcard read: the key arrives as `circuit_pk`. Projected read: as `ref`.
+  # `ref` is the field and `circuit_pk` its column: both reads are keyed by `ref` (#2080).
   for row in (Rev2045SL.Circuit.objects.filter("name" => "Monaco").first(),
               Rev2045SL.Circuit.objects.filter("name" => "Monaco").values("ref").first())
     @test sort([r[:year] for r in row.races.all().list()]) == [1988, 1989]
@@ -171,10 +171,9 @@ end
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Reverse accessor: names that could be read as another field's (#2045)
-# `pk_field` may hold the parent's column name (what `inspectdb` writes for a renamed key). A row read with no `values`
-# holds physical names, so on a model where one field's name is another's column, reading by the field's name returned the
-# other field's value, and the rows of another parent with it. Where both names cross, the row cannot say which value is
-# the key, and the accessor refuses instead. A key that is a relation is followed to the text it ends in.
+# `pk_field` may hold the parent's column name (what `inspectdb` writes for a renamed key). On a model where one field's name
+# is another's column, a row read with no `values` held the other field's value under the key's name, and gave the rows of
+# another parent. Every row is keyed by the field names now (#2080). A key that is a relation is followed to the text it ends in.
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "a key is never read off another field (#2045)" begin
   SL = Rev2045SL
@@ -198,16 +197,14 @@ end
   err = _rv_err(() -> SL.Pit.objects.values("name").first().stops)
   @test err isa QueryBuildError && occursin("Add \"id\" to values(...)", _rv_msg(err))      # the field, not the column
 
-  wild = Dict(r[:pk_code] => [k.id for k in r.kids.all().list()] for r in SL.Crossed.objects.list())
-  @test wild == Dict(1 => [10], 2 => [20])
-  # Projected, `code` is the field, but the row looks the same as the wildcard's `code` column. Without it the answer
-  # is the same: adding it would not help, so the message does not say to.
-  for projected in ("code", "legacy")
-    err = _rv_err(() -> SL.Crossed.objects.values(projected).first().kids)
-    @test err isa QueryBuildError && occursin("does not say which of the two", _rv_msg(err))
+  # One field named as the other's column: since #2080 the row is keyed by the field in every read, so the key is never in doubt.
+  for read in (q -> q, q -> q.values("*"), q -> q.values("code"))
+    @test Dict(r[:code] => [k.id for k in r.kids.all().list()] for r in read(SL.Crossed.objects).list()) == Dict(1 => [10], 2 => [20])
   end
-  for row in (SL.Swapped.objects.first(), SL.Swapped.objects.values("a").first())
-    @test _rv_err(() -> row.heirs) isa QueryBuildError
+  err = _rv_err(() -> SL.Crossed.objects.values("legacy").first().kids)
+  @test err isa QueryBuildError && occursin("Add \"code\" to values(...)", _rv_msg(err))
+  for read in (q -> q, q -> q.values("a"))
+    @test Dict(r[:a] => [h.id for h in r.heirs.all().list()] for r in read(SL.Swapped.objects).list()) == Dict(1 => [10], 2 => [20])
   end
 end
 

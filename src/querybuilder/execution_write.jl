@@ -157,7 +157,8 @@ function _returned_columns(model::PormGModel, connection, table::Union{Nothing,S
 end
 
 # A row a write FINDS rather than writes (get_or_create's hit, the winner of a lost race) is a read, and
-# keeps what a read returns: every column the table has (`SELECT *`, as `get()` sends). The one place a
+# keeps what a read returns: every column the table has (`SELECT *`, as `get()` sends), or the model's fields where a
+# field's column has another name (#2080, `_wildcard_sql`). The one place a
 # write path builds that read names it with this constant, so a `*` anywhere else in this file is a
 # write that reverted #1490 (`test/unit/test_write_returning_columns.jl` scans for it).
 const _FOUND_ROW_HEAD = "SELECT *"
@@ -884,11 +885,12 @@ function _get_or_create(objct::SQLObject; target_fields::Vector{String}, show_qu
     # `readback` reads the row this call just inserted, as every write's read-back does: the declared
     # columns (#1490), so a miss carries the same fields on every engine as PostgreSQL's `RETURNING`.
     # A hit, and the winner of a lost race, is a row the call found, and reads as any read does: every
-    # column the table has, through the lookup, or through `SELECT *` where the re-read must lock.
+    # column the table has, through the lookup, or through `SELECT *` where the re-read must lock (the model's fields, for
+    # a model that renames a column: #2080).
     fetch_by_target = (; lock::Bool = false, readback::Bool = false) -> begin
       lock || readback || return _get_or_create_lookup(model, target_fields, target_values).first()
       table = safe_table_identifier(Models.model_table_name(model), connection)
-      head = readback ? "SELECT $(_returned_columns(model, connection, table))" : _FOUND_ROW_HEAD
+      head = readback || _renames_a_column(model) ? "SELECT $(_returned_columns(model, connection, table))" : _FOUND_ROW_HEAD
       # #1599 layer 6: decoded as it is read, into the rows `_row_to_field_keyed_dict` built (`sized`). Through
       # `Tables.rowtable` the row type was decided at run time, and the trimmed `get_or_create` stopped there.
       sql, params = _select_by_target(head, real_obj, model, target_fields, table, connection; lock = lock)

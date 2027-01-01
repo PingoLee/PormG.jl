@@ -434,3 +434,59 @@ end
         M.Db_column_scratch.objects.delete(allow_delete_all=true)
     end
 end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# db_column: fields and columns that trade names (#2080)
+# What: a row read without values() is keyed by the field's name, so save(), delete() and a link made from it write that row.
+# Expected SQL: SELECT "Tb"."number" as "id", "Tb"."id" as "number", …; UPDATE … WHERE "Tb"."number" = the row's own key.
+# Why: `SELECT *` keyed it by the column's name: `row.id` was the other driver's key, and both writes changed that driver, with no
+#   error. Checked on a database because the names come back from the driver. Each table is made here and dropped here.
+# ─────────────────────────────────────────────────────────────────────────────
+module CrossedNames2080
+import PormG.Models
+Driver = Models.Model("pormg_crossed_driver", id = Models.IDField(generated = false, db_column = "number"), number = Models.BigIntegerField(unique = true, db_column = "id"),
+  surname = Models.CharField(max_length = 20, db_column = "born"), born = Models.DateField(null = true, db_column = "surname"),
+  races = Models.ManyToManyField("Race", through = "Entry", source_field = "driver", target_field = "race", related_name = "drivers"))
+Race = Models.Model("pormg_crossed_race", id = Models.IDField(generated = false, db_column = "year"), year = Models.BigIntegerField(unique = true, db_column = "id"))
+Entry = Models.Model("pormg_crossed_entry", id = Models.IDField(), driver = Models.ForeignKey(Driver, related_name = "entries", on_delete = "CASCADE", db_column = "race"),
+  race = Models.ForeignKey(Race, related_name = "entries", on_delete = "CASCADE", db_column = "driver"))
+Models.@models Driver Race Entry
+end
+
+@testset "db_column: fields and columns that trade names (#2080)" begin
+    X = CrossedNames2080
+    PormG.Models.set_models(X, PORMG_DB_FOLDER)
+    pool = PormG.config[PORMG_DB_FOLDER].connections
+    drop() = foreach(t -> PormG.ConnectionPool.fetch(pool, "DROP TABLE IF EXISTS pormg_crossed_$t"), ("entry", "race", "driver"))
+    drop()
+    try
+        foreach(m -> PormG.Migrations.ensure_table!(m, PORMG_DB_FOLDER; force = true), (X.Driver, X.Race, X.Entry))
+        for (id, number, surname, born) in ((1, 2, "Senna", Date(1960, 3, 21)), (2, 1, "Prost", missing))
+            X.Driver.objects.create("id" => id, "number" => number, "surname" => surname, "born" => born)
+            X.Race.objects.create("id" => id, "year" => number)
+        end
+        drivers() = [(r.id, r.number, r.surname) for r in X.Driver.objects.order_by("id").values("id", "number", "surname").list()]
+        senna() = X.Driver.objects.get("surname" => "Senna")
+
+        row = senna()
+        @test (row.id, row.number, row.surname, row.born) == (1, 2, "Senna", Date(1960, 3, 21))
+        @test DataFrame(X.Driver.objects.order_by("id")).id == [1, 2]
+        @test isequal(X.Driver.objects.order_by("id").list(:dict)[2], Dict(:id => 2, :number => 1, :surname => "Prost", :born => missing))
+
+        row.surname = "Ayrton"
+        row.save()
+        @test drivers() == [(1, 2, "Ayrton"), (2, 1, "Prost")]
+        found, made = X.Driver.objects.get_or_create("number" => 2, defaults = ["id" => 9, "surname" => "x"])
+        @test !made && found.id == 1
+
+        found.races.add(X.Race.objects.get("id" => 2))
+        @test [(e.driver, e.race) for e in X.Entry.objects.list()] == [(1, 2)]
+        @test [d.id for d in X.Race.objects.prefetch_related("drivers").get("id" => 2).drivers.all().list()] == [1]
+
+        X.Driver.objects.get("surname" => "Ayrton").delete()
+        @test drivers() == [(2, 1, "Prost")]
+        @test X.Entry.objects.count() == 0
+    finally
+        drop()
+    end
+end

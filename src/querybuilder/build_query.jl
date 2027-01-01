@@ -284,7 +284,7 @@ function build(object::SQLObjectQuery;   # #1698: the body stores it in `Instruc
       with_bucket(instruct, :select) do
         with_scope(() -> get_select_query(object.values, instruct), instruct; phase = :group, introducer = :projection)
       end
-      _record_wildcard_projection_kinds!(instruct)
+      renamed_wildcard = _record_wildcard_projection_kinds!(instruct)
 
       with_bucket(instruct, :where) do
         with_scope(() -> get_filter_query(object, instruct), instruct; phase = :row, label = "a filter", introducer = :filter)
@@ -388,6 +388,8 @@ function build(object::SQLObjectQuery;   # #1698: the body stores it in `Instruc
 
         build_row_join_sql_text(instruct)
       end
+
+      renamed_wildcard && _name_wildcard_columns!(instruct, connection)   # #2080: after every reader of the select list
 
       _check_aggregate_fanout(instruct)      # #74: refuse silently-inflated aggregates over to-many joins
       _check_grouped_correlation(instruct)   # #194: refuse a correlated projection on an ungrouped column

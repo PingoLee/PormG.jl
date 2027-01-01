@@ -774,7 +774,7 @@ function fill!(t::Target, tables::Tables)
     run_sql(t, "INSERT INTO $(table_name(t, table)) ($(join(sql, ", "))) VALUES $rows")
   end
 end
-# Named and not left out: a row read with no `values()` is keyed by the database's column names, which are not the fields' here.
+# Named, so that what is stored is read the same way whatever a row with no `values()` holds (`families/crossed_names.jl` checks those).
 every_column(h, table) = h.values([String(c[1]) for c in COLUMNS[table]]...)
 "Every table as the database holds it, its rows by key."
 function stored(t::Target)

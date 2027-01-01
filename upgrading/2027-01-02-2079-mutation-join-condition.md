@@ -27,7 +27,7 @@ included; `cjoin_on` with no `join_type`, which is always `INNER`; and `on(path,
 model's key does not count as stated.
 
 Two cases are **not** refused, and can still take other rows when a key becomes nullable: a filter that accepts a row with nothing
-attached (a `Qor` arm or `__@isnull => true` over a forward key; `Coalesce(...)`, `Case(...)` or `NotExists(...)` over any relation), and an `on(...)` inside a subquery of the filter.
+attached (a `Qor` arm or `__@isnull => true` over a forward key; `Coalesce(...)`, `Case(...)`, `NotExists(...)` or `__@nin` with a query that returns no rows, over any relation), and an `on(...)` inside a subquery of the filter.
 State `join_type` on the first, and put the condition in the subquery's `filter(...)` on the second.
 
 One error changes its type. An `update()` that sets a column **from** the joined row, with such a condition, raised `QueryBuildError` and

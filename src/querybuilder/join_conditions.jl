@@ -612,7 +612,9 @@ _keeps_matches_only(type::Union{Nothing,String})::Bool = type == "INNER" || type
   inner = "\e[4m\e[32mjoin_type = \"INNER\"\e[0m on that join, to change only the rows with a match"
   advice = isempty(columns) ? "State $(inner). Or read that row in a filter, on \e[4m\e[32m\"$(path)__<column>\"\e[0m" :
     "Put the condition in the filter: \e[4m\e[32m.filter($(join(("\"$(c)\" => value" for c in columns), ", ")))\e[0m. Or state $(inner)"
-  why = stated === nothing && api == "cjoin" ?
+  why = _keeps_matches_only(cfg.link_type) ?
+    "No filter reads that row, and another path to the same join states a type that keeps every row" :
+    stated === nothing && api == "cjoin" ?
     "No filter reads that row and the query states no join type, so the rows changed would depend on a default the call does not show" :
     stated === nothing ?
     "No filter reads that row and the query states no join type, so the rows changed would depend on whether the key can be NULL" :

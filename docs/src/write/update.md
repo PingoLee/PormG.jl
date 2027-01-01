@@ -301,7 +301,7 @@ reads the base row, not the driver. A `SET` that reads the joined row is not a f
 
 !!! warning "Two cases the refusal does not cover"
     - **A filter that accepts a row with nothing attached.** An arm of a `Qor` and `__@isnull => true` over a forward key, and
-      `Coalesce(...)`, `Case(...)` or `NotExists(...)` over any relation, keep such a row only when the join does, and with no
+      `Coalesce(...)`, `Case(...)`, `NotExists(...)` or `__@nin` with a query that returns no rows over any relation, keep such a row only when the join does, and with no
       `join_type` that still comes from the key. So does a `Qor` in the `on` of a `cjoin_on`. State `join_type = "LEFT"` or
       `"INNER"` beside such a filter.
     - **A condition inside a subquery of the filter**, as in `filter("id__@in" => M.Qualifying.objects.on("driverid", …))`. Put it in

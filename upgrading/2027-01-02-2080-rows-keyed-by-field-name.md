@@ -27,13 +27,17 @@ accessor, `prefetch_related()` and the existing row of `get_or_create()` all fol
 many-to-many `add(row)` linked that one. They now write the row that was read. If a model of yours has such a pair, check the rows your
 code saved or deleted this way.
 
-Four more differences, for these models only:
+Five more differences, for these models only:
 
 - **A column the model does not declare leaves the row.** `SELECT *` returned every column of the table. Declare the field to read it.
 - The columns come in the order the model declares its fields, where they came in the table's order. `DataFrame(query)` shows it.
 - `values("*", "id")` and `values("*", "note" => x)` are refused when `id` and `note` are fields of the model, as on any other model:
   the wildcard has them now. If you added `"id"` beside `"*"` to get the key, remove it. `values("*", "obs" => x)`, where
   `obs` is only a column's name, is now accepted.
+- **`values("*", "n" => Count(…))` groups by the model's key**, and by every field in a model with no key. It grouped by the table's first
+  column, so a table whose first column is not its key added several rows into one, and its counts change now. The opposite can happen
+  in a model that does not declare its table's key: two rows that differ only in that column become one. PostgreSQL refuses the
+  query when the model's key is not the table's `PRIMARY KEY`; name the fields in `values(...)` there.
 - A reverse accessor and `prefetch_related()` answer on a row whose names cross, which raised `QueryBuildError`.
 
 ### How to find the calls to migrate

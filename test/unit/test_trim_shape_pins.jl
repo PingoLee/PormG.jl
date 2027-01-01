@@ -6337,7 +6337,7 @@ else
     # The field's formatter is called through the value walk (wall 2), never through its `Function` slot on the
     # untyped cell; the walk makes no dynamic call (its open arm is an `invoke`).
     QB = PormG.QueryBuilder
-    @test occursin("_depuration_format_at(model.fields[field].formatter, _written_value(model.fields[field], nothing, value))", body) && !occursin(".formatter(value)", body)
+    @test occursin("_depuration_format_at(Models.value_field(model.fields[field]).formatter, _written_value(model.fields[field], nothing, value))", body) && !occursin(".formatter(value)", body)
     @test _dynamic_calls(QB._depuration_format_at, (Any, Any)) == String[]
     # The refusals it raises take the cell unspecialized (wall 3). The pass's keyword body makes no dynamic call, and
     # neither do the two checks it hands a failing cell to, followed down: the expression refusal (its type name and

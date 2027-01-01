@@ -2924,9 +2924,9 @@ function key_end_field(field::AnyField, scope::Union{Nothing,Module} = nothing):
     target = to isa ModelType ? to : (to isa AbstractString && scope !== nothing) ? _resolve_target_model(to, scope) : nothing
     target isa ModelType || return nothing
     pk = field.pk_field
-    named = pk === nothing ? _single_primary_key(target) : String(pk)
-    named === nothing && return nothing
-    name = referenced_field_name(target, named)
+    wanted = pk === nothing ? _single_primary_key(target) : String(pk)
+    wanted === nothing && return nothing
+    name = referenced_field_name(target, wanted)
     name === nothing && return nothing
     field = target.fields[name]
     target._module isa Module && (scope = target._module)

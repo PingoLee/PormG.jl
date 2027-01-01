@@ -1271,13 +1271,18 @@ function handle_on_delete!(collector::DeletionCollector, field_name::Union{Strin
     end
 
     # Add field update to set field to default value
-    if !haskey(collector.field_updates, (field_name |> string, default_value))
-      collector.field_updates[(field_name |> string, default_value)] = Dict{PormGModel, Vector{Dict{Symbol, Union{String, SQLObjectHandler}}}}()
-    end    
-    
-    # Add to field updates using _query object like CASCADE — one entry per cascade path.
-    _push_field_update!(collector, (field_name |> string, default_value), related_model, keys, field_name)
+    _set_key_default!(collector, default_value, related_model, keys, field_name)
   end
+end
+# The bucket of one default, built where its type is known: a number, or the text of a key to a column of another type (#2081).
+function _set_key_default!(collector::DeletionCollector, default_value::Union{Int64, String}, related_model::PormGModel,
+  keys::Dict{Symbol, Union{String, SQLObjectHandler}}, field_name::Union{String, Symbol})
+  bucket = (string(field_name), default_value)
+  haskey(collector.field_updates, bucket) ||
+    (collector.field_updates[bucket] = Dict{PormGModel, Vector{Dict{Symbol, Union{String, SQLObjectHandler}}}}())
+  # Add to field updates using _query object like CASCADE — one entry per cascade path.
+  _push_field_update!(collector, bucket, related_model, keys, field_name)
+  return nothing
 end
 
 """
@@ -1710,8 +1715,11 @@ end
 function _key_default_sql(field::Models.AnyField, @nospecialize(value), connection)::String
   referenced = Models.value_field(field)
   formatted = Models.apply_formatter(_field_formatter(referenced), value)
-  return referenced === field ? _value_sql(formatted) : Dialect._format_default_sql_value(formatted, connection)
+  referenced === field && return _value_sql(formatted)
+  formatted isa String && return Dialect._format_default_sql_value(formatted, connection)
+  return _key_default_sql_other(formatted, connection)
 end
+@noinline _key_default_sql_other(@nospecialize(x), @nospecialize(connection))::String = Dialect._format_default_sql_value(x, connection)
 function update_field(connection::_SQLEngine, model::PormGModel, field::String, value::Any, keys::Vector{Dict{Symbol, Union{String, SQLObjectHandler}}}, show_query::Symbol, @nospecialize(conn))
   # Update field values using query object like CASCADE
   @pormg_debug false

@@ -3,7 +3,7 @@
 - **Version**: Unreleased
 - **PormG ref**: `src/querybuilder/join_conditions.jl` (`_check_link_join_type`)
 - **Recorded**: 2027-01-01
-- **Severity**: behavior change, a new refusal. Only a `cjoin` with both `field =` and `join_type =`, when the two disagree.
+- **Severity**: behavior change, a new refusal. Only a `cjoin` with both `field =` and `join_type =`, when the two disagree or `join_type` is not one of `"INNER"`, `"LEFT"`, `"RIGHT"` and `"FULL"`.
 
 ### What changed
 
@@ -16,8 +16,17 @@ link = Models.ForeignKey(M.Driver, pk_field = "driverid", null = true)
 M.Result.objects.cjoin("number" => "Driver"; field = link, join_type = "INNER")
 ```
 
-A `join_type` that is not a join type at all (`"CROSS"`) is refused there too. With no `join_type`, or one equal to the field's type,
-nothing changes.
+The likeliest case is the other way round. `ForeignKey` has `null = false` unless you say otherwise, so its link is an `INNER` join, also
+beside `join_type = "LEFT"`, which is the default of a `cjoin` without `field`:
+
+```julia
+link = Models.ForeignKey(M.Driver, pk_field = "driverid")
+# before: an INNER JOIN, without the results that have no such driver    now: QueryBuildError naming "LEFT" and "INNER"
+M.Result.objects.cjoin("number" => "Driver"; field = link, join_type = "LEFT")
+```
+
+A `join_type` that is not one of the four words is refused there too, as it already was without `field`: `"CROSS"`, and also
+`"LEFT OUTER"` and `"LEFT JOIN"`. Write `"LEFT"`. With no `join_type`, or one equal to the field's type, nothing changes.
 
 ### How to find the calls to migrate
 

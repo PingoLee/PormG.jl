@@ -279,8 +279,9 @@ What the shared join is when the paths ask for different things, in a query that
 
 - **conditions** declared on any of the paths all hold, combined with `AND`
 - **a join type** stated on one of them is the join's type: `on(…; join_type = …)`, `cjoin(…; join_type = …)`, or the `how` of the
-  field given to `cjoin(…; field = …)`, which a `join_type` beside it must agree with. Two different stated types raise `QueryBuildError`, which
-  names both paths. The `how` of a model's own `ForeignKey` is not a stated type here
+  field given to `cjoin(…; field = …)`. Two different stated types raise `QueryBuildError`, which names both paths. A `join_type` beside
+  a `field` is only checked against the field: to state the type of a shared join there, write it as the field's `how`. The `how` of a
+  model's own `ForeignKey` is not a stated type here
 - **a stated `LEFT`** is also the type of the joins after it. `on("results", join_type = "LEFT")` with `races__name` keeps
   a driver who has no result, as it does with `results__raceid__name`
 - **with no stated type**, the join is `INNER` when one of the paths asks for `INNER`, which a many-to-many always does. This

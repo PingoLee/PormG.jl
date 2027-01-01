@@ -1475,7 +1475,7 @@ function _cjoin(
       "cjoin's `field` names no target model: the $(_field_kind_name(field)) passed has none. Pass the relation " *
       "that names it, Models.ForeignKey(<Model>, pk_field = \"<target column>\")."))
     foreign_model = _relation_target(q.model, field_to)   # a model as is; a name through the declared models
-    join_type === nothing || _check_link_join_type(main_join.first, field, join_type)
+    (join_type === nothing || isempty(join_type)) || _check_link_join_type(main_join.first, field, join_type)
   end
 
   # #977: the conditions are STORED as written and bound onto the path at build
@@ -1509,7 +1509,7 @@ end
 
 # The field given to `cjoin(field = …)` sets the join's type: its `how`, and without one LEFT for `null = true` and INNER
 # otherwise (`_hop_join_type`). A `join_type` beside it was ignored with no error, so one that says something else is refused.
-# A field with no `how` is no relation, and the hop refuses it.
+# Any other field is not one of PormG's relations, and the hop decides about it.
 function _check_link_join_type(path::String, @nospecialize(field::PormGField), join_type::String)::Nothing
   field isa Models.sRelationalColumn || return nothing
   asked, set = _normalize_join_type(join_type), _hop_join_type(field, nothing, nothing, nothing)

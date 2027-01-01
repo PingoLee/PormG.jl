@@ -50,6 +50,7 @@ end
     for other in setdiff(("INNER", "LEFT", "RIGHT", "FULL"), (type,))
       message = _refusal_cjt(() -> _cjoin_cjt(_link_cjt(; kw...); join_type = other))
       @test occursin("join_type = \"$other\"", message) && occursin("whose join type is \"$type\"", message)
+      @test occursin(haskey(kw, :how) ? "the field has how = \"$(kw.how)\"" : "the field has no how and null = $(kw.null)", message)
     end
   end
 
@@ -61,6 +62,10 @@ end
     q = _CJT.Result.objects
     _refusal_cjt(() -> q.cjoin("number" => "Driver"; field = _link_cjt(null = true), join_type = "INNER", warn = false))
     @test _join_cjt(q.cjoin("number" => "Driver"; field = _link_cjt(null = true, how = "INNER"), warn = false)) == "INNER"
+    # A one-to-one link has the same rule, and an empty `join_type` says nothing.
+    one = Models.OneToOneField(_CJT.Driver; pk_field = "driverid", null = true)
+    @test occursin("whose join type is \"LEFT\"", _refusal_cjt(() -> _cjoin_cjt(one; join_type = "INNER")))
+    @test _join_cjt(_cjoin_cjt(one; join_type = "LEFT")) == _join_cjt(_cjoin_cjt(one; join_type = "")) == "LEFT"
     # Without `field`, `join_type` sets the type, as before.
     @test [_join_cjt(_CJT.Result.objects.cjoin("number" => "Driver"; join_type = t, warn = false)) for t in ("INNER", "LEFT", nothing)] == ["INNER", "LEFT", "LEFT"]
     # A later `on()` still has the last word.

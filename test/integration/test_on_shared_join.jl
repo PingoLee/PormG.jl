@@ -74,6 +74,39 @@ const _OJ_MODELS = OnShapes2067.define(:OnSharedJoin2067, PORMG_DB_FOLDER)
             end
             @test ran >= 12 && telling >= 6
         end
+
+        # ─────────────────────────────────────────────────────────────────────────
+        # The same without an `on()`: two paths over one nullable key, `testdays` (LEFT) and `tests` (INNER)
+        # The join is INNER whichever came first. Senna and Prost each have one test day with a race.
+        # ─────────────────────────────────────────────────────────────────────────
+        @testset "without on()" begin
+            a, b = "testdays__race__circuit__name", "tests__circuit__name"
+            for columns in (("surname", a, b), (b, a, "surname"))
+                q = Driver.objects.values(columns...)
+                @test sort!([r.surname for r in q.list()]) == ["Prost", "Senna"]
+                @test q.count() == 2
+            end
+            rng = MersenneTwister(33)   # chosen so that several of these queries would show the first path deciding
+            ran = telling = 0
+            for _ in 1:30
+                q = OnShapes2067.random_query(rng; on = false)
+                q.extra !== nothing && q.extra[1] === :outer_ref && continue
+                got = map((1:length(q.values), length(q.values):-1:1)) do order
+                    try
+                        OnShapes2067.rows_of(q, OnShapes2067.build(_OJ_MODELS, q, order).list())
+                    catch e
+                        e isa PormG.PormGError || rethrow()
+                        :refused
+                    end
+                end
+                @test got[1] == got[2]
+                got[1] === :refused && continue
+                ran += 1
+                telling += OnShapes2067.depends_on_the_rule(q)
+                @test got[1] == OnShapes2067.expected(q)
+            end
+            @test ran >= 10 && telling >= 3
+        end
     finally
         drop_scratch_tables!(pool, OnShapes2067.TABLES...)
     end

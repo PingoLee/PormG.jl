@@ -488,8 +488,9 @@ PormG selects join types based on your model's field definitions:
 | Nullable ForeignKey (`null=true`) | `LEFT JOIN` |
 | Reverse relation (another model's ForeignKey to this one) | `INNER JOIN` over a non-nullable key, `LEFT JOIN` over a nullable one |
 | ManyToMany relation | `INNER JOIN` (both the link table and the related table) |
+| Two paths that read one join (a ManyToMany and the reverse key of its link table) | `INNER JOIN` when one of them asks for it, in any column order ([more](custom_joins.md#When-two-paths-share-a-join)) |
 | A reverse or ManyToMany relation a `Qor` arm or `__@isnull => true` reads | `LEFT JOIN`, and every hop after it on the path |
-| Custom join via `.cjoin()` | `LEFT JOIN` by default (configurable) |
+| Custom join via `.cjoin()` | `LEFT JOIN` by default (configurable); with `field =`, the field's own type |
 | Override via `.on()` | Configurable: `"INNER"`, `"LEFT"`, etc. |
 
 The join direction is always inferred from the relation path. For custom join behavior, see [Custom Joins](custom_joins.md).

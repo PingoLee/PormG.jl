@@ -17,7 +17,7 @@ using PormG
 using Random
 import PormG: QueryBuildError
 using PormG.QueryBuilder: F, Qor, Case, When, Exists, OuterRef, Joined
-using PormG.Functions: Count, RowNumber, WindowOver
+using PormG.Functions: Count, RowNumber, Sum, WindowOver
 import PormG.Models
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 isdefined(Main, :OnShapes2067) || include(joinpath(@__DIR__, "helper_on_shapes_2067.jl"))
@@ -157,15 +157,175 @@ _sql_os(s) = replace(s, r"\s+" => " ", '`' => '"', r"\$\d+" => "?")
   end
 
   # ─────────────────────────────────────────────────────────────────────────
-  # An `on()` changes nothing on a path that starts at a CTE
+  # A path that starts at a CTE: the same rows in both column orders, and an `on()` elsewhere changes nothing
+  # Senna entered 3 races and has one test day with a race, Prost 2 and one: 5 rows. The order that reached `testdays` first
+  # gave 9, Senna's test day without a race and Mansell's with them.
   # ─────────────────────────────────────────────────────────────────────────
   @testset "a CTE's own paths" begin
     entries = OS.Result.objects.values("rid" => "id", "drv" => "driver")
-    q(h) = h.with("w" => entries, join_field = "id" => "drv", join_type = "INNER").
-      values("surname", "w__drv__testdays__race__name", "w__drv__tests__circuit__name")
-    plain = _rows_os(q(OS.Driver.objects), "surname", "w__drv__tests__circuit__name")
-    @test length(plain) == 9
-    @test _rows_os(q(OS.Driver.objects.on("license", join_type = "LEFT")), "surname", "w__drv__tests__circuit__name") == plain
+    a, b = "w__drv__testdays__race__name", "w__drv__tests__circuit__name"
+    want = [fill(("Prost", "Suzuka"), 2); fill(("Senna", "Suzuka"), 3)]
+    for h in (() -> OS.Driver.objects, () -> OS.Driver.objects.on("license", join_type = "LEFT")), columns in ((a, b), (b, a))
+      q = h().with("w" => entries, join_field = "id" => "drv", join_type = "INNER").values("surname", columns...)
+      @test _rows_os(q, "surname", b) == want
+    end
+    # A filter that must see a driver with no test day still does (#1367), on a path `values()` already joined. Nobody (4) has
+    # one result here and no test day. Before, the order that reached `tests` first returned no row.
+    OS.Result.objects.create("id" => 7, "driver" => 4, "race" => 1, "team" => 1, "position" => 9)
+    w(columns...) = OS.Driver.objects.with("w" => entries, join_field = "id" => "drv", join_type = "INNER").values("surname", columns...)
+    unmatched = [("Mansell",); ("Nobody",); fill(("Senna",), 3)]
+    for columns in ((a, b), (b, a), (b,)), leaf in ("w__drv__tests__name", columns == (b,) ? b : a)
+      leaf == "w__drv__tests__name" && (columns = (columns..., leaf))
+      @test _rows_os(w(columns...).filter("$(leaf)__@isnull" => true), "surname") == unmatched
+    end
+    for columns in ((a, "w__drv__tests__name"), ("w__drv__tests__name", a))
+      @test ("Nobody",) in _rows_os(w(columns...).filter(Qor("w__drv__tests__name" => "Japan", "id" => 4)), "surname")
+    end
+    _refill_os()
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # The same rule without an `on()`: INNER when one of the two paths asks for it
+  # `testdays` is a reverse key over a nullable column, so it is LEFT; `tests`, the many-to-many through the same table, is
+  # INNER. The path that came first decided, and a driver with no test day came and went with the order of the columns.
+  # Expected SQL: both joins `INNER JOIN`, in every order; `testdays` alone stays `LEFT JOIN`.
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "$engine: without on(), the join type" for (engine, m) in _OS_ENGINES
+    joins(columns...) = [String(x[1]) for x in eachmatch(r"(INNER|LEFT) JOIN", _sql_os(m.Driver.objects.values(columns...).list(show_query = :sql)))]
+    @test joins("surname", "testdays__laps") == ["LEFT"]
+    @test joins("testdays__laps", "tests__name") == joins("tests__name", "testdays__laps") == ["INNER", "INNER"]
+    @test joins("testdays__race__name", "tests__name") == joins("tests__name", "testdays__race__name") == ["INNER", "INNER"]
+    # the hop after the shared ones takes its type from its own path
+    @test joins("testdays__race__name", "tests__circuit__name") == joins("tests__circuit__name", "testdays__race__name") == fill("INNER", 3)
+    # A filter that must see a driver with no test day still makes the joins LEFT (#1367).
+    filtered(f) = [String(x[1]) for x in eachmatch(r"(INNER|LEFT) JOIN", _sql_os(m.Driver.objects.values("testdays__laps", "tests__name").filter(f).list(show_query = :sql)))]
+    @test filtered("testdays__laps__@isnull" => true) == filtered("tests__name__@isnull" => true) == ["LEFT", "LEFT"]
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # The rows of it, counted by hand: Senna and Prost each have one test day with a race
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "without on(), the rows" begin
+    a, b = "testdays__race__circuit__name", "tests__circuit__name"
+    for columns in (("surname", a, b), ("surname", b, a), (b, "surname", a))
+      q = OS.Driver.objects.values(columns...)
+      @test _rows_os(q, "surname", b) == [("Prost", "Suzuka"), ("Senna", "Suzuka")]
+      @test q.count() == 2
+      body = OS.Driver.objects.values("id", ["c$(i)" => c for (i, c) in enumerate(columns)]...)
+      @test _rows_os(OS.Driver.objects.with("w" => body, join_field = "id" => "id", join_type = "INNER").values("surname", "w__c1"), "surname") ==
+            [("Prost",), ("Senna",)]
+    end
+    # reached first by a window and by an ordering
+    window = "n" => RowNumber(over = WindowOver(partition_by = [a], order_by = ["id"]))
+    @test _rows_os(OS.Driver.objects.values(window, "surname", b), "surname") == [("Prost",), ("Senna",)]
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # The fan-out guard (#74) counts a many-to-many and the reverse key of its link table as one repetition
+  # Each result has one race, so neither count is inflated. One column order was refused and the other accepted.
+  # Two relations that do multiply each other are still refused, in both orders.
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "the fan-out guard over a shared join" begin
+    D() = OS.Driver.objects
+    per_driver = [("Mansell", 1, 1), ("Prost", 2, 2), ("Senna", 3, 3)]
+    results, races = "a" => Count("results__id"), "b" => Count("races__id")
+    for columns in (("surname", results, races), (races, results, "surname"), (races, "surname", results))
+      @test _rows_os(D().values(columns...), "surname", "a", "b") == per_driver
+    end
+    @test _rows_os(D().values("results__id", "n" => Count("races__id")), "n") == _rows_os(D().values("n" => Count("races__id"), "results__id"), "n") == fill((1,), 6)
+    # two many-to-many fields through one table: one row per result
+    @test _rows_os(D().values("teams__name", races), "teams__name", "b") == [("McLaren", 4), ("Williams", 2)]
+    for columns in (("testdays__id", races), (races, "testdays__id"), ("lessons__id", results), (results, "lessons__id"), ("surname", "n" => Count("id"), races))
+      err = try D().values(columns...).list(); nothing catch e; e end
+      @test err isa QueryBuildError && occursin("fan-out guard", err.msg)
+    end
+    # A relation of the related row repeats it again: each race of a driver once per result of the race.
+    err = try D().values("surname", races, "races__results__id").list(); nothing catch e; e end
+    @test err isa QueryBuildError && occursin("fan-out guard", err.msg)
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # A link key that names a column not declared unique: one link row can have two races, so the link's own columns are repeated
+  # Two races share the code JPN. Senna scored 15 points in two entries; a join that counts one of them twice says 24.
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "the fan-out guard over a link key that is not unique" begin
+    @eval Main module OnShared2067Codes
+    import PormG.Models
+    Race = Models.Model("pormg_oc_race", id = Models.IDField(generated = false), code = Models.CharField(max_length = 3))
+    Team = Models.Model("pormg_oc_team", id = Models.IDField(generated = false), budget = Models.IntegerField())
+    Driver = Models.Model("pormg_oc_driver", id = Models.IDField(generated = false), surname = Models.CharField(max_length = 40),
+      races = Models.ManyToManyField(Race, through = "Entry", related_name = "drivers"),
+      teams = Models.ManyToManyField(Team, through = "Entry", related_name = "drivers"))
+    Entry = Models.Model("pormg_oc_entry", id = Models.IDField(generated = false), driver = Models.ForeignKey(Driver, related_name = "entries"),
+      race = Models.ForeignKey(Race, pk_field = "code", db_constraint = false, related_name = "entries"), points = Models.IntegerField(),
+      team = Models.ForeignKey(Team, related_name = "entries"))
+    Models.@models Race Team Driver Entry
+    end
+    m = Base.invokelatest(getglobal, Main, :OnShared2067Codes)
+    Base.invokelatest(PormG.Models.set_models, m, "on_2067_sl")
+    Base.invokelatest() do
+      foreach(_run_os, ("CREATE TABLE pormg_oc_race (id BIGINT PRIMARY KEY, code VARCHAR(3))", "CREATE TABLE pormg_oc_driver (id BIGINT PRIMARY KEY, surname VARCHAR(40))",
+        "CREATE TABLE pormg_oc_entry (id BIGINT PRIMARY KEY, driver BIGINT, race VARCHAR(3), points BIGINT, team BIGINT)",
+        "CREATE TABLE pormg_oc_team (id BIGINT PRIMARY KEY, budget BIGINT)", "INSERT INTO pormg_oc_team VALUES (1, 100)",
+        "INSERT INTO pormg_oc_race VALUES (1, 'JPN'), (2, 'JPN'), (3, 'BRA')", "INSERT INTO pormg_oc_driver VALUES (1, 'Senna')",
+        "INSERT INTO pormg_oc_entry VALUES (1, 1, 'JPN', 9, 1), (2, 1, 'BRA', 6, 1)"))
+      D() = m.Driver.objects
+      points, races = "p" => Sum("entries__points"), "n" => Count("races__id")
+      @test D().values("surname", points).list()[1].p == 15
+      for columns in ((points, races), (races, points), (points, "races__code"), ("races__code", points))
+        err = try D().values("surname", columns...).list(); nothing catch e; e end
+        @test err isa QueryBuildError && occursin("fan-out guard", err.msg)
+      end
+      # The related rows themselves are what the relation repeats: three of them, in both orders.
+      @test D().values("surname", races).list()[1].n == 3
+      @test sort!([(r.entries__id, r.n) for r in D().values("entries__id", races).list()]) ==
+            sort!([(r.entries__id, r.n) for r in D().values(races, "entries__id").list()]) == [(1, 2), (2, 1)]
+      # A second many-to-many over the same link, whose own key is unique: the races repeat its rows as well.
+      budget = "b" => Sum("teams__budget")
+      @test D().values("surname", budget).list()[1].b == 200
+      for columns in ((budget, races), (races, budget), (budget, "races__code"), ("races__code", budget))
+        @test_throws QueryBuildError D().values("surname", columns...).list()
+      end
+      @test_throws QueryBuildError D().values("surname", budget).filter("races__id__@gt" => 0).list()
+      @test D().values("surname", races).filter("teams__budget" => 100).list()[1].n == 3   # the teams do not repeat the races
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # A JSON key behind a CTE path that `values()` already joined
+  # Expected SQL: LEFT joins down to the race, in both column orders, for `@isnull => true` and for an arm of a `Qor`: a driver
+  #   with no entry, or whose entry has no race, has no key there. The path ends before its last segment, so a lookup of the
+  #   relation by every segment but the last found nothing, and an INNER join dropped those drivers.
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "a JSON key behind a CTE path" begin
+    @eval Main module OnShared2067Json
+    import PormG.Models
+    Race = Models.Model("pormg_oj_race", id = Models.IDField(generated = false), name = Models.CharField(max_length = 9), meta = Models.JSONField(null = true))
+    Driver = Models.Model("pormg_oj_driver", id = Models.IDField(generated = false), surname = Models.CharField(max_length = 9),
+      races = Models.ManyToManyField(Race, through = "Entry", related_name = "drivers"))
+    Entry = Models.Model("pormg_oj_entry", id = Models.IDField(generated = false), driver = Models.ForeignKey(Driver, related_name = "entries", null = true),
+      race = Models.ForeignKey(Race, related_name = "entries", null = true))
+    Seat = Models.Model("pormg_oj_seat", id = Models.IDField(generated = false), driver = Models.ForeignKey(Driver, related_name = "seats"))
+    Models.@models Race Driver Entry Seat
+    end
+    m = Base.invokelatest(getglobal, Main, :OnShared2067Json)
+    Base.invokelatest(PormG.Models.set_models, m, "on_2067_sl")
+    Base.invokelatest() do
+      foreach(_run_os, ("CREATE TABLE pormg_oj_race (id BIGINT PRIMARY KEY, name VARCHAR(9), meta TEXT)", "CREATE TABLE pormg_oj_driver (id BIGINT PRIMARY KEY, surname VARCHAR(9))",
+        "CREATE TABLE pormg_oj_entry (id BIGINT PRIMARY KEY, driver BIGINT, race BIGINT)", "CREATE TABLE pormg_oj_seat (id BIGINT PRIMARY KEY, driver BIGINT)",
+        "INSERT INTO pormg_oj_race VALUES (1, 'Japan', '{\"weather\":\"wet\"}'), (2, 'Brazil', '{}')",
+        "INSERT INTO pormg_oj_driver VALUES (1, 'Senna'), (2, 'Prost'), (3, 'Nobody'), (4, 'Mansell')",
+        "INSERT INTO pormg_oj_entry VALUES (1, 1, 1), (2, 2, 2), (3, 4, NULL)", "INSERT INTO pormg_oj_seat VALUES (1, 1), (2, 2), (3, 3), (4, 4)"))
+      base() = m.Driver.objects
+      cte() = base().with("w" => m.Seat.objects.values("drv" => "driver"), join_field = "id" => "drv", join_type = "INNER")
+      for (a, b) in (("entries__race__meta__weather", "races__name"), ("races__name", "entries__race__meta__weather"), ("races__meta__weather", "id"))
+        key = occursin("meta", a) ? a : b
+        for (leaf, want) in ((p -> p * "__@isnull" => true, ["Mansell", "Nobody", "Prost"]), (p -> Qor(p => "wet", "id" => 3), ["Nobody", "Senna"]))
+          @test sort!([r.surname for r in base().values("surname", a, b).filter(leaf(key)).list()]) == want
+          @test sort!([r.surname for r in cte().values("surname", "w__drv__" * a, "w__drv__" * b).filter(leaf("w__drv__" * key)).list()]) == want
+        end
+      end
+    end
   end
 
   # ─────────────────────────────────────────────────────────────────────────
@@ -271,5 +431,26 @@ _sql_os(s) = replace(s, r"\s+" => " ", '`' => '"', r"\$\d+" => "?")
       @test got[1] == OnShapes2067.expected(q)   # `:conflict`, two stated types, equals no rows: it must have been refused
     end
     @test ran >= 6 && telling >= 4
+    # without an `on()` or a `cjoin`
+    rng = MersenneTwister(33)   # chosen so that several of these queries would show the first path deciding
+    ran = telling = 0
+    for _ in 1:20
+      q = OnShapes2067.random_query(rng; on = false)
+      n = length(q.values)
+      got = map((1:n, n:-1:1)) do order
+        try
+          OnShapes2067.rows_of(q, OnShapes2067.build(OS, q, order).list())
+        catch e
+          e isa PormG.PormGError || rethrow()
+          :refused
+        end
+      end
+      @test got[1] == got[2]
+      got[1] === :refused && continue
+      ran += 1
+      telling += OnShapes2067.depends_on_the_rule(q)
+      @test got[1] == OnShapes2067.expected(q)
+    end
+    @test ran >= 8 && telling >= 2
   end
 end

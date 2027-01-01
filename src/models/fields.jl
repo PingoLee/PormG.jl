@@ -891,7 +891,7 @@ The `ForeignKey` field represents a relationship where many records in the curre
 - `editable::Bool = false`: Whether the field should be editable in forms
 - `pk_field::Union{String, Symbol, Nothing} = nothing`: Which field in the target model to reference (defaults to primary key)
 - `on_delete::Union{Function, String, Nothing} = nothing`: Action when the referenced object is deleted
-- `how::Union{String, Nothing} = nothing`: Join type for queries ("INNER JOIN", "LEFT JOIN", etc.)
+- `how::Union{String, Nothing} = nothing`: Join type for queries: `"INNER"`, `"LEFT"`, `"RIGHT"` or `"FULL"`
 - `related_name::Union{String, Nothing} = nothing`: Name for the reverse relation
 - `db_constraint::Bool = true`: Whether to create a database foreign key constraint
 - `db_column::Union{String, Nothing} = nothing`: Map the local FK column to a differently-named physical column (#50). The *referenced* parent column follows `pk_field` (resolved through the parent field's own `db_column` when the target is a resolved model). Defaults to the field name
@@ -1230,7 +1230,7 @@ The `OneToOneField` represents a strict one-to-one relationship where each recor
 - `editable::Bool = false`: Whether the field should be editable in forms
 - `pk_field::Union{String, Symbol, Nothing} = nothing`: Which field in the target model to reference (defaults to primary key)
 - `on_delete::Union{Function, String, Nothing} = nothing`: Action when the referenced object is deleted
-- `how::Union{String, Nothing} = nothing`: Join type for queries ("INNER JOIN", "LEFT JOIN", etc.)
+- `how::Union{String, Nothing} = nothing`: Join type for queries: `"INNER"`, `"LEFT"`, `"RIGHT"` or `"FULL"`
 - `related_name::Union{String, Nothing} = nothing`: Name for the reverse relation
 - `db_constraint::Bool = true`: Whether to create a database foreign key constraint
 - `db_column::Union{String, Nothing} = nothing`: Map the local column to a differently-named physical column (#50); defaults to the field name

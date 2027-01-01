@@ -581,22 +581,37 @@ function _check_aggregate_fanout(instruct::SQLInstruction)
   # (e.g. _cache_join pre-builds a filter join, then it is built again for real); _insert_join keeps
   # only one entry, so deriving here counts each actual to-many join exactly once.
   many = Set{String}()
+  # A ManyToMany is two rows and one repetition: its link row repeats the base row, and each link row has one related row.
+  # `repeats` holds the rows that repeat, so a ManyToMany and the reverse key of its link table, which share the link row,
+  # count once, whichever came first. `many` also names the related row, whose column the query aggregates.
+  repeats = Set{String}()
   cjoin_on_many = String[]   # #174: the to-many aliases that are `cjoin_on` rows, for the message
   for r in instruct.row_join
     _to_many(r) || continue
-    push!(many, r.alias_b)
+    link = _link_row_alias(instruct, r)
+    push!(many, r.alias_b, link)
+    push!(repeats, link)
     r isa AnchorlessJoin && push!(cjoin_on_many, r.alias_b)
   end
   isempty(many) && return nothing
-  n = length(many)
+  n = length(repeats)
   for a in instruct.agg_sources::Vector{AggSource}
     a.distinct && continue
     ambiguous = a.alias == "\0AMBIGUOUS"
-    # Safe only when the aggregate targets the sole to-many table's own column.
+    # Safe only when the aggregate reads a column of the one relation that repeats.
     (!ambiguous && a.alias in many && n == 1) && continue
     throw(QueryBuildError(_fanout_error_msg(a, many, ambiguous; cjoin_on_many = cjoin_on_many)))
   end
   return nothing
+end
+
+# The row that does the repeating for the to-many row `r`: the link-table row, for a ManyToMany's related row (`JoinReach.kind`),
+# and `r` itself otherwise.
+function _link_row_alias(instruct::SQLInstruction, r::Union{ModelJoin,AnchorlessJoin})::String
+  reaches = instruct.join_reaches
+  (reaches === nothing || r isa AnchorlessJoin) && return r.alias_b
+  reach = get(reaches, r.alias_b, nothing)
+  return reach !== nothing && reach.kind === :many_to_many ? r.alias_a : r.alias_b
 end
 
 function _fanout_error_msg(a, many, ambiguous::Bool; cjoin_on_many::Vector{String} = String[])

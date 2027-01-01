@@ -275,7 +275,7 @@ came first, the condition was dropped with no error, in `list()` as in `update()
 joins after the shared one, `on("results__raceid", …)` beside `races__year`, and for a `cjoin(field = …)` link over the
 columns of a reverse key.
 
-What the shared join is when the paths ask for different things, in a query that has an `on()` or a `cjoin()` on any path:
+What the shared join is when the paths ask for different things, in any query:
 
 - **conditions** declared on any of the paths all hold, combined with `AND`
 - **a join type** stated on one of them is the join's type: `on(…; join_type = …)`, `cjoin(…; join_type = …)`, or the `how` of the
@@ -284,7 +284,7 @@ What the shared join is when the paths ask for different things, in a query that
 - **a stated `LEFT`** is also the type of the joins after it. `on("results", join_type = "LEFT")` with `races__name` keeps
   a driver who has no result, as it does with `results__raceid__name`
 - **with no stated type**, the join is `INNER` when one of the paths asks for `INNER`, which a many-to-many always does. This
-  matters only where a key is nullable. A query with no `on()` and no `cjoin()` still takes the type of the path that comes first
+  matters only where a key is nullable. To keep the base rows with no match, state it: `on("testdays", join_type = "LEFT")`
 
 A `RIGHT` or `FULL` join is the exception to the first rule above: SQL gives different rows when it comes before or after
 another join, so with one of them the order of the columns can still matter.

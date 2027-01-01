@@ -157,15 +157,78 @@ _sql_os(s) = replace(s, r"\s+" => " ", '`' => '"', r"\$\d+" => "?")
   end
 
   # ─────────────────────────────────────────────────────────────────────────
-  # An `on()` changes nothing on a path that starts at a CTE
+  # A path that starts at a CTE: the same rows in both column orders, and an `on()` elsewhere changes nothing
+  # Senna entered 3 races and has one test day with a race, Prost 2 and one: 5 rows. The order that reached `testdays` first
+  # gave 9, Senna's test day without a race and Mansell's with them.
   # ─────────────────────────────────────────────────────────────────────────
   @testset "a CTE's own paths" begin
     entries = OS.Result.objects.values("rid" => "id", "drv" => "driver")
-    q(h) = h.with("w" => entries, join_field = "id" => "drv", join_type = "INNER").
-      values("surname", "w__drv__testdays__race__name", "w__drv__tests__circuit__name")
-    plain = _rows_os(q(OS.Driver.objects), "surname", "w__drv__tests__circuit__name")
-    @test length(plain) == 9
-    @test _rows_os(q(OS.Driver.objects.on("license", join_type = "LEFT")), "surname", "w__drv__tests__circuit__name") == plain
+    a, b = "w__drv__testdays__race__name", "w__drv__tests__circuit__name"
+    want = [fill(("Prost", "Suzuka"), 2); fill(("Senna", "Suzuka"), 3)]
+    for h in (() -> OS.Driver.objects, () -> OS.Driver.objects.on("license", join_type = "LEFT")), columns in ((a, b), (b, a))
+      q = h().with("w" => entries, join_field = "id" => "drv", join_type = "INNER").values("surname", columns...)
+      @test _rows_os(q, "surname", b) == want
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # The same rule without an `on()`: INNER when one of the two paths asks for it
+  # `testdays` is a reverse key over a nullable column, so it is LEFT; `tests`, the many-to-many through the same table, is
+  # INNER. The path that came first decided, and a driver with no test day came and went with the order of the columns.
+  # Expected SQL: both joins `INNER JOIN`, in every order; `testdays` alone stays `LEFT JOIN`.
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "$engine: without on(), the join type" for (engine, m) in _OS_ENGINES
+    joins(columns...) = [String(x[1]) for x in eachmatch(r"(INNER|LEFT) JOIN", _sql_os(m.Driver.objects.values(columns...).list(show_query = :sql)))]
+    @test joins("surname", "testdays__laps") == ["LEFT"]
+    @test joins("testdays__laps", "tests__name") == joins("tests__name", "testdays__laps") == ["INNER", "INNER"]
+    @test joins("testdays__race__name", "tests__name") == joins("tests__name", "testdays__race__name") == ["INNER", "INNER"]
+    # the hop after the shared ones takes its type from its own path
+    @test joins("testdays__race__name", "tests__circuit__name") == joins("tests__circuit__name", "testdays__race__name") == fill("INNER", 3)
+    # A filter that must see a driver with no test day still makes the joins LEFT (#1367).
+    filtered(f) = [String(x[1]) for x in eachmatch(r"(INNER|LEFT) JOIN", _sql_os(m.Driver.objects.values("testdays__laps", "tests__name").filter(f).list(show_query = :sql)))]
+    @test filtered("testdays__laps__@isnull" => true) == filtered("tests__name__@isnull" => true) == ["LEFT", "LEFT"]
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # The rows of it, counted by hand: Senna and Prost each have one test day with a race
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "without on(), the rows" begin
+    a, b = "testdays__race__circuit__name", "tests__circuit__name"
+    for columns in (("surname", a, b), ("surname", b, a), (b, "surname", a))
+      q = OS.Driver.objects.values(columns...)
+      @test _rows_os(q, "surname", b) == [("Prost", "Suzuka"), ("Senna", "Suzuka")]
+      @test q.count() == 2
+      body = OS.Driver.objects.values("id", ["c$(i)" => c for (i, c) in enumerate(columns)]...)
+      @test _rows_os(OS.Driver.objects.with("w" => body, join_field = "id" => "id", join_type = "INNER").values("surname", "w__c1"), "surname") ==
+            [("Prost",), ("Senna",)]
+    end
+    # reached first by a window and by an ordering
+    window = "n" => RowNumber(over = WindowOver(partition_by = [a], order_by = ["id"]))
+    @test _rows_os(OS.Driver.objects.values(window, "surname", b), "surname") == [("Prost",), ("Senna",)]
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # The fan-out guard (#74) counts a many-to-many and the reverse key of its link table as one repetition
+  # Each result has one race, so neither count is inflated. One column order was refused and the other accepted.
+  # Two relations that do multiply each other are still refused, in both orders.
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "the fan-out guard over a shared join" begin
+    D() = OS.Driver.objects
+    per_driver = [("Mansell", 1, 1), ("Prost", 2, 2), ("Senna", 3, 3)]
+    results, races = "a" => Count("results__id"), "b" => Count("races__id")
+    for columns in (("surname", results, races), (races, results, "surname"), (races, "surname", results))
+      @test _rows_os(D().values(columns...), "surname", "a", "b") == per_driver
+    end
+    @test _rows_os(D().values("results__id", "n" => Count("races__id")), "n") == _rows_os(D().values("n" => Count("races__id"), "results__id"), "n") == fill((1,), 6)
+    # two many-to-many fields through one table: one row per result
+    @test _rows_os(D().values("teams__name", races), "teams__name", "b") == [("McLaren", 4), ("Williams", 2)]
+    for columns in (("testdays__id", races), (races, "testdays__id"), ("lessons__id", results), (results, "lessons__id"), ("surname", "n" => Count("id"), races))
+      err = try D().values(columns...).list(); nothing catch e; e end
+      @test err isa QueryBuildError && occursin("fan-out guard", err.msg)
+    end
+    # A relation of the related row repeats it again: each race of a driver once per result of the race.
+    err = try D().values("surname", races, "races__results__id").list(); nothing catch e; e end
+    @test err isa QueryBuildError && occursin("fan-out guard", err.msg)
   end
 
   # ─────────────────────────────────────────────────────────────────────────
@@ -271,5 +334,24 @@ _sql_os(s) = replace(s, r"\s+" => " ", '`' => '"', r"\$\d+" => "?")
       @test got[1] == OnShapes2067.expected(q)   # `:conflict`, two stated types, equals no rows: it must have been refused
     end
     @test ran >= 6 && telling >= 4
+    # without an `on()` or a `cjoin`
+    rng, ran = MersenneTwister(5), 0
+    for _ in 1:20
+      q = OnShapes2067.random_query(rng; on = false)
+      n = length(q.values)
+      got = map((1:n, n:-1:1)) do order
+        try
+          OnShapes2067.rows_of(q, OnShapes2067.build(OS, q, order).list())
+        catch e
+          e isa PormG.PormGError || rethrow()
+          :refused
+        end
+      end
+      @test got[1] == got[2]
+      got[1] === :refused && continue
+      ran += 1
+      @test got[1] == OnShapes2067.expected(q)
+    end
+    @test ran >= 8
   end
 end

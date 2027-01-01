@@ -1353,6 +1353,13 @@ query.filter("raceid" => 1)
 df = query |> DataFrame
 ```
 
+**A many-to-many and its link table are one relation here.** With `races` declared `through = "Result"`, `races__…` and the reverse key `results__…` read the same join, and each result has one race. So a count over either is exact, and both can be in one query:
+
+```julia
+# ✓ one repetition, not two
+M.Driver.objects.values("surname", "results" => Count("results__resultid"), "races" => Count("races__raceid"))
+```
+
 **Exemptions.** `Max` and `Min` are immune to row duplication and are never blocked; an aggregate built with `distinct=true` is treated as an explicit opt-in.
 
 **Who introduced the join does not matter here.** In the first example the to-many join comes from a filter. A query that does *not* aggregate refuses such a filter outright ([Filtering or Ordering Across a To-Many Relation](values_and_joins.md#Filtering-or-Ordering-Across-a-To-Many-Relation)); one that aggregates returns one row per group, so the repeat can only show inside an aggregate, and this guard is the one that answers. A `cjoin(field = …)` link to a column the target does not declare unique counts as a to-many join for it as well.

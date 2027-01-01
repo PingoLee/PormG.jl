@@ -211,9 +211,11 @@ _join(rel, c) = isempty(rel) ? c : string(rel, "__", c)
 
 """
 One random query: what `answer` takes, and how each column is written. The `on(…)` paths are drawn first and the columns
-mostly from the relations that share their joins, so most queries have a shared one.
+mostly from the relations that share their joins, so most queries have a shared one. With `on = false` the query has no
+`on(…)` and no `cjoin`, and its paths are longer and more often the two that share a nullable key (`testdays`, `tests`).
 """
-function random_query(rng)
+function random_query(rng; on = true)
+  on || return _random_plain(rng)
   base = rand(rng, (:driver, :driver, :driver, :race, :team))
   link = nothing
   if rand(rng) < 0.35
@@ -239,6 +241,30 @@ function random_query(rng)
   end
   extra = rand(rng) < 0.35 ? (rand(rng, (:order, :window, :outer_ref)), column()[1]) : nothing
   return (; base, values, filters, ons, link, extra, styles = [rand(rng, (:plain, :plain, :coalesce, :case)) for _ in values])
+end
+function _random_plain(rng)
+  base = rand(rng, (:driver, :driver, :driver, :race))
+  pair = base === :driver ? ("testdays", "tests") : ("testdays", "testers")
+  function column()
+    if rand(rng) < 0.7   # one of the two paths over the nullable link table, and up to two hops more
+      rel = rand(rng, pair)
+      table = HOPS[base][rel][end][2]
+      more, table = _path(rng, table, rand(rng, (0, 0, 1, 1, 2)))
+      isempty(more) || (rel = string(rel, "__", more))
+    else
+      rel, table = _path(rng, base, rand(rng, (0, 1, 2)))
+    end
+    return _join(rel, first(rand(rng, COLUMNS[table]))), table
+  end
+  values = unique!([column()[1] for _ in 1:rand(rng, 1:3)])
+  filters = Any[]
+  for _ in 1:rand(rng, (0, 0, 1, 1, 2))
+    path, table = column()
+    c = String(last(split(path, "__")))
+    push!(filters, (path, only(v for (k, v) in COLUMNS[table] if k == c), rand(rng, (:eq, :eq, :isnull, :or))))
+  end
+  extra = rand(rng) < 0.25 ? (rand(rng, (:order, :window, :outer_ref)), column()[1]) : nothing
+  return (; base, values, filters, ons = Any[], link = nothing, extra, styles = [rand(rng, (:plain, :plain, :coalesce, :case)) for _ in values])
 end
 _model(m, base) = getproperty(m, Symbol(uppercasefirst(String(base))))
 # The query's own table, with its `cjoin` link and its `on(…)` paths.

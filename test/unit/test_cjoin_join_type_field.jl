@@ -10,7 +10,6 @@ The `join_type` was ignored with no error: the statement had a LEFT JOIN, and th
 using Test
 using PormG
 import PormG: QueryBuildError
-import PormG.Models
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 
 module CjoinTypeField
@@ -23,7 +22,7 @@ PormG.Configuration.register_offline("cjtf"; adapter = :sqlite)
 PormG.Models.set_models(CjoinTypeField, "cjtf")
 const _CJT = CjoinTypeField
 
-_link_cjt(; kw...) = Models.ForeignKey(_CJT.Driver; pk_field = "driverid", kw...)
+_link_cjt(; kw...) = PormG.Models.ForeignKey(_CJT.Driver; pk_field = "driverid", kw...)
 _cjoin_cjt(field; kw...) = _CJT.Result.objects.cjoin("number" => "Driver"; field, warn = false, kw...)
 _join_cjt(q) = String(match(r"(\w+) JOIN", q.values("points", "number__surname").list(show_query = :sql))[1])
 function _refusal_cjt(f)
@@ -63,7 +62,7 @@ end
     _refusal_cjt(() -> q.cjoin("number" => "Driver"; field = _link_cjt(null = true), join_type = "INNER", warn = false))
     @test _join_cjt(q.cjoin("number" => "Driver"; field = _link_cjt(null = true, how = "INNER"), warn = false)) == "INNER"
     # A one-to-one link has the same rule, and an empty `join_type` says nothing.
-    one = Models.OneToOneField(_CJT.Driver; pk_field = "driverid", null = true)
+    one = PormG.Models.OneToOneField(_CJT.Driver; pk_field = "driverid", null = true)
     @test occursin("whose join type is \"LEFT\"", _refusal_cjt(() -> _cjoin_cjt(one; join_type = "INNER")))
     @test _join_cjt(_cjoin_cjt(one; join_type = "LEFT")) == _join_cjt(_cjoin_cjt(one; join_type = "")) == "LEFT"
     # Without `field`, `join_type` sets the type, as before.

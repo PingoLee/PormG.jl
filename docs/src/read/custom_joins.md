@@ -194,11 +194,12 @@ You can also override the join type directly from `query.on()`:
 
 ```julia
 query = M.Result.objects.
-    on("driverid", "nationality" => "Brazilian", join_type="INNER").
+    on("driverid", "nationality" => "Brazilian", join_type="LEFT").
     values("resultid", "driverid__surname")
 ```
 
-This changes the join keyword to `INNER JOIN` while keeping the predicate in the `ON` clause instead of moving it to `WHERE`.
+This changes the join keyword from `INNER JOIN` to `LEFT JOIN` while keeping the predicate in the `ON` clause instead of moving it to
+`WHERE`: every `Result` row comes back, with `driverid__surname` `missing` where the driver is not Brazilian.
 
 ### Reverse Join Example with `on()`
 

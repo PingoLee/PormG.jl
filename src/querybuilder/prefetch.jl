@@ -370,7 +370,7 @@ _prefetch_unmatched(source::PrefetchSource) = QueryBuildError(
 function _related_query(source::PrefetchSource, keys::Vector{Any})::ObjectHandler
   relation = source.relation
   path = relation isa Models.ReverseRelation ?
-    _reverse_key_path(String(relation.fk_field), source.owner, _prefetch_owner_field(source)) :
+    String(relation.fk_field) :
     relation.inverse_accessor * "__" * relation.owner_pk
   q = _own_or_all(source)
   q.object.connect_key = source.connect_key

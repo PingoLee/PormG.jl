@@ -2404,7 +2404,10 @@ function _get_column_type(field::PormGField, conn::PormGPostgres; type_map::Dict
     # `else` below, so every OneToOneField column rendered `text` — and, being neither
     # `sForeignKey` nor a `db_constraint` the SQLite CREATE TABLE path recognised, carried no
     # FOREIGN KEY clause either.
-    return type_map[field.type]
+    #
+    # #2081: the referenced field's rendered type, length included; an integer one keeps the key's own `BIGINT`.
+    referenced = Models.value_field(field)
+    return referenced === field ? type_map[field.type] : _get_column_type(referenced, conn; type_map = type_map)
   elseif field isa sUUIDField
     return type_map[field.type]
   elseif field isa sJSONField
@@ -2468,7 +2471,8 @@ function _get_column_type(field::PormGField, conn::PormGSQLite; type_map::Dict{S
   elseif field isa sDurationField
     return sql_type
   elseif field isa sRelationalColumn
-    return sql_type   # both relational types, for the reason the PostgreSQL branch above gives (#408)
+    referenced = Models.value_field(field)   # both relational types (#408), and the referenced field's (#2081), as above
+    return referenced === field ? sql_type : _get_column_type(referenced, conn; type_map = type_map)
   elseif field isa sUUIDField
     return sql_type
   elseif field isa sJSONField
@@ -5155,7 +5159,10 @@ function _get_column_type(field::PormGField, conn::PormGMySQL; type_map = nothin
   field isa sDateTimeField && return "DATETIME(3)"     # what PormG reads and writes (#1270)
   field isa sTimeField && return "TIME(6)"             # microseconds, as PostgreSQL's `time`
   field isa sDurationField && return "BIGINT"          # its microseconds (#1130 phase 2b)
-  field isa sRelationalColumn && return "BIGINT"       # the referenced key's type, as on PostgreSQL (#408)
+  if field isa sRelationalColumn                       # the referenced field's type, as on PostgreSQL (#408, #2081)
+    referenced = Models.value_field(field)
+    return referenced === field ? "BIGINT" : _get_column_type(referenced, conn)
+  end
   field isa sUUIDField && return "CHAR(36)"            # the text MySQL compares a uuid as (#1270)
   field isa sJSONField && return "JSON"
   field isa sBinaryField && return "LONGBLOB"

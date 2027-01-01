@@ -1448,6 +1448,69 @@ function _collect_unmanaged_target_contradiction!(out::Vector{ModelContradiction
   return out
 end
 
+# A key's default before its target is known (#2081): an integer, or the text of any other value. `"7"` is the integer, as it
+# always was, and `"007"` stays text, because a text key holds its zeros. `_settle_key_default!` decides, once the target is known.
+format_key_default(x::Integer)::Int64 = format2int64(x)
+function format_key_default(x::AbstractString)::Union{Int64,String}
+  number = tryparse(Int64, x; base = 10)
+  return number !== nothing && string(number) == x ? number : String(x)
+end
+format_key_default(x::Union{Date, DateTime, Time, UUIDs.UUID, AbstractFloat})::String = string(x)
+
+# The default as the referenced field's value, or the contradiction it is.
+function _settle_key_default!(out::Vector{ModelContradiction}, model::PormGModel, field_name::AbstractString,
+                              field::sRelationalColumn, referenced::AnyField)
+  default = field.default
+  default === nothing && return out
+  try
+    if holds_integers(referenced)
+      default isa Int64 || (field.default = format2int64(default))
+    else
+      text = string(default)
+      formatted = apply_formatter(referenced.formatter, text)
+      limit = hasproperty(referenced, :max_length) ? referenced.max_length : nothing
+      limit isa Integer && length(text) > limit && throw(FieldValidationError("the value is longer than max_length = $(limit)"))
+      field.default = formatted isa String && referenced.type in ("DATE", "UUID") ? formatted : text
+    end
+  catch e
+    e isa PormGError || rethrow()
+    push!(out, ModelContradiction(model.name, field_name,
+      "has a default that the field it references cannot hold: $(error_message(e))",
+      "Give it a value of that field, a $(string(nameof(typeof(referenced)))[2:end])."))
+  end
+  return out
+end
+
+# #2081: what a key's reference must be for the key to have a type: a field of the target, reached without coming back to a
+# key already passed. Asked once every target is resolved, by `set_models` and by the migration commands, which load models
+# without it. A target declared in another module that is not registered yet is not followed further.
+function _collect_key_chain_contradiction!(out::Vector{ModelContradiction}, model::PormGModel,
+                                           field_name::AbstractString, field::AnyField)
+  passed = AnyField[]
+  at = field
+  while at isa sRelationalColumn
+    if any(f -> f === at, passed)
+      push!(out, ModelContradiction(model.name, field_name,
+        "references a key that leads back to itself, so the column has no type",
+        "Point one of the keys at a field that is not a key: pk_field = \"<field>\"."))
+      return out
+    end
+    push!(passed, at)
+    target, pk = at.to, at.pk_field
+    (target isa ModelType && pk !== nothing) || return out
+    name = referenced_field_name(target, String(pk))
+    if name === nothing
+      at === field && push!(out, ModelContradiction(model.name, field_name,
+        "names pk_field = \"$(pk)\", and $(target.name) has no such field or column",
+        "Name one of its fields: $(join(target.field_names, ", "))."))
+      return out
+    end
+    at = target.fields[name]
+  end
+  _settle_key_default!(out, model, field_name, field, at)
+  return out
+end
+
 """
     _render_contradictions(cs::Vector{ModelContradiction}, mod::Module) -> String
 
@@ -2042,6 +2105,9 @@ function _register_models!(record::ModelSet, path::Union{Nothing, String}, conne
   # Revise reload callback — is left with a fully-wired, queryable graph
   # rather than a partly-wired one, and `deletion.jl`'s own copies of these two guards are what
   # still catch the contradiction at delete time.
+  for model in models, (field_name, field) in pairs(model.fields)   # #2081: after every target is resolved
+    field isa sRelationalColumn && _collect_key_chain_contradiction!(contradictions, model, field_name, field)
+  end
   isempty(contradictions) ||
     throw(ModelDefinitionError(_render_contradictions(contradictions, _module)))
 
@@ -2805,6 +2871,67 @@ end
 _fk_target_lookup(tgt::PormGModel, pk::String)::String =
   haskey(tgt.fields, pk) ? field_db_column(tgt.fields[pk], pk) : pk
 @noinline _fk_target_column_other(@nospecialize(tgt::PormGModel), pk::String)::String = _fk_target_lookup(tgt, pk)
+
+# ── What field does a key end in? (#2081) ────────────────────────────────────────────────────────
+# A ForeignKey or OneToOneField stores a value of the field it references, so its column, its filters and its writes take
+# that field's type. The key's own `.type` and `.formatter` are an integer's, whatever it references: read off them, a key
+# to a text column was created BIGINT, refused "SEN", and on SQLite turned "007" into 7, which joined and deleted the rows
+# of "7". These functions are the one answer; nothing else follows a key.
+
+# The field of `target` a key names: by its name, or by its column's (`inspectdb` writes a renamed key so), which the join and
+# the DDL take as it is. `nothing` when it names neither.
+function referenced_field_name(target::ModelType, pk_field::String)::Union{Nothing,String}
+  haskey(target.fields, pk_field) && return pk_field
+  for (name, field) in target.fields
+    field_db_column(field, name) == pk_field && return name
+  end
+  return nothing
+end
+
+# The field `field` ends in: itself when it is no key, and a key that references a key is followed. `nothing` when the
+# chain cannot be followed: a target still held as a name (`set_models` resolves it; with `scope`, it is looked up among
+# that module's models), a name that is no field of the target, or a cycle, which `set_models` refuses.
+function key_end_field(field::AnyField, scope::Union{Nothing,Module} = nothing)::Union{Nothing,AnyField}
+  for _ in 1:_MAX_KEY_CHAIN
+    field isa sRelationalColumn || return field
+    to = field.to
+    target = to isa ModelType ? to : (to isa AbstractString && scope !== nothing) ? _resolve_target_model(to, scope) : nothing
+    target isa ModelType || return nothing
+    pk = field.pk_field
+    named = pk === nothing ? _single_primary_key(target) : String(pk)
+    named === nothing && return nothing
+    name = referenced_field_name(target, named)
+    name === nothing && return nothing
+    field = target.fields[name]
+    target._module isa Module && (scope = target._module)
+  end
+  return nothing
+end
+# More keys than any schema chains; a longer chain is a cycle.
+const _MAX_KEY_CHAIN = 32
+
+function _single_primary_key(model::ModelType)::Union{Nothing,String}
+  found = nothing
+  for (name, field) in model.fields
+    field.primary_key || continue
+    found === nothing || return nothing
+    found = name
+  end
+  return found
+end
+
+# The field that says what the values of `field`'s column are: the field a key ends in, and any other field itself. A key
+# that ends in an integer answers itself: an integer key is `BIGINT` whatever the width of the integer it references, as
+# it always was, so nothing about it changes. So does a key PormG cannot follow yet.
+#
+# Ask it for a type, a formatter or a width, never for a fact about the column itself (`null`, `default`, `unique`,
+# `db_column`), which is the key's own.
+@inline value_field(field) = field isa sRelationalColumn ? _key_value_field(field) : field
+@noinline function _key_value_field(field::sRelationalColumn)::AnyField
+  ends = key_end_field(field)
+  return ends === nothing || holds_integers(ends) ? field : ends
+end
+holds_integers(field::AnyField)::Bool = field.type in ("BIGINT", "INTEGER", "SMALLINT", "INTEGER UNSIGNED")
 
 # Referenced (parent) physical TABLE for a ForeignKey (#59) — the table-level sibling of
 # fk_target_column above. Single-sourced on `_fk_reference_table` (#388) so the DDL renderer and the

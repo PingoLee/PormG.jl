@@ -63,27 +63,11 @@ function _m2m_format_owner(manager::ManyToManyManager)
   return Models.apply_formatter(_m2m_key_field(manager.owner_model, manager.relation.owner_pk).formatter, manager.owner_id)
 end
 
-# The field that says what a key's values are. A key that is itself a relation (`OneToOneField(Code, primary_key = true)`)
-# holds the related row's key, and a relational field's own type is always `BIGINT`: read off it, a text key was refused
-# ("not a valid number"), and `"007"` was bound as 7. So the relation is followed to the key it ends in. One PormG cannot
-# follow answers the declared field, as before.
+# The field that says what a key's values are: `pk_field` itself, or the field it ends in when it is a relation too
+# (`OneToOneField(Code, primary_key = true)`). One PormG cannot follow answers the declared field.
 function _m2m_key_field(model::Models.ModelType, pk_field::String)::Models.AnyField
-  field = model.fields[pk_field]
-  declared = field
-  for _ in 1:8
-    field isa Union{Models.sForeignKey, Models.sOneToOneField} || return field
-    mod = model._module
-    target = field.to isa PormGModel ? field.to :
-             (field.to isa AbstractString && mod isa Module) ? Models._resolve_target_model(field.to, mod) :
-             nothing
-    target isa Models.ModelType || return declared
-    pk = field.pk_field === nothing ? Models.get_model_pk_field(target) : field.pk_field
-    pk === nothing && return declared
-    next = get(target.fields, String(pk), nothing)
-    next isa PormGField || return declared
-    model, field = target, next
-  end
-  return declared
+  declared = model.fields[something(Models.referenced_field_name(model, pk_field), pk_field)]
+  return something(Models.key_end_field(declared, model._module), declared)
 end
 
 # `op` names the call for `add` and `set`, which refuse a target with no key (`nothing`, `missing`, an unsaved row): the
@@ -252,7 +236,7 @@ function _m2m_distinct_ids(target_ids::AbstractVector, related_pk_field::PormGFi
   end
   return out
 end
-_m2m_integer_key(field::PormGField)::Bool = getproperty(field, :type) in ("INTEGER", "BIGINT", "SMALLINT", "INTEGER UNSIGNED")
+_m2m_integer_key(field::Models.AnyField)::Bool = Models.holds_integers(field)
 _m2m_bound_id(id::AbstractString, integer_key::Bool) = integer_key ? something(tryparse(Int64, id), id) : id
 _m2m_bound_id(id, ::Bool) = id
 

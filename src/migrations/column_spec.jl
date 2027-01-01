@@ -333,6 +333,10 @@ function _column_default(field::PormGField, conn::_SQLEngine)::ColumnDefault
   db_expr === nothing || return ExpressionDefault(canonical_db_default(db_expr))
   value = _slot(field, :default, nothing)
   value === nothing && return NoDefault()
+  # #2081: a key's default is held as text until its target says what it is: read it as the catalog's literal is read.
+  if value isa String && field isa Models.sRelationalColumn
+    value = _coerce_default(value, parse_canonical_type(_render_column_type(field, conn), conn))
+  end
   return _literal_default(value)
 end
 
@@ -1267,7 +1271,8 @@ function _pg_no_implicit_cast(old::CanonicalType, new::CanonicalType)::Bool
   old isa CTsVector && return !(new isa _TextType)
   old isa _TextType && return new isa Union{_NumericType, CBool, CDate, CDateTime, CUUID, CJSON, CInet, CCidr}
   old isa CBool && return new isa _NumericType
-  old isa _NumericType && return new isa CBool
+  # #2081: a number is no date and no UUID. A key whose table was made before its column took the referenced type reaches these.
+  old isa _NumericType && return new isa Union{CBool, CDate, CDateTime, CUUID}
   return false
 end
 
@@ -1344,16 +1349,22 @@ function _lossy_alters(delta::ColumnDelta, conn::_SQLEngine;
 end
 
 """
-    _lossy_foreign_key(delta; table, column) -> Vector{LossyAlter}
+    _lossy_foreign_key(delta, conn; table, column) -> Vector{LossyAlter}
 
 The `:add_foreign_key` finding for a column change that adds or re-points a foreign key (#830): rows
 whose value has no parent row fail the constraint. `table` and `column` are the catalog's names.
 None when the parent's physical table is unknown, or when the same change retypes the column — the
 count would compare the child's OLD type against the parent key, which PostgreSQL may reject as a
-query; the database still checks such a key when the migration runs.
+query; the database still checks such a key when the migration runs. The exception is SQLite's number
+column that becomes text (#2081), counted as the text it will hold.
 """
-function _lossy_foreign_key(delta::ColumnDelta; table::AbstractString, column::AbstractString)::Vector{LossyAlter}
+function _lossy_foreign_key(delta::ColumnDelta, conn::_SQLEngine; table::AbstractString, column::AbstractString)::Vector{LossyAlter}
   ref, old_ref = delta.new_spec.reference, delta.old_spec.reference
+  # #2081: an INTEGER key column that becomes text keeps the numbers SQLite made of the text it was given: 7 for "007", which
+  # no parent holds. Those rows are counted, and the plan is refused, instead of failing the rebuild's own key check.
+  if ref !== nothing && ref.table !== nothing && :type in delta && _key_text_was_numbered(conn, delta.old_spec.type, delta.new_spec.type)
+    return [LossyAlter(:add_foreign_key, table, column, delta.old_spec.raw, delta.new_spec.raw; references = (ref.table, ref.column))]
+  end
   (ref === nothing || ref.table === nothing || :type in delta) && return LossyAlter[]
   # The same decision `_fk_constraint_action` makes: a new key, or one whose target moved.
   (old_ref === nothing || !isempty(reference_delta(ref, old_ref))) || return LossyAlter[]

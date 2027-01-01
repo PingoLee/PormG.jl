@@ -135,3 +135,17 @@ _byte_length_predicate(::PormGSQLite, col::AbstractString, ph::AbstractString)::
   "length(CAST($col AS BLOB)) > $(ph)"
 # MySQL's `LENGTH` counts bytes (`CHAR_LENGTH` counts characters), of any value.
 _byte_length_predicate(::PormGMySQL, col::AbstractString, ph::AbstractString)::String = "LENGTH($col) > $(ph)"
+
+# #2081: a key column that was a number and becomes text may hold numbers the engine made of text. SQLite's INTEGER affinity
+# stored "007" as 7; a server refused the text, so its column holds only numbers that were written as numbers.
+_key_text_was_numbered(::PormGPostgres, ::CanonicalType, ::CanonicalType)::Bool = false
+_key_text_was_numbered(::PormGSQLite, old::CanonicalType, new::CanonicalType)::Bool = old isa _NumericType && new isa _TextType
+_key_text_was_numbered(::PormGMySQL, ::CanonicalType, ::CanonicalType)::Bool = false
+
+# … and the child's value as an orphan count compares it with the parent: on SQLite the text the rebuilt column will hold, since
+# an INTEGER column against a text one compares as numbers, and 7 would find "007".
+_key_after_retype(::PormGPostgres, f, column::String)::String = column
+_key_after_retype(conn::PormGSQLite, f, column::String)::String =
+  f.old_type != f.new_type && _key_text_was_numbered(conn, parse_canonical_type(f.old_type, conn), parse_canonical_type(f.new_type, conn)) ?
+    "CAST($column AS TEXT)" : column
+_key_after_retype(::PormGMySQL, f, column::String)::String = column

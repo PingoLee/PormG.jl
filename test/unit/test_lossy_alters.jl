@@ -814,7 +814,7 @@ _la830_spec(ref; type = PormG.CInt64(), raw = "BIGINT") =
     PormG.ColumnSpec("circuitid", type, true, false, false, PormG.NoDefault(),
                      ref === nothing ? nothing : PormG.ForeignKeyRef(ref[1], nothing, ref[2], "CASCADE"),
                      PormG.CheckKind[], nothing, raw)
-_la830_fk(new, old) = Migrations._lossy_foreign_key(PormG.ColumnDelta(new, old, PormG.column_delta(new, old));
+_la830_fk(new, old, conn = PG_LA803) = Migrations._lossy_foreign_key(PormG.ColumnDelta(new, old, PormG.column_delta(new, old)), conn;
                                                     table = "race830", column = "circuitid")
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -831,6 +831,11 @@ _la830_fk(new, old) = Migrations._lossy_foreign_key(PormG.ColumnDelta(new, old, 
     @test isempty(_la830_fk(_la830_spec((nothing, "id")), _la830_spec(nothing)))                         # parent unknown
     # Retyped in the same change: the count would compare the OLD type with the parent key.
     @test isempty(_la830_fk(_la830_spec(("circuit830", "id")), _la830_spec(nothing; type = PormG.CText(), raw = "TEXT")))
+    # #2081: except SQLite's number column that becomes text, counted as the text it will hold: 7 is "7" and not "007".
+    text, number = _la830_spec(("driver", "code"); type = PormG.CText(), raw = "TEXT"), _la830_spec(nothing; raw = "INTEGER")
+    @test isempty(_la830_fk(text, number))
+    f = only(_la830_fk(text, number, SL_LA803))
+    @test f.kind === :add_foreign_key && occursin("\"code\" = CAST(pormg_child.\"circuitid\" AS TEXT)", _precheck_sql(SL_LA803, f)[1])
 end
 
 # ─────────────────────────────────────────────────────────────────────────────

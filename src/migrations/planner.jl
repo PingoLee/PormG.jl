@@ -1982,7 +1982,7 @@ function _plan_column_change!(conn::_SQLEngine,
 
   # 4. Add the constraint for an `:add` or a `:repoint` — and #830's finding for it: the rows whose
   #    value no parent holds fail the new key, on either engine.
-  append!(lossy_alters, _lossy_foreign_key(delta; table = String(catalog_table), column = drop_column))
+  append!(lossy_alters, _lossy_foreign_key(delta, conn; table = String(catalog_table), column = drop_column))
   _add_fk_constraint_in_alteration(conn, migration_plan, model_name, field_name, new_field, delta,
                                    hashed_name; drop_key_column = drop_column)
   return nothing
@@ -4051,5 +4051,15 @@ function _resolve_fk_targets_and_pk!(current_models::Dict{Symbol, Dict{Symbol, U
       Models.resolve_fk_target!(field, string(field_name), model.name, models_module; strict=false)
     end
   end
+  # #2081: a key's column type is its referenced field's, so a key with no answer stops here, as `set_models` stops it.
+  contradictions = Models.ModelContradiction[]
+  for (_, entry) in current_models
+    model = entry[:model]
+    model isa PormGModel || continue
+    for (field_name, field) in pairs(model.fields)
+      field isa Models.sRelationalColumn && Models._collect_key_chain_contradiction!(contradictions, model, field_name, field)
+    end
+  end
+  isempty(contradictions) || throw(Models.ModelDefinitionError(Models._render_contradictions(contradictions, models_module)))
   return nothing
 end

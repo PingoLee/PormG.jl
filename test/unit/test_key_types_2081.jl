@@ -1,0 +1,144 @@
+"""
+A ForeignKey or OneToOneField takes the type of the field it references (#2081).
+
+A key was an integer whatever it pointed at: to a text column it was created BIGINT, which a server refuses to constrain, and on
+SQLite "007" was stored as 7, which joined the rows of "7" and was deleted with them.
+
+    julia --project=test/integration test/unit/test_key_types_2081.jl
+"""
+
+using Test
+using PormG
+using Dates, UUIDs
+using PormG: ModelDefinitionError, Models, Migrations
+isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
+isdefined(Main, :KeyTypes2081) || include(joinpath(@__DIR__, "helper_key_types_2081.jl"))
+
+struct KtPg <: PormG.PormGPostgres end
+struct KtSl <: PormG.PormGSQLite end
+struct KtMy <: PormG.PormGMySQL end
+
+# A scratch folder, a SQLite file and its settings under a key of its own.
+function kt_scratch(f, name)
+  folder = mktempdir(); mkpath(joinpath(folder, "migrations"))
+  pool = PormG.ConnectionPool.SQLiteConnectionPool(joinpath(folder, "$name.sqlite"); pool_size = 1)
+  settings = PormG.Configuration.Settings(connections = pool, db_def_folder = folder)
+  settings.change_db = true; settings.change_data = true
+  PormG.config[name] = settings
+  try f(pool, settings, folder, name) finally delete!(PormG.config, name); PormG.ConnectionPool.close_pool!(pool) end
+end
+kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
+
+@testset "a key takes the type of the field it references (#2081)" begin
+  # ─────────────────────────────────────────────────────────────────────────────
+  # What: text, date and UUID keys, a key to a key and both kinds of link table, from the plan to every read and write on SQLite.
+  # Expected SQL: "driver" TEXT(3) … REFERENCES driver ("code"); … WHERE "driver" = ? bound to "007".
+  # Why: PormG documents such keys (`pk_field = "licence_no"`), and refused them or matched the wrong rows.
+  # ─────────────────────────────────────────────────────────────────────────────
+  kt_scratch(KeyTypes2081.run, "key_types_2081")
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # What: the column on each engine, and an integer key as it was: BIGINT, whatever the integer it references.
+  # Why: an integer key must plan no migration.
+  # ─────────────────────────────────────────────────────────────────────────────
+  @testset "the column's type" begin
+    column(f, conn) = PormG.Dialect._get_column_type(f, conn)
+    parent(field) = Models.Model("kt_parent", id = Models.IDField(), ref = field)
+    for (field, pg, sl, my) in ((Models.CharField(max_length = 3, unique = true), "VARCHAR(3)", "TEXT(3)", "VARCHAR(3)"), (Models.DateField(unique = true), "DATE", "DATE", "DATE"),
+                                (Models.UUIDField(unique = true), "UUID", "TEXT", "CHAR(36)"), (Models.DecimalField(max_digits = 8, decimal_places = 2, unique = true), "DECIMAL(8, 2)", "DECIMAL(8, 2)", "DECIMAL(8,2)"))
+      for make in (Models.ForeignKey, Models.OneToOneField)
+        key = make(parent(field); pk_field = "ref")
+        @test uppercase.((column(key, KtPg()), column(key, KtSl()), column(key, KtMy()))) == (pg, sl, my)
+        @test column(key, KtSl()) == column(field, KtSl()) && column(key, KtPg()) == column(field, KtPg())
+      end
+    end
+    for field in (Models.IDField(), Models.IntegerField(unique = true), Models.BigIntegerField(unique = true), Models.PositiveSmallIntegerField(unique = true))
+      key = Models.ForeignKey(Models.Model("kt_parent", ref = field); pk_field = "ref")
+      @test Models.value_field(key) === key
+      @test uppercase(column(key, KtPg())) == "BIGINT" && column(key, KtMy()) == "BIGINT"
+    end
+    # The target is a name until `set_models`: the key is an integer's until then.
+    @test uppercase(column(Models.ForeignKey("Driver"; pk_field = "code"), KtPg())) == "BIGINT"
+    # By the parent's column name, as `inspectdb` writes it.
+    renamed = Models.Model("kt_parent", id = Models.IDField(), ref = Models.CharField(max_length = 5, unique = true, db_column = "ref_no"))
+    @test column(Models.ForeignKey(renamed; pk_field = "ref_no"), KtMy()) == "VARCHAR(5)"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # What: what set_models refuses: keys that lead back to themselves, a pk_field that names nothing, a default the column cannot hold.
+  # Why: such a key has no type, and each was accepted and failed later, or never.
+  # ─────────────────────────────────────────────────────────────────────────────
+  @testset "a key with no answer is refused where it is declared" begin
+    register(text) = try KeyTypes2081.load_models("module models\nimport PormG.Models\n$text\nend", "key_types_refused"); nothing catch e; e end
+    kt_scratch("key_types_refused") do _, _, _, _
+      message(e) = (@test e isa ModelDefinitionError; replace(sprint(showerror, e), r"\e\[[0-9;]*m" => ""))
+      cycle = register("""A = Models.Model("kt_a", b = Models.OneToOneField("B", primary_key = true))
+        B = Models.Model("kt_b", a = Models.OneToOneField("A", primary_key = true))\nModels.@models A B""")
+      @test occursin("leads back to itself", message(cycle))
+      itself = register("""A = Models.Model("kt_a", id = Models.IDField(), up = Models.ForeignKey("A", pk_field = "up"))\nModels.@models A""")
+      @test occursin("leads back to itself", message(itself))
+      unknown = register("""A = Models.Model("kt_a", id = Models.IDField())\nB = Models.Model("kt_b", id = Models.IDField(), a = Models.ForeignKey("A", pk_field = "code"))\nModels.@models A B""")
+      @test occursin("has no such field or column", message(unknown)) && occursin("id", message(unknown))
+      parent = """A = Models.Model("kt_a", id = Models.IDField(), day = Models.DateField(unique = true), code = Models.CharField(max_length = 3, unique = true))\n"""
+      for (pk, default) in (("day", "\"soon\""), ("id", "\"SEN\""), ("code", "\"SENNA\""))
+        e = register(parent * """B = Models.Model("kt_b", id = Models.IDField(), a = Models.ForeignKey("A", pk_field = "$pk", default = $default))\nModels.@models A B""")
+        @test occursin("has a default", message(e))
+      end
+      good = parent * """B = Models.Model("kt_b", id = Models.IDField(), day = Models.ForeignKey("A", pk_field = "day", default = "1988-05-15", related_name = "b1"),
+        code = Models.ForeignKey("A", pk_field = "code", default = "007", related_name = "b2"), a = Models.ForeignKey("A", default = "7", related_name = "b3"))\nModels.@models A B"""
+      @test register(good) === nothing
+      # A chain of any length that ends somewhere is no cycle, and a model may reference itself.
+      @test register("""A = Models.Model("kt_a", code = Models.CharField(max_length = 3, primary_key = true), boss = Models.ForeignKey("A", null = true))\nModels.@models A""") === nothing
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # What: a SQLite table PormG made before: the plan changes the key's type and keeps every row, and the rows whose zeros SQLite
+  #   dropped are counted first and stop the plan when no parent holds what is left.
+  # Expected SQL: the twelve-step rebuild, INSERT INTO new (…) SELECT … FROM old.
+  # Why: 7 came from "007" or from "7", and no migration can tell. It must not fail half way, or lose a row.
+  # ─────────────────────────────────────────────────────────────────────────────
+  @testset "a table made before, on SQLite" begin
+    models = """module models\nimport PormG.Models
+      Driver = Models.Model("pormg_kt_old_driver", id = Models.IDField(), code = Models.CharField(max_length = 3, unique = true))
+      Result = Models.Model("pormg_kt_old_result", id = Models.IDField(), points = Models.IntegerField(), driver = Models.ForeignKey("Driver", pk_field = "code", on_delete = "CASCADE"))
+      Models.@models Driver Result\nend\n"""
+    for orphan in (false, true)
+      kt_scratch("key_types_old_$orphan") do pool, settings, folder, key
+        sql(s) = PormG.ConnectionPool.fetch(pool, s)
+        # The models with an integer key, then the column pointed at `code`, as 0.14.0 created it.
+        KeyTypes2081.plan(pool, settings, folder, models); KeyTypes2081.apply(pool, settings)
+        text = only(kt_rows(pool, "SELECT sql FROM sqlite_master WHERE name = 'pormg_kt_old_result'"))[1]
+        sql("DROP TABLE pormg_kt_old_result"); sql(replace(text, "\"driver\" TEXT(3)" => "\"driver\" INTEGER"))
+        foreach(sql, ("INSERT INTO pormg_kt_old_driver (id, code) VALUES (1, 'SEN'), (2, '007')", "INSERT INTO pormg_kt_old_result (id, points, driver) VALUES (10, 9, 'SEN')"))
+        orphan || sql("INSERT INTO pormg_kt_old_driver (id, code) VALUES (3, '7')")
+        sql("PRAGMA foreign_keys = OFF"); sql("INSERT INTO pormg_kt_old_result (id, points, driver) VALUES (11, 6, '007')")
+        @test kt_rows(pool, "SELECT typeof(driver) FROM pormg_kt_old_result ORDER BY id") == [("text",), ("integer",)]
+        @test occursin("driver", KeyTypes2081.plan(pool, settings, folder, models))
+        if orphan
+          e = try KeyTypes2081.apply(pool, settings); nothing catch e; e end
+          @test e isa PormG.MigrationPrecheckError && occursin("1 row(s) would fail", sprint(showerror, e)) && occursin("pormg_kt_old_driver", sprint(showerror, e))
+          @test kt_rows(pool, "SELECT typeof(driver) FROM pormg_kt_old_result ORDER BY id") == [("text",), ("integer",)]   # nothing ran
+        else
+          KeyTypes2081.apply(pool, settings)
+          @test kt_rows(pool, "SELECT id, points, driver, typeof(driver) FROM pormg_kt_old_result ORDER BY id") == [(10, 9, "SEN", "text"), (11, 6, "7", "text")]
+          @test KeyTypes2081.plan(pool, settings, folder, models) == ""
+        end
+      end
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # What: inspectdb reads the keys back, and its models plan nothing.
+  # Why: a key read back as an integer would be changed by the next plan.
+  # ─────────────────────────────────────────────────────────────────────────────
+  @testset "inspectdb" begin
+    kt_scratch("key_types_inspect") do pool, settings, folder, key
+      KeyTypes2081.plan(pool, settings, folder, KeyTypes2081.MODELS); KeyTypes2081.apply(pool, settings)
+      KeyTypes2081.quiet(() -> Migrations.import_models_from_sqlite(key; force_replace = true, file = "models.jl"))
+      generated = read(joinpath(folder, "models.jl"), String)
+      @test occursin("pk_field=\"code\"", replace(generated, " = " => "=")) && occursin("pk_field=\"day\"", replace(generated, " = " => "="))
+      @test KeyTypes2081.plan(pool, settings, folder, generated) == ""
+    end
+  end
+end

@@ -351,7 +351,7 @@ end
 # checked on every spelling, because both route here.
 function _having_alias_formatter(alias::MemoKey, instruc::SQLInstruction)
   memoized = memo_field(instruc, alias)
-  memoized === nothing || return memoized.formatter
+  memoized === nothing || return Models.value_field(memoized).formatter
   source = _projected_source(alias, instruc)
   # A `Value(...)` alias is a literal compared with a literal: there is no column type to hold the
   # value to. Its `.field` is the literal itself, so it must not reach `_expression_formatter`,
@@ -2102,12 +2102,14 @@ _text_cast_on_sqlite(field::PormGField) = _is_uuid_field(field) || _is_network_f
 # one method (`_column_kind`) is split over the union statically; answered as `PormGField`, the kind
 # lookup's `_column_kind(field, policy)` dispatched at run time, and a trimmed image found nothing compiled
 # for the field it met.
-_alias_column_field(column::String, instruc::SQLInstruction)::Union{Nothing,Models.AnyField} =
+# #2081: the field that says what the column's values are. The declared one, a key included, is `_declared_column_field`.
+_alias_column_field(column, instruc::SQLInstruction) = Models.value_field(_declared_column_field(column, instruc))
+_declared_column_field(column::String, instruc::SQLInstruction)::Union{Nothing,Models.AnyField} =
   haskey(instruc.object.model.fields, column) ? instruc.object.model.fields[column] :
                                                 memo_field(instruc, memo_key(:base, column))
-_alias_column_field(column::Union{CTEReference,JoinedReference}, instruc::SQLInstruction)::Union{Nothing,Models.AnyField} =
+_declared_column_field(column::Union{CTEReference,JoinedReference}, instruc::SQLInstruction)::Union{Nothing,Models.AnyField} =
   memo_field(instruc, memo_key(column))
-_alias_column_field(::Any, ::SQLInstruction) = nothing
+_declared_column_field(::Any, ::SQLInstruction) = nothing
 
 # One projection-alias predicate: the guards, then the left-hand side, the bound value and the
 # operator ladder. #692 lifted it out of the top-level alias branch in `get_filter_query` so that an

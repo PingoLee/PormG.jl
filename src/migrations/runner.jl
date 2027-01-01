@@ -868,7 +868,7 @@ function _precheck_sql(conn::Union{PormGPostgres, PormGSQLite}, f::LossyAlter;
     parent, key = f.references
     return ("SELECT COUNT(*) AS n FROM \"$table\" AS pormg_child WHERE pormg_child.$col IS NOT NULL " *
             "AND NOT EXISTS (SELECT 1 FROM $(q(parent)) AS pormg_parent " *
-            "WHERE pormg_parent.$(q(key)) = pormg_child.$col)", Any[])
+            "WHERE pormg_parent.$(q(key)) = $(_key_after_retype(conn, f, "pormg_child.$col")))", Any[])
   elseif f.kind === :text_cast
     pred, params = _has_input_validity(conn, server_version) ?
       ("pg_input_is_valid(CAST($col AS text), $(ph(1))) IS FALSE", Any[f.new_type]) :

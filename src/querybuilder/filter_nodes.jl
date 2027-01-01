@@ -1351,11 +1351,11 @@ function _operand_field(v::SQLTypeOper, instruc::SQLInstruction)::Tuple{Union{No
   name = col.field
   if name isa String
     fields = instruc.object.model.fields
-    haskey(fields, name) && return fields[name], name
+    haskey(fields, name) && return Models.value_field(fields[name]), name
   end
   key = memo_key(col)
   f = memo_field(instruc, key)
-  return f === nothing ? (nothing, "") : (f, key[2])
+  return f === nothing ? (nothing, "") : (Models.value_field(f), key[2])
 end
 
 # A model field's `formatter`, for a field held at `Models.AnyField` (#1599 layer 5). Every member of that
@@ -2058,7 +2058,7 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
       # Does this operator take `%` decoration? `add_parameter!` then routes the value through
       # `_apply_like_wildcards`, which picks the shape from the same constants (#604).
       is_like_op = v.operator in LIKE_WILDCARD_OPERATORS
-      _f_meta = instruc.object.model.fields[col.field]
+      _f_meta = Models.value_field(instruc.object.model.fields[col.field])   # #2081: what a key's values are
       _guard_vector_equality(v, _f_meta, col.field)   # #596
       # #576: was a hand-written `try` whose `catch` carried the note below; it is now the shared
       # `_guarded_format`, which also moves `add_parameter!` OUT of the guard. That is what #467
@@ -2091,6 +2091,7 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
     elseif (_vc_field = memo_field(instruc, memo_key(col))) !== nothing # #474
       @pormg_debug false
       is_like_op = v.operator in LIKE_WILDCARD_OPERATORS
+      _vc_field = Models.value_field(_vc_field)   # #2081, as above
       _guard_vector_equality(v, _vc_field, memo_key(col)[2])   # #596: the joined-path twin
       # #576: unguarded, and CONFIRMED — this is the ordinary joined-path filter, not an exotic
       # one. Any FK traversal lands here, because `"driverid__dob"` is not a key of `model.fields`,

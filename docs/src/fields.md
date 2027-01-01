@@ -1695,12 +1695,12 @@ Car_setup.objects.create("settings" => Dict("front_wing"=>5, "tyre_pressure"=>21
 
 **Purpose**: Many-to-one relationships linking records to a single target record.
 
-**Database Type**: `BIGINT` with foreign key constraint
+**Database Type**: the type of the field it references, with a foreign key constraint ([table below](#The-type-of-a-key))
 
 **Use Cases**: Categories, users, parent-child relationships.
 
 **FK Value Contract**:
-- ForeignKey fields accept scalar primary-key values, including `0`, when that key exists in the referenced table.
+- ForeignKey fields accept scalar values of the field they reference, including `0`, when that key exists in the referenced table.
 - Use `nothing` or `missing` to write SQL `NULL` on nullable FK columns.
 
 ```julia
@@ -1762,11 +1762,39 @@ The two "requires" above are enforced, not advisory: registering a model with `S
 such contradiction in the module is reported in that one error, naming each offending model, field
 and fix, so a schema carrying several of them is fixed in a single pass.
 
+#### The type of a key
+
+A `ForeignKey` or a `OneToOneField` takes the type of the field it references: `pk_field`, or the target's primary key
+([#2081](https://github.com/PingoLee/PormG.jl/issues/2081)). The column, and every value you write, filter by or read back, follow it:
+
+| The key references | PostgreSQL | SQLite | MySQL |
+| :--- | :--- | :--- | :--- |
+| `IDField` or any integer field | `BIGINT` | `INTEGER` | `BIGINT` |
+| `CharField(max_length = 3)` | `VARCHAR(3)` | `TEXT(3)` | `VARCHAR(3)` |
+| `DateField` | `DATE` | `DATE` | `DATE` |
+| `UUIDField` | `UUID` | `TEXT` | `CHAR(36)` |
+| another key | the type of the field that one ends in | | |
+
+```julia
+Driver = Models.Model("driver", id = Models.IDField(), code = Models.CharField(max_length = 3, unique = true))
+Result = Models.Model("result", id = Models.IDField(),
+    driver = Models.ForeignKey(Driver, pk_field = "code", default = "SEN", on_delete = "CASCADE"))
+
+M.Result.objects.create("driver" => "007")
+M.Result.objects.filter("driver" => "007")      # never the results of "7"
+```
+
+- A `default` is a value of the referenced field too, and `set_models` checks it.
+- A target given by name (`ForeignKey("Driver")`) is found by `set_models`. Until then the key is taken as an integer one, so read
+  `Dialect` types and run queries after it. The migration commands find the targets themselves.
+- `set_models` raises `ModelDefinitionError` for a key that leads back to itself (`A`'s key references `B`'s, which references
+  `A`'s), since its column would have no type, and for a `pk_field` that names no field or column of the target.
+
 ### OneToOneField(to_model)
 
 **Purpose**: Strict one-to-one relationships where each record corresponds to exactly one target record.
 
-**Database Type**: `BIGINT` with unique foreign key constraint
+**Database Type**: the type of the field it references ([The type of a key](#The-type-of-a-key)), with a unique foreign key constraint
 
 **Use Cases**: Driver profiles, settings, model extensions.
 

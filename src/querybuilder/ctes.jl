@@ -1017,10 +1017,10 @@ _has_formatter(f::PormGField)::Bool = Models._with_any_field(_has_formatter_at, 
 _has_formatter_at(::T) where {T<:PormGField} = hasfield(T, :formatter)
 _field_formatter(f::PormGField) = Models._with_any_field(_field_formatter_at, f)
 _field_formatter_at(f::T) where {T<:PormGField} = hasfield(T, :formatter) ? getfield(f, :formatter) : nothing
-_is_number_field(f::PormGField) = _has_formatter(f) && _field_formatter(f) === Models.format_number_sql
+_is_number_field(f::PormGField) = _has_formatter(f) && _field_formatter(Models.value_field(f)) === Models.format_number_sql
 _is_integral_field(f::PormGField) = f isa Union{Models.sIntegerField, Models.sBigIntegerField,
-  Models.sPositiveSmallIntegerField, Models.sPositiveIntegerField, Models.sIDField, Models.sForeignKey,
-  Models.sOneToOneField}
+  Models.sPositiveSmallIntegerField, Models.sPositiveIntegerField, Models.sIDField} ||
+  (f isa Models.sRelationalColumn && Models.value_field(f) === f)   # #2081: a key to a text column holds text
 
 # Fields of one struct type agree; numbers promote as they always have (all integral → integer,
 # otherwise float); text-with-text and the other same-formatter families keep the first field. Two
@@ -1050,14 +1050,14 @@ function _unify_case_fields(fields::Vector{PormGField}, field::String)
     end
     return integral ? Models.IntegerField() : Models.FloatField()
   end
-  formatter = _has_formatter(first_field) ? _field_formatter(first_field) : nothing
-  shares(f) = _has_formatter(f) && _field_formatter(f) === formatter
+  formatter = _has_formatter(first_field) ? _field_formatter(Models.value_field(first_field)) : nothing
+  shares(f) = _has_formatter(f) && _field_formatter(Models.value_field(f)) === formatter
   if formatter !== nothing
     all_share = true
     for f in fields
       shares(f) || (all_share = false; break)
     end
-    all_share && return first_field
+    all_share && return Models.value_field(first_field)   # two keys to different parents: their values, and no relation to follow
   end
   idx = 0
   for (i, f) in enumerate(fields)

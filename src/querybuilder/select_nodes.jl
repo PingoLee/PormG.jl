@@ -768,21 +768,8 @@ _temporal_operand(x) = x
 # `PormGModel`), so the key field read off it is `AnyField` too. Untyped, the caller merged the answers
 # of its 28 split calls into the abstract `PormGField`, and its `hasproperty`, `_temporal_reads` and
 # `_field_label` calls on the answer dispatched at run time.
-function _relation_key_field(field::Models.AnyField, instruc::SQLInstruction)::Union{Nothing, Models.AnyField}
-  for _ in 1:8
-    field isa Union{Models.sForeignKey, Models.sOneToOneField} || return field
-    mod = instruc.object.model._module
-    target = field.to isa PormGModel ? field.to :
-             (field.to isa AbstractString && mod isa Module) ? Models._resolve_target_model(field.to, mod) :
-             nothing
-    target isa Models.ModelType || return nothing
-    pk = field.pk_field === nothing ? Models.get_model_pk_field(target) : field.pk_field
-    pk === nothing && return nothing
-    field = get(target.fields, String(pk), nothing)
-    field isa PormGField || return nothing
-  end
-  return nothing
-end
+_relation_key_field(field::Models.AnyField, instruc::SQLInstruction)::Union{Nothing, Models.AnyField} =
+  Models.key_end_field(field, instruc.object.model._module)
 
 # The temporal kind a date function's operand has, from the type walk (a column, a literal, an
 # expression), for the engines that spell a part by it (MySQL's date arms in `Dialect`); `nothing` when
@@ -804,7 +791,7 @@ function _check_temporal_operand(v::FObject, instruc::SQLInstruction)
   found === nothing && return nothing
   row, part = found
   column = _temporal_operand(v.column)
-  declared = _alias_column_field(column, instruc)
+  declared = _declared_column_field(column, instruc)
   declared isa PormGField || return _check_temporal_expression(v, row, part, instruc)
   declared isa Models.sManyToManyField && return nothing
   field = _relation_key_field(declared, instruc)
@@ -929,13 +916,11 @@ function _pad_textless(operand, instruc::SQLInstruction)::Union{String,Nothing}
   formatter = _expression_formatter(operand, instruc)
   column = operand isa FExpression && operand.operation === nothing ? operand.field_name : operand
   column = column isa SQLField ? column.field : column
-  field = _alias_column_field(column, instruc)
+  field = _declared_column_field(column, instruc)
   relation = ""
   if field isa Models.sRelationalColumn
-    target = field.to
-    (target isa PormGModel && field.pk_field !== nothing) || return nothing
     relation = string(nameof(typeof(field)))[2:end]
-    field = get(target.fields, String(field.pk_field), nothing)
+    field = _relation_key_field(field, instruc)
     field isa PormGField || return nothing
     formatter = hasproperty(field, :formatter) ? field.formatter : nothing
   end

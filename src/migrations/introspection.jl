@@ -368,7 +368,7 @@ function _default_or_drop(table_name, probe::ColumnSpec, raw,
     end
     return ExpressionDefault(canonical_db_default(cleaned.sql))
   end
-  if arm === :reference
+  if arm === :reference && probe.type isa Union{CInt16, CInt32, CInt64}   # any other key's default is its column's type's (#2081)
     value = _fk_default_or_warn(cleaned, table_name, probe.name)
     return value === nothing ? NoDefault() : _literal_default(value)
   end

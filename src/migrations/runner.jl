@@ -615,9 +615,9 @@ function _parse_lossy_alter_header(body::AbstractString, file::AbstractString)::
   # count nothing, so it is refused the same way.
   kind === :add_composite_unique && isempty(members) && bad("of kind `add_composite_unique` has no `member` field")
   references = nothing
-  if kind === :add_foreign_key
+  if kind === :add_foreign_key || kind === :key_text
     (haskey(fields, "ref_table") && haskey(fields, "ref_column")) ||
-      bad("of kind `add_foreign_key` has no `ref_table` / `ref_column` field")
+      bad("of kind `$kind` has no `ref_table` / `ref_column` field")
     references = (fields["ref_table"], fields["ref_column"])
   end
   kind === :add_check && !haskey(fields, "condition") && bad("of kind `add_check` has no `condition` field")
@@ -828,6 +828,7 @@ ALTER would fail on — not an estimate:
 - `:add_check` — the rows whose condition is FALSE. A NULL condition passes a CHECK on both engines,
   and `NOT (NULL)` is NULL, so they are not counted either.
 - `:add_foreign_key` — the non-NULL values no parent row holds.
+- `:key_text` — the values a parent matches as a number and not as text (#2081, SQLite).
 - `:text_cast` — the non-NULL values the target type does not accept (#828), asked of the server's own
   input function with `pg_input_is_valid` — the parser the `USING` cast runs, typmod included, so an
   overflow counts too. That function is PostgreSQL 16+; on an older `server_version` (an `Int` in
@@ -869,6 +870,12 @@ function _precheck_sql(conn::Union{PormGPostgres, PormGSQLite}, f::LossyAlter;
     return ("SELECT COUNT(*) AS n FROM \"$table\" AS pormg_child WHERE pormg_child.$col IS NOT NULL " *
             "AND NOT EXISTS (SELECT 1 FROM $(q(parent)) AS pormg_parent " *
             "WHERE pormg_parent.$(q(key)) = $(_key_after_retype(conn, f, "pormg_child.$col")))", Any[])
+  elseif f.kind === :key_text
+    # #2081: joined now, by a comparison SQLite makes as numbers, and not as the text the column will hold.
+    parent, key = f.references
+    joined = "EXISTS (SELECT 1 FROM $(q(parent)) AS pormg_parent WHERE pormg_parent.$(q(key)) = "
+    return ("SELECT COUNT(*) AS n FROM \"$table\" AS pormg_child WHERE $(joined)pormg_child.$col) " *
+            "AND NOT $(joined)$(_key_after_retype(conn, f, "pormg_child.$col")))", Any[])
   elseif f.kind === :text_cast
     pred, params = _has_input_validity(conn, server_version) ?
       ("pg_input_is_valid(CAST($col AS text), $(ph(1))) IS FALSE", Any[f.new_type]) :
@@ -1064,7 +1071,7 @@ function _live_column_exists(conn::PormGPostgres, table::AbstractString, column:
 end
 
 _live_column_exists(conn::PormGSQLite, table::AbstractString, column::AbstractString)::Bool =
-  String(column) in _sqlite_table_xinfo_columns(conn, table)
+  lowercase(String(column)) in lowercase.(_sqlite_table_xinfo_columns(conn, table))   # a column name has no case on SQLite
 
 function _live_column_exists(conn::PormGMySQL, table::AbstractString, column::AbstractString)::Bool
   rows = fetch(conn, "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?",
@@ -1109,7 +1116,7 @@ end
 # uncountable case: there is no trusted condition to count with.
 function _finding_countable(conn::_SQLEngine, f::LossyAlter)::Bool
   f.kind === :add_check && return f.condition !== nothing
-  f.kind === :add_foreign_key && return _live_column_exists(conn, f.references[1], f.references[2])
+  (f.kind === :add_foreign_key || f.kind === :key_text) && return _live_column_exists(conn, f.references[1], f.references[2])
   return true
 end
 

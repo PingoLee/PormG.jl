@@ -333,10 +333,7 @@ function _column_default(field::PormGField, conn::_SQLEngine)::ColumnDefault
   db_expr === nothing || return ExpressionDefault(canonical_db_default(db_expr))
   value = _slot(field, :default, nothing)
   value === nothing && return NoDefault()
-  # #2081: a key's default is held as text until its target says what it is: read it as the catalog's literal is read.
-  if value isa String && field isa Models.sRelationalColumn
-    value = _coerce_default(value, parse_canonical_type(_render_column_type(field, conn), conn))
-  end
+  field isa Models.sRelationalColumn && (value = Models.held_default(field))   # #2081: a key's is held as text
   return _literal_default(value)
 end
 
@@ -1147,6 +1144,7 @@ Every kind a [`LossyAlter`](@ref) can carry, with its class — the closed set, 
 | `:drop_timezone` | PostgreSQL | `:silent` | `timestamptz` becomes `timestamp`, dropping the offset |
 | `:text_affinity` | SQLite | `:silent` | text becomes a numeric/boolean column, so `'0042'` stores as `42` |
 | `:text_cast` | PostgreSQL, MySQL | `:rows` | text becomes a number, boolean, date, timestamp, UUID, JSON, an IP address or network, or an array (the plan casts with `USING`) — or an array's element type changes other than by widening (it converts through text) — and some values do not parse |
+| `:key_text` | SQLite | `:rows` | the number column of a key with no constraint becomes text, and rows that join now as numbers (7 and `"007"`) would stop joining |
 | `:host_bits` | PostgreSQL | `:rows` | an IP address (`inet`) becomes a network (`cidr`), and some values have bits set right of their mask (`10.0.0.1/24`) |
 | `:to_boolean` | PostgreSQL, MySQL | `:silent` | a number becomes a boolean (`USING "c" <> 0`), so every non-zero value becomes `true` |
 | `:drop_default` | PostgreSQL, MySQL | `:silent` | a `USING` retype (on MySQL, any retype) must drop a database default the model does not declare, and nothing puts it back |
@@ -1178,6 +1176,7 @@ const LOSSY_ALTER_KINDS = (
   decimal_scale      = :silent,
   text_cast          = :rows,
   host_bits          = :rows,
+  key_text           = :rows,
   to_integer         = :silent,
   to_boolean         = :silent,
   drop_default       = :silent,
@@ -1357,8 +1356,8 @@ whose value has no parent row fail the constraint. `table` and `column` are the 
 None when the parent's physical table is unknown, or when the same change retypes the column — the
 count would compare the child's OLD type against the parent key, which PostgreSQL may reject as a
 query; the database still checks such a key when the migration runs. The exception is SQLite's number
-column that becomes text (#2081), counted as the text it will hold, also for a `field` with no
-constraint (`db_constraint = false`): its rows joined as numbers, and would stop joining with no error.
+column that becomes text (#2081), counted as the text it will hold. For a `field` with no constraint
+(`db_constraint = false`) the finding is `:key_text`: the rows that join now as numbers and would stop joining.
 """
 function _lossy_foreign_key(delta::ColumnDelta, conn::_SQLEngine; table::AbstractString, column::AbstractString, field = nothing)::Vector{LossyAlter}
   ref, old_ref = delta.new_spec.reference, delta.old_spec.reference
@@ -1367,7 +1366,7 @@ function _lossy_foreign_key(delta::ColumnDelta, conn::_SQLEngine; table::Abstrac
   if :type in delta && _key_text_was_numbered(conn, delta.old_spec.type, delta.new_spec.type)
     parent = ref === nothing && field isa Models.sRelationalColumn ? _key_reference(field) : ref
     (parent === nothing || parent.table === nothing) && return LossyAlter[]
-    return [LossyAlter(:add_foreign_key, table, column, delta.old_spec.raw, delta.new_spec.raw; references = (parent.table, parent.column))]
+    return [LossyAlter(ref === nothing ? :key_text : :add_foreign_key, table, column, delta.old_spec.raw, delta.new_spec.raw; references = (parent.table, parent.column))]
   end
   (ref === nothing || ref.table === nothing || :type in delta) && return LossyAlter[]
   # The same decision `_fk_constraint_action` makes: a new key, or one whose target moved.

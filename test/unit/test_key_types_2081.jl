@@ -139,6 +139,20 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
+  # What: a key's default in the DDL, beside a plain field's with the same declaration.
+  # Expected SQL: … DEFAULT '14:30:00' for `default = "14:30"`, on both.
+  # Why: the text went in as it was written. A new column filled the old rows with a value no parent holds, and the next plan was empty.
+  # ─────────────────────────────────────────────────────────────────────────────
+  @testset "a default has the form of the referenced field" begin
+    for (make, texts) in ((Models.TimeField, ("14:30", "14:30:00.500")), (Models.DurationField, ("1:30:00", "1:27.452")), (Models.DateTimeField, ("1950-05-13T14:00:00", "1950-05-13T14:00:00Z")),
+                          (Models.DateField, ("1988-05-15",)), (Models.FloatField, ("1.50",))), text in texts, conn in (KtPg(), KtSl(), KtMy())
+      key = Models.ForeignKey(Models.Model("kt_parent", id = Models.IDField(), ref = make(unique = true)); pk_field = "ref", default = text, null = true)
+      default(field) = match(r"DEFAULT (\S+)", PormG.Dialect.field_to_column("c", field, conn))[1]
+      @test default(key) == default(make(default = text, null = true))
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
   # What: a `pk_field` in another letter case, as `inspectdb` writes the constraint `REFERENCES driver(driverid)` over `driverId`.
   # Why: SQLite and MySQL take any case. Such a model worked, and its key to an integer must not be refused now.
   # ─────────────────────────────────────────────────────────────────────────────
@@ -146,6 +160,15 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
     parent = Models.Model("kt_parent", driverId = Models.IDField(), code = Models.CharField(max_length = 3, unique = true))
     @test Models.referenced_field_name(parent, "driverid") == "driverId" && Models.referenced_field_name(parent, "driver") === nothing
     @test PormG.Dialect._get_column_type(Models.ForeignKey(parent; pk_field = "CODE"), KtMy()) == "VARCHAR(3)"
+    # Registered, it takes the field's own spelling, which PostgreSQL quotes, and the column of a renamed field.
+    kt_scratch("key_types_case") do _, _, _, key
+      M = KeyTypes2081.load_models("""module models\nimport PormG.Models
+        Driver = Models.Model("pormg_kt_case", driverId = Models.IDField(), code = Models.CharField(max_length = 3, unique = true, db_column = "r_col"))
+        Lap = Models.Model("pormg_kt_case_lap", id = Models.IDField(), a = Models.ForeignKey("Driver", pk_field = "driverid", related_name = "a"), b = Models.ForeignKey("Driver", pk_field = "CODE", related_name = "b"))
+        Models.@models Driver Lap\nend""", key)
+      @test Base.invokelatest(() -> (M.Lap.fields["a"].pk_field, Models.fk_target_column(M.Lap.fields["b"]))) == ("driverId", "r_col")
+      @test Base.invokelatest(() -> occursin("\"Tb_1\".\"r_col\"", M.Lap.objects.values("b__driverId").list(show_query = :sql)))
+    end
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
@@ -155,12 +178,12 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
   # Why: 7 came from "007" or from "7", and no migration can tell. It must not fail half way, or lose a row.
   # ─────────────────────────────────────────────────────────────────────────────
   @testset "a table made before, on SQLite" begin
-    models = """module models\nimport PormG.Models
+    declared = """module models\nimport PormG.Models
       Driver = Models.Model("pormg_kt_old_driver", id = Models.IDField(), code = Models.CharField(max_length = 3, unique = true))
       Result = Models.Model("pormg_kt_old_result", id = Models.IDField(), points = Models.IntegerField(), driver = Models.ForeignKey("Driver", pk_field = "code", on_delete = "CASCADE"))
       Models.@models Driver Result\nend\n"""
-    for (orphan, constraint) in ((false, true), (true, true), (true, false))
-      models = constraint ? models : replace(models, "pk_field = \"code\"" => "pk_field = \"code\", db_constraint = false")
+    for (orphan, constraint) in ((false, true), (true, true), (true, false), (false, false))
+      models = constraint ? declared : replace(declared, "pk_field = \"code\"" => "pk_field = \"code\", db_constraint = false")
       kt_scratch("key_types_old_$(orphan)_$constraint") do pool, settings, folder, key
         sql(s) = PormG.ConnectionPool.fetch(pool, s)
         # The models with an integer key, then the column pointed at `code`, as 0.14.0 created it.
@@ -169,16 +192,19 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
         sql("DROP TABLE pormg_kt_old_result"); sql(replace(text, "\"driver\" TEXT(3)" => "\"driver\" INTEGER"))
         foreach(sql, ("INSERT INTO pormg_kt_old_driver (id, code) VALUES (1, 'SEN'), (2, '007')", "INSERT INTO pormg_kt_old_result (id, points, driver) VALUES (10, 9, 'SEN')"))
         orphan || sql("INSERT INTO pormg_kt_old_driver (id, code) VALUES (3, '7')")
+        # Without a constraint a row may point at nothing. It joined nothing and will join nothing, so it stops no plan.
+        constraint || sql("INSERT INTO pormg_kt_old_result (id, points, driver) VALUES (9, 1, 0)")
+        dangling = constraint ? [] : [("integer",)]
         sql("PRAGMA foreign_keys = OFF"); sql("INSERT INTO pormg_kt_old_result (id, points, driver) VALUES (11, 6, '007')")
-        @test kt_rows(pool, "SELECT typeof(driver) FROM pormg_kt_old_result ORDER BY id") == [("text",), ("integer",)]
+        @test kt_rows(pool, "SELECT typeof(driver) FROM pormg_kt_old_result ORDER BY id") == [dangling; ("text",); ("integer",)]
         @test occursin("driver", KeyTypes2081.plan(pool, settings, folder, models))
         if orphan
           e = try KeyTypes2081.apply(pool, settings); nothing catch e; e end
           @test e isa PormG.MigrationPrecheckError && occursin("1 row(s) would fail", sprint(showerror, e)) && occursin("pormg_kt_old_driver", sprint(showerror, e))
-          @test kt_rows(pool, "SELECT typeof(driver) FROM pormg_kt_old_result ORDER BY id") == [("text",), ("integer",)]   # nothing ran
+          @test kt_rows(pool, "SELECT typeof(driver) FROM pormg_kt_old_result ORDER BY id") == [dangling; ("text",); ("integer",)]   # nothing ran
         else
           KeyTypes2081.apply(pool, settings)
-          @test kt_rows(pool, "SELECT id, points, driver, typeof(driver) FROM pormg_kt_old_result ORDER BY id") == [(10, 9, "SEN", "text"), (11, 6, "7", "text")]
+          @test kt_rows(pool, "SELECT id, points, driver, typeof(driver) FROM pormg_kt_old_result ORDER BY id") == [constraint ? [] : [(9, 1, "0", "text")]; (10, 9, "SEN", "text"); (11, 6, "7", "text")]
           @test KeyTypes2081.plan(pool, settings, folder, models) == ""
         end
       end

@@ -48,7 +48,7 @@ Keep the keys that end in a column that is not an integer. With none, there is n
 
 1. Run `makemigrations`. For such a key on **SQLite** it proposes `INTEGER` to `TEXT`. The table is rebuilt and every row is kept.
 2. **Zeros that SQLite dropped do not come back.** `7` was stored for both `"007"` and `"7"`, and after the change it is `"7"`. A row whose
-   value no parent holds is counted, with `db_constraint = false` too, and `migrate` refuses the plan. Correct those rows first. A `"007"` that now reads `"7"`, where
+   value no parent holds is counted (with `db_constraint = false`, one that joined and would stop joining), and `migrate` refuses the plan. Correct those rows first. A `"007"` that now reads `"7"`, where
    a parent `"7"` exists, **cannot be detected**: compare those rows with your source. This lists the values at risk:
 
    ```julia

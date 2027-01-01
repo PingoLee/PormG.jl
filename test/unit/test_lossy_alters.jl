@@ -887,6 +887,7 @@ end
                 "Create check constraint: ck" => "ALTER TABLE \"race830\" ADD CONSTRAINT \"ck\" CHECK ($cond);"))
         findings = [LossyAlter(:add_composite_unique, "race830", "uq", "", ""; columns = ["name", "co,de\t"]),
                     LossyAlter(:add_foreign_key, "race830", "circuitid", "BIGINT", "BIGINT"; references = ("circuit830", "id")),
+                    LossyAlter(:key_text, "race830", "circuitid", "INTEGER", "TEXT"; references = ("circuit830", "ref")),
                     LossyAlter(:add_check, "race830", "ck", "", ""; condition = cond)]
         PormG.Generator.generate_migration_plan("p.jl", plan, dir; lossy_alters = findings)
         @test _plan_lossy_alters(joinpath(dir, "p.jl")) == findings

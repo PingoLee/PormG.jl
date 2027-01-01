@@ -1457,6 +1457,21 @@ function format_key_default(x::AbstractString)::Union{Int64,String}
 end
 format_key_default(x::Union{Date, DateTime, ZonedDateTime, Time, UUIDs.UUID, AbstractFloat})::String = string(x)
 
+# The default as the referenced field itself would hold it: that field's own constructor reads the text, so the DDL prints
+# `'14:30:00'` for `default = "14:30"`, as the field does. A row filled with any other spelling would match no parent.
+function held_default(field::AnyField)
+  default = field.default
+  (default isa String && field isa sRelationalColumn) || return default
+  ends = value_field(field)
+  ends isa sDateTimeField && return DateTimeField(; default).default
+  ends isa sTimeField && return TimeField(; default).default
+  ends isa sDurationField && return DurationField(; default).default
+  ends isa sDateField && return DateField(; default).default
+  ends isa sFloatField && return FloatField(; default).default
+  ends isa sDecimalField && return DecimalField(; max_digits = ends.max_digits, decimal_places = ends.decimal_places, default).default
+  return default
+end
+
 # The default as the referenced field's value, or the contradiction it is.
 function _settle_key_default!(out::Vector{ModelContradiction}, model::PormGModel, field_name::AbstractString,
                               field::sRelationalColumn, referenced::AnyField)
@@ -1505,6 +1520,8 @@ function _collect_key_chain_contradiction!(out::Vector{ModelContradiction}, mode
         "Name one of its fields: $(join(target.field_names, ", "))."))
       return out
     end
+    # Written in another letter case (`inspectdb` copies the constraint's): kept in the field's own, which every statement quotes.
+    name == pk || field_db_column(target.fields[name], name) == pk || (at.pk_field = name)
     at = target.fields[name]
   end
   _settle_key_default!(out, model, field_name, field, at)

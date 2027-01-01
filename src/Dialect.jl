@@ -2652,7 +2652,7 @@ function field_to_column(col_name::String, field::PormGField, conn::PormGPostgre
   elseif db_expr !== nothing
     push!(constraints, "DEFAULT $db_expr")
   elseif field.default !== nothing || temporary_default !== nothing
-    default_value = field.default !== nothing ? field.default : temporary_default
+    default_value = field.default !== nothing ? Models.held_default(field) : temporary_default
     push!(constraints, "DEFAULT $(_column_default_sql(default_value, conn, col_name))")
   end
 
@@ -2750,7 +2750,7 @@ function field_to_column(col_name::String, field::PormGField, conn::PormGSQLite;
   if db_expr !== nothing
     push!(constraints, "DEFAULT $db_expr")
   elseif !deferring && (field.default !== nothing || temporary_default !== nothing)
-    default_value = field.default !== nothing ? field.default : temporary_default
+    default_value = field.default !== nothing ? Models.held_default(field) : temporary_default
     push!(constraints, "DEFAULT $(_column_default_sql(default_value, conn, col_name))")
   end
 
@@ -5189,7 +5189,7 @@ function _mysql_default_clause(field::PormGField, col_name::AbstractString, base
     word == "CURRENT_DATE" && return "DEFAULT (CURRENT_DATE)"
     return "DEFAULT $(db_expr)"
   end
-  value = field.default !== nothing ? field.default : temporary_default
+  value = field.default !== nothing ? Models.held_default(field) : temporary_default
   value === nothing && return nothing
   value isa AbstractVector{UInt8} && throw(_mysql_no_byte_literal("A default value for the binary column \"$(col_name)\""))
   literal = _column_default_sql(value, conn, col_name)

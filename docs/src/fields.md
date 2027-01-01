@@ -1789,8 +1789,8 @@ M.Result.objects.filter("driver" => "007")      # never the results of "7"
 - A target given by name (`ForeignKey("Driver")`) is found by `set_models`. Until then the key is taken as an integer one, so read
   `Dialect` types and run queries after it. The migration commands find the targets themselves.
 - `set_models` raises `ModelDefinitionError` for a key that leads back to itself (`A`'s key references `B`'s, which references
-  `A`'s), since its column would have no type, and for a `pk_field` that names no field or column of the target (a difference in letter case
-  only is accepted).
+  `A`'s), since its column would have no type, and for a `pk_field` that names no field or column of the target. One that differs in letter
+  case only takes the field's own spelling.
 
 ### OneToOneField(to_model)
 

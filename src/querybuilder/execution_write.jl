@@ -1910,6 +1910,7 @@ function update(objct::SQLObject; table_alias::Union{Nothing, SQLTableAlias} = n
 
     # Don't allow to update a field without filter
     instruction._where |> isempty && throw(UnsafeMutationError("update() requires a filter — refusing to update every row. Add .filter(...) before .update(...)."))
+    _refuse_unread_join_condition(work, connection, "update()")   # #2079
   
     parameters = _engine_collector(connection, instruction.parameters)   # the build above made it (#1599 layer 7)
     fields = model.field_names

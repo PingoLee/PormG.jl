@@ -213,6 +213,9 @@ function build(object::SQLObjectQuery;   # #1698: the body stores it in `Instruc
   # #1431: the caller checks the RIGHT/FULL capability rows against the statement it prints, which is
   # not always this build's join text (`update()`; see `_require_outer_join`).
   defer_outer_join_check::Bool=false,
+  # #2079: collects the alias of every row a filter reads (`RenderScope.set_reads`), for the check a mutation makes before
+  # its statement is built (`_refuse_unread_join_condition`). `nothing` everywhere else.
+  where_reads::Union{Nothing,Set{String}}=nothing,
   # #1557: the CTE whose body this build renders ("" for none), and whether the query declaring it is
   # correlated, for the `OuterRef` refusal.
   cte_body::String="",
@@ -287,7 +290,11 @@ function build(object::SQLObjectQuery;   # #1698: the body stores it in `Instruc
       _record_wildcard_projection_kinds!(instruct)
 
       with_bucket(instruct, :where) do
-        with_scope(() -> get_filter_query(object, instruct), instruct; phase = :row, label = "a filter", introducer = :filter)
+        # Two calls, so each has one concrete keyword type (#1698).
+        where_reads === nothing ?
+          with_scope(() -> get_filter_query(object, instruct), instruct; phase = :row, label = "a filter", introducer = :filter) :
+          with_scope(() -> get_filter_query(object, instruct), instruct; phase = :row, label = "a filter", introducer = :filter,
+                     set_reads = where_reads)
       end
 
       # #404: ORDER BY resolves HERE, before build_row_join_sql_text renders row_join into SQL. A path

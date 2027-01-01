@@ -66,7 +66,7 @@ function fill_crossed(t::CrossedTarget, tables::Tables)
   for table in reverse(CROSSED_ORDER); crossed_sql(t, "DELETE FROM $(crossed_table(table))"); end
   for table in CROSSED_ORDER
     isempty(tables[table]) && continue
-    fields = CROSSED[table]
+    fields = [f for f in CROSSED[table] if table !== :entry || f[1] !== :id]     # a link is numbered by the database, which then goes on from there
     rows = join(["(" * join([_sql(r[f[1]]) for f in fields], ", ") * ")" for r in tables[table]], ", ")
     crossed_sql(t, "INSERT INTO $(crossed_table(table)) ($(join([f[2] for f in fields], ", "))) VALUES $rows")
   end

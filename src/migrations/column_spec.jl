@@ -1017,7 +1017,17 @@ function column_delta(new_field::PormGField, old_spec::ColumnSpec,
                       conn::_SQLEngine;
                       name::AbstractString = "")::ColumnDelta
   new_spec = _spec_or_degraded(new_field, conn, "<uncompilable:new>"; name = name)
+  old_spec = _in_declared_case(new_spec, old_spec, conn)
   return ColumnDelta(new_spec, old_spec, column_delta(new_spec, old_spec))
+end
+# The live side with its parent's column spelled as the declared side spells it, where the engine reads both as one name.
+function _in_declared_case(new_spec::ColumnSpec, old_spec::ColumnSpec, conn::_SQLEngine)::ColumnSpec
+  ref, live = new_spec.reference, old_spec.reference
+  (ref === nothing || live === nothing || ref.column == live.column || !_column_names_ignore_case(conn) ||
+   lowercase(ref.column) != lowercase(live.column)) && return old_spec
+  s = old_spec
+  return ColumnSpec(s.name, s.type, s.nullable, s.primary_key, s.unique, s.default, ForeignKeyRef(live.table, live.binding, ref.column, live.on_delete),
+                    s.checks, s.identity, s.raw)
 end
 
 # ── Lossy column changes (#803) ──────────────────────────────────────────────────────────────────

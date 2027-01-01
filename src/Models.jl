@@ -1468,6 +1468,8 @@ function held_default(field::AnyField)
   ends isa sDurationField && return DurationField(; default).default
   ends isa sDateField && return DateField(; default).default
   ends isa sFloatField && return FloatField(; default).default
+  ends isa sGenericIPAddressField && return GenericIPAddressField(; default).default
+  ends isa sCIDRField && return CIDRField(; default).default
   ends isa sDecimalField && return DecimalField(; max_digits = ends.max_digits, decimal_places = ends.decimal_places, default).default
   return default
 end
@@ -1486,6 +1488,7 @@ function _settle_key_default!(out::Vector{ModelContradiction}, model::PormGModel
       limit = hasproperty(referenced, :max_length) ? referenced.max_length : nothing
       limit isa Integer && length(text) > limit && throw(FieldValidationError("the value is longer than max_length = $(limit)"))
       field.default = formatted isa String && referenced.type in ("DATE", "UUID") ? formatted : text
+      held_default(field)                                 # the field's own checks: a decimal's width, an address
     end
   catch e
     e isa PormGError || rethrow()
@@ -1520,8 +1523,6 @@ function _collect_key_chain_contradiction!(out::Vector{ModelContradiction}, mode
         "Name one of its fields: $(join(target.field_names, ", "))."))
       return out
     end
-    # Written in another letter case (`inspectdb` copies the constraint's): kept in the field's own, which every statement quotes.
-    name == pk || field_db_column(target.fields[name], name) == pk || (at.pk_field = name)
     at = target.fields[name]
   end
   _settle_key_default!(out, model, field_name, field, at)
@@ -3106,6 +3107,12 @@ function resolve_fk_target!(field, field_name::AbstractString,
   if field.pk_field === nothing
     pk_sym = get_model_pk_field(resolved)
     pk_sym !== nothing && (field.pk_field = string(pk_sym))
+  else
+    # #2081: written in another letter case (`inspectdb` copies the constraint's), it takes the field's own spelling, which every
+    # statement quotes. Here, before the relations are wired: they keep a copy of it.
+    pk = String(field.pk_field)
+    name = referenced_field_name(resolved, pk)
+    name === nothing || name == pk || field_db_column(resolved.fields[name], name) == pk || (field.pk_field = name)
   end
   return resolved
 end

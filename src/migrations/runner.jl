@@ -1071,7 +1071,7 @@ function _live_column_exists(conn::PormGPostgres, table::AbstractString, column:
 end
 
 _live_column_exists(conn::PormGSQLite, table::AbstractString, column::AbstractString)::Bool =
-  lowercase(String(column)) in lowercase.(_sqlite_table_xinfo_columns(conn, table))   # a column name has no case on SQLite
+  String(column) in _sqlite_table_xinfo_columns(conn, table)
 
 function _live_column_exists(conn::PormGMySQL, table::AbstractString, column::AbstractString)::Bool
   rows = fetch(conn, "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?",
@@ -1107,6 +1107,11 @@ function _finding_applies(conn::_SQLEngine, f::LossyAlter)::Bool
   return _live_column_exists(conn, f.table, f.column)
 end
 
+# The parent's column, named as the models name it: in any case where the engine has none (`_column_names_ignore_case`).
+_live_parent_exists(conn::_SQLEngine, table::AbstractString, column::AbstractString)::Bool = _live_column_exists(conn, table, column)
+_live_parent_exists(conn::PormGSQLite, table::AbstractString, column::AbstractString)::Bool =
+  lowercase(String(column)) in lowercase.(_sqlite_table_xinfo_columns(conn, table))
+
 # Can the count run against the schema as it is now? A foreign key's parent may be one this same plan
 # creates, or renames (the reference names the NEW table, the catalog still has the old one), or
 # whose key column it renames. Then there is nothing to count against, and the finding is kept
@@ -1116,7 +1121,7 @@ end
 # uncountable case: there is no trusted condition to count with.
 function _finding_countable(conn::_SQLEngine, f::LossyAlter)::Bool
   f.kind === :add_check && return f.condition !== nothing
-  (f.kind === :add_foreign_key || f.kind === :key_text) && return _live_column_exists(conn, f.references[1], f.references[2])
+  (f.kind === :add_foreign_key || f.kind === :key_text) && return _live_parent_exists(conn, f.references[1], f.references[2])
   return true
 end
 

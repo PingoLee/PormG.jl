@@ -42,7 +42,7 @@ function define_keyed(mod::Symbol)
 end
 keyed_target(mod::Symbol, key::String) = (define_keyed(mod); Base.invokelatest(_keyed_target, Base.invokelatest(getproperty, Main, mod), key))
 function _keyed_target(m::Module, key::String)
-  PormG.Models.set_models(m, key)
+  PormG.Models.set_models(m; key)
   t = KeyedTarget(m, PormG.config[key].connections)
   drop_keyed(t)
   for table in KEYED_ORDER; PormG.Migrations.ensure_table!(model(m, table), key; force = true); end

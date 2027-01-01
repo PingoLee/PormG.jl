@@ -80,8 +80,8 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
       @test occursin("leads back to itself", message(itself))
       unknown = register("""A = Models.Model("kt_a", id = Models.IDField())\nB = Models.Model("kt_b", id = Models.IDField(), a = Models.ForeignKey("A", pk_field = "code"))\nModels.@models A B""")
       @test occursin("has no such field or column", message(unknown)) && occursin("id", message(unknown))
-      parent = """A = Models.Model("kt_a", id = Models.IDField(), day = Models.DateField(unique = true), code = Models.CharField(max_length = 3, unique = true))\n"""
-      for (pk, default) in (("day", "\"soon\""), ("id", "\"SEN\""), ("code", "\"SENNA\""))
+      parent = """A = Models.Model("kt_a", id = Models.IDField(), day = Models.DateField(unique = true), code = Models.CharField(max_length = 3, unique = true), fee = Models.DecimalField(max_digits = 6, decimal_places = 2, unique = true))\n"""
+      for (pk, default) in (("day", "\"soon\""), ("id", "\"SEN\""), ("code", "\"SENNA\""), ("fee", "\"1.234\""))
         e = register(parent * """B = Models.Model("kt_b", id = Models.IDField(), a = Models.ForeignKey("A", pk_field = "$pk", default = $default))\nModels.@models A B""")
         @test occursin("has a default", message(e))
       end
@@ -150,6 +150,10 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
       default(field) = match(r"DEFAULT (\S+)", PormG.Dialect.field_to_column("c", field, conn))[1]
       @test default(key) == default(make(default = text, null = true))
     end
+    for (make, text) in ((Models.GenericIPAddressField, "2001:DB8::1"), (Models.CIDRField, "2001:DB8::/32"))
+      key = Models.ForeignKey(Models.Model("kt_parent", id = Models.IDField(), ref = make(unique = true)); pk_field = "ref", default = text, null = true)
+      @test Migrations._column_default(key, KtPg()) == Migrations._column_default(make(default = text, null = true), KtPg())
+    end
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
@@ -168,6 +172,15 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
         Models.@models Driver Lap\nend""", key)
       @test Base.invokelatest(() -> (M.Lap.fields["a"].pk_field, Models.fk_target_column(M.Lap.fields["b"]))) == ("driverId", "r_col")
       @test Base.invokelatest(() -> occursin("\"Tb_1\".\"r_col\"", M.Lap.objects.values("b__driverId").list(show_query = :sql)))
+      @test Base.invokelatest(() -> occursin("\"Tb\".\"r_col\" = \"Tb_1\".\"b\"", M.Driver.objects.values("b__id").list(show_query = :sql)))   # and from the other side
+    end
+    # A database whose constraint is written so: `inspectdb` and the next plan change nothing, for an integer key and a text one.
+    kt_scratch("key_types_case_live") do pool, settings, folder, key
+      foreach(s -> PormG.ConnectionPool.fetch(pool, s), ("CREATE TABLE dr (driverId INTEGER PRIMARY KEY AUTOINCREMENT, Code TEXT(3) NOT NULL UNIQUE)",
+        "CREATE TABLE lap (id INTEGER PRIMARY KEY AUTOINCREMENT, a INTEGER NULL REFERENCES dr(driverid) ON DELETE CASCADE, b TEXT(3) NULL REFERENCES dr(CODE) ON DELETE CASCADE)"))
+      KeyTypes2081.quiet(() -> Migrations.import_models_from_sqlite(key; force_replace = true, file = "models.jl"))
+      text = KeyTypes2081.plan(pool, settings, folder, read(joinpath(folder, "models.jl"), String))
+      @test !occursin("REFERENCES", text) && !occursin("pormg-lossy-alter", text)
     end
   end
 

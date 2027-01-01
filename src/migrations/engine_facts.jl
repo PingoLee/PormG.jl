@@ -149,3 +149,9 @@ _key_after_retype(conn::PormGSQLite, f, column::String)::String =
   f.old_type != f.new_type && _key_text_was_numbered(conn, parse_canonical_type(f.old_type, conn), parse_canonical_type(f.new_type, conn)) ?
     "CAST($column AS TEXT)" : column
 _key_after_retype(::PormGMySQL, f, column::String)::String = column
+
+# A column name means the same column in any letter case, so a constraint may spell its parent's column otherwise than the table does:
+# `REFERENCES driver(driverid)` over `driverId` is no change to plan.
+_column_names_ignore_case(::PormGPostgres)::Bool = false
+_column_names_ignore_case(::PormGSQLite)::Bool = true
+_column_names_ignore_case(::PormGMySQL)::Bool = true

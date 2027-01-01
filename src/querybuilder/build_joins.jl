@@ -849,13 +849,13 @@ end
 # row that survived dedup: another than the hop's own means that another path joined it first. Without an `on()` / `cjoin` path
 # the join type is all two paths can differ in, and only an INNER that met a LEFT changes the row, so nothing else is noted.
 # The row's two strings and not the row, which would be boxed for every hop of every query.
-function _record_hop!(instruct::SQLInstruction, own::String, how::String, alias::String, key::String, outward::Bool)::Nothing
+function _record_hop!(instruct::SQLInstruction, own::String, join_type::String, alias::String, key::String, outward::Bool)::Nothing
   if isempty(instruct.object.custom_join)
-    (own == alias || how != "INNER" || !_joined_left(instruct.row_join, alias)) && return nothing
+    (own == alias || join_type != "INNER" || !_joined_left(instruct.row_join, alias)) && return nothing
   end
   hops = instruct.join_hops
   hops === nothing && (hops = instruct.join_hops = JoinHop[])
-  push!(hops, JoinHop(alias, key, how, outward))
+  push!(hops, JoinHop(alias, key, join_type, outward))
   own == alias || (instruct.joins_shared = true)
   return nothing
 end

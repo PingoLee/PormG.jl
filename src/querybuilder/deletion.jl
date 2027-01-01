@@ -722,7 +722,9 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-The fields of `model` that are a CASCADE foreign key to `model` itself, by reverse relation.
+The fields of `model` that are a CASCADE foreign key to the primary key of `model` itself, by reverse relation: the walk finds a
+level's children by the keys it deletes. One that names another column is not walked. The collector descends it, and refuses the
+delete when a row has children (`topological_sort`).
 """
 function _self_cascade_fields(model::PormGModel)::Vector{String}
   # #1599 layer 7: the model at its type and each field's `on_delete` read through `_relation_on_delete`, as the other
@@ -734,7 +736,7 @@ function _self_cascade_fields(model::PormGModel)::Vector{String}
     rel = related_value::Models.ReverseRelation
     rel.model_resolved === model || continue
     fk = String(rel.fk_field)
-    _relation_on_delete(model.fields[fk]) === CASCADE && push!(fields, fk)
+    _relation_on_delete(model.fields[fk]) === CASCADE && _references_key(model.fields[fk], model) && push!(fields, fk)
   end
   return fields
 end
@@ -745,9 +747,15 @@ end
     rel = related_value::Models.ReverseRelation
     rel.model_resolved === model || continue
     fk = String(rel.fk_field)
-    model.fields[fk].on_delete === CASCADE && push!(fields, fk)
+    model.fields[fk].on_delete === CASCADE && _references_key(model.fields[fk], model) && push!(fields, fk)
   end
   return fields
+end
+function _references_key(@nospecialize(field), model::PormGModel)::Bool
+  referenced = _referenced_field(field, model)
+  referenced === nothing && return true
+  key = get_model_pk_field(model)
+  return key === nothing || string(key) == referenced
 end
 
 """
@@ -1107,15 +1115,16 @@ function _find_related_objects!(collector::DeletionCollector, model::PormGModel,
       _relation_on_delete(related_model.fields[String(field_name)]) === CASCADE && continue
 
     _query = related_model |> object;
+    referenced = _referenced_field(related_model.fields[String(field_name)], model)
     if size(dict, 1) == 1
-      _filter_in_parent!(_query, "$(field_name)__@in", dict[1][:objct])   # #1599 layer 7
+      _filter_in_parent!(_query, "$(field_name)__@in", _parent_scope(dict[1], referenced))   # #1599 layer 7
     else
-      or_object = Qor("$(field_name)__@in" => dict[1][:objct])
+      or_object = Qor("$(field_name)__@in" => _parent_scope(dict[1], referenced))
       for (index, dict_) in enumerate(dict)
         if index == 1
           continue # already added via Qor constructor
         end
-        push!(or_object, "$(field_name)__@in" => dict_[:objct])
+        push!(or_object, "$(field_name)__@in" => _parent_scope(dict_, referenced))
       end
       _query.filter(or_object)
     end
@@ -1168,6 +1177,27 @@ end
 # `mid` rows the cascade then deletes, so PostgreSQL's DEFERRABLE INITIALLY DEFERRED check (and
 # SQLite's deferred pragma) raises at COMMIT and the whole delete rolls back. Silent only against a
 # table with no constraint.
+# The field of `model` that the foreign key `field` names: its `pk_field`, which is the primary key unless the declaration says
+# another unique column. `nothing` when the model has no such field, and the caller keeps the key the entry has.
+function _referenced_field(@nospecialize(field), model::PormGModel)::Union{String, Nothing}
+  field isa Models.sRelationalColumn || return nothing
+  name = field.pk_field
+  name === nothing && return nothing
+  name = String(name)
+  return haskey(model.fields, name) ? name : nothing
+end
+
+# A collected entry's query as a child's foreign key must read it: projecting the column the key names. An entry projects its own
+# model's primary key, which a key to another column does not hold: scoped by it, the cascade deleted the rows of whichever
+# parent had that number in the other column.
+function _parent_scope(entry::Dict{Symbol, Union{String, SQLObjectHandler}}, referenced::Union{String, Nothing})
+  parent = entry[:objct]
+  (referenced === nothing || referenced == entry[:key]) && return parent
+  scope = parent isa ObjectHandler ? _terminal_copy(parent) : _terminal_copy_other(parent)
+  scope.values(referenced)
+  return scope
+end
+
 # `q.filter(column => parent)` with the parent's query at its type (#1599 layer 7): from an entry, held as
 # `Union{String, SQLObjectHandler}`, the `Pair` was `Pair{String, <:SQLObjectHandler}`, and the call dispatched at run
 # time. Anything else takes that call.

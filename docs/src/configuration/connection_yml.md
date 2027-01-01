@@ -480,20 +480,27 @@ Any other top-level value that is not an environment block is warned about on lo
 
 ## Pre-connect hooks
 
-Some databases are only reachable after external setup such as a VPN, SSH tunnel, or credential refresh. PormG keeps that logic out of the ORM: register an app-level hook once at boot and decide inside the callback which connections need setup.
+Some databases are only reachable after external setup such as a VPN, SSH tunnel, or credential refresh. PormG keeps that logic out of the ORM: you give it a hook, and it calls the hook before it opens a connection.
 
-Register the hook **before** the first query or `ping`:
+**For one database, give the hook to its `load`:**
 
 ```julia
 using PormG
 
+PormG.Configuration.load("db"; env = "dev")
+PormG.Configuration.load("db_legacy"; env = "dev", before_connect = (key, settings) -> ensure_vpn_connection())
+```
+
+Only `db_legacy` runs it. A later `load` of the same key without `before_connect` keeps the hook it has.
+
+**For every database, register one for the whole process**, before the first query or `ping`. It serves each key that has no
+hook of its own:
+
+```julia
 PormG.Configuration.set_before_connect_hook() do key, settings
-    folder = basename(settings.db_def_folder)
-    folder == "db_legacy" && return ensure_vpn_connection()
+    @info "connecting" key
     return true
 end
-
-PormG.Configuration.load_many(["db", "db_legacy"]; env="dev")
 ```
 
 The callback receives `(key::String, settings::Settings)` and must return `true` to allow the physical connection or `false` to abort.
@@ -503,4 +510,5 @@ Semantics:
 - It runs **only when a new physical connection must be opened**, not on connection reuse — so a warm pool does not pay the hook cost on every query.
 - It runs **outside the pool lock**, so a slow hook (VPN bring-up, `sleep`) does not block other tasks acquiring connections.
 - Returning `false` aborts the acquire with a clear error naming the connection key.
+- A key's own hook runs **in place of** the process-wide one, not after it.
 - When no hook is registered, connections proceed normally.

@@ -2281,7 +2281,7 @@ these raised a raw `MethodError` until the `default=` converter stopped being th
 - **Julia Date**: `Date(2024, 7, 28)`
 - **DateTime**: `DateTime(2024, 7, 28, 10, 30)` — the time is dropped
 - **ZonedDateTime**: its LOCAL calendar date
-- **String**: anything `Date(::AbstractString)` parses, i.e. `"2024-07-28"`. A malformed separator or
+- **String**: a date written `yyyy-m-d`, i.e. `"2024-07-28"`, with a year from 1 to 9999. A malformed separator or
   an impossible calendar date (`"2023-02-29"`) raises [`FieldValidationError`](@ref)
 """
 function DateField(; kwargs...)

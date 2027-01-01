@@ -187,17 +187,19 @@ df = M.Result.objects.
     values("resultid", "driverid__surname", "points") |> DataFrame
 ```
 
-This keeps all base `Result` rows in the query tree while only attaching `Driver` rows that satisfy the ON predicates.
+The result has only the rows whose driver satisfies the ON predicates: `driverid` is `NOT NULL`, so the join is `INNER`. To keep
+every `Result` row, with the driver's columns `missing` where the predicates do not hold, add `join_type="LEFT"`.
 
 You can also override the join type directly from `query.on()`:
 
 ```julia
 query = M.Result.objects.
-    on("driverid", "nationality" => "Brazilian", join_type="INNER").
+    on("driverid", "nationality" => "Brazilian", join_type="LEFT").
     values("resultid", "driverid__surname")
 ```
 
-This changes the join keyword to `INNER JOIN` while keeping the predicate in the `ON` clause instead of moving it to `WHERE`.
+This changes the join keyword from `INNER JOIN` to `LEFT JOIN` while keeping the predicate in the `ON` clause instead of moving it to
+`WHERE`: every `Result` row comes back, with `driverid__surname` `missing` where the driver is not Brazilian.
 
 ### Reverse Join Example with `on()`
 
@@ -238,7 +240,8 @@ The reverse join is `LEFT` here because that is what PormG derives for it, not b
   (see [When two paths share a join](#When-two-paths-share-a-join))
 - multiple predicates are combined with `AND` unless you use `Qor(...)`
 - repeated `on()` calls for the same path merge additional predicates into the same `ON` clause
-- **`on()` does not change the join type unless you pass `join_type=`.** Without it the join keeps
+- **`on()` does not change the join type unless you pass `join_type=`** (one exception:
+  [a join two paths share](#When-two-paths-share-a-join)). Without it the join keeps
   the type PormG derives from the relation itself — the field's own `how`, else `LEFT` for a
   nullable ForeignKey and `INNER` for a `NOT NULL` one, and `LEFT` for a reverse relation a
   filter's `Qor` arm or `__@isnull => true` reads ([#1367](https://github.com/PingoLee/PormG.jl/issues/1367)).

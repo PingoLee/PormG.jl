@@ -104,7 +104,7 @@ _hops(table, s, link) = link !== nothing && s == "id" && haskey(LINKS, (table, l
 const LINKS = Dict((:driver, :result) => :driver, (:race, :result) => :race, (:team, :result) => :team, (:driver, :license) => :driver)
 
 # The joins of one relation path, added to `joins`; the number of the last one. `lefts` says whether the path is LEFT so far.
-function _walk!(joins, base, path; stated = Dict{String,String}(), outer = false, link = nothing)
+function _walk!(joins, base, path; stated = Dict{String,String}(), outer = false, link = nothing, first_decides = false)
   at, table, left = 0, base, false
   segments = isempty(path) ? String[] : String.(split(path, "__"))
   for (i, s) in enumerate(segments)
@@ -118,7 +118,7 @@ function _walk!(joins, base, path; stated = Dict{String,String}(), outer = false
         push!(joins, Join(at, from, reached, to, !left, nothing, Tuple{Symbol,Any}[], false, false))
         j = length(joins)
       else
-        joins[j].inner |= !left
+        first_decides || (joins[j].inner |= !left)
       end
       joins[j].outer |= outer
       joins[j].reverse |= nullable === nothing || (from === :id && !linked)
@@ -137,7 +137,7 @@ several paths reach is one join; every condition declared for it narrows it; a s
 the type of the joins after it; otherwise it is INNER when any path that reaches it asks for INNER. `link` is a `cjoin` link,
 `(; to, null, how, on)`. `:conflict` when two paths state different types for one join, which PormG refuses.
 """
-function answer(base::Symbol, values, filters, ons; also = String[], link = nothing)
+function answer(base::Symbol, values, filters, ons; also = String[], link = nothing, first_decides = false)
   joins = Join[]
   if link !== nothing
     i = findfirst(o -> o[1] == "id", ons)   # an `on("id", …)` on the link: its type is the last word, and both conditions hold
@@ -146,9 +146,9 @@ function answer(base::Symbol, values, filters, ons; also = String[], link = noth
   end
   stated = Dict{String,String}(p => t for (p, _, t) in ons if t !== nothing)
   col(path) = (i = findlast("__", path); i === nothing ? ("", Symbol(path)) : (path[1:first(i)-1], Symbol(path[last(i)+1:end])))
-  reach(path) = ((rel, c) = col(path); (_walk!(joins, base, rel; stated = stated, link = link)[1], c))
+  reach(path) = ((rel, c) = col(path); (_walk!(joins, base, rel; stated = stated, link = link, first_decides)[1], c))
   outs = [reach(v) for v in values]
-  wheres = [((rel, c) = col(k); (_walk!(joins, base, rel; stated = stated, outer = how !== :eq, link = link)[1], c, v, how)) for (k, v, how) in filters]
+  wheres = [((rel, c) = col(k); (_walk!(joins, base, rel; stated = stated, outer = how !== :eq, link = link, first_decides)[1], c, v, how)) for (k, v, how) in filters]
   foreach(reach, also)
   for (p, conditions, t) in ons
     j, _ = _walk!(joins, base, p; stated = stated, link = link)
@@ -211,9 +211,11 @@ _join(rel, c) = isempty(rel) ? c : string(rel, "__", c)
 
 """
 One random query: what `answer` takes, and how each column is written. The `on(…)` paths are drawn first and the columns
-mostly from the relations that share their joins, so most queries have a shared one.
+mostly from the relations that share their joins, so most queries have a shared one. With `on = false` the query has no
+`on(…)` and no `cjoin`, and its paths are longer and more often the two that share a nullable key (`testdays`, `tests`).
 """
-function random_query(rng)
+function random_query(rng; on = true)
+  on || return _random_plain(rng)
   base = rand(rng, (:driver, :driver, :driver, :race, :team))
   link = nothing
   if rand(rng) < 0.35
@@ -239,6 +241,29 @@ function random_query(rng)
   end
   extra = rand(rng) < 0.35 ? (rand(rng, (:order, :window, :outer_ref)), column()[1]) : nothing
   return (; base, values, filters, ons, link, extra, styles = [rand(rng, (:plain, :plain, :coalesce, :case)) for _ in values])
+end
+function _random_plain(rng)
+  base = rand(rng, (:driver, :driver, :driver, :race))
+  pair = base === :driver ? ("testdays", "tests") : ("testdays", "testers")
+  function column(rel = rand(rng) < 0.7 ? rand(rng, pair) : nothing)
+    if rel !== nothing   # one of the two paths over the nullable link table, and up to two hops more
+      table = HOPS[base][rel][end][2]
+      more, table = _path(rng, table, rand(rng, (0, 0, 1, 1, 2)))
+      isempty(more) || (rel = string(rel, "__", more))
+    else
+      rel, table = _path(rng, base, rand(rng, (0, 1, 2)))
+    end
+    return _join(rel, first(rand(rng, COLUMNS[table]))), table
+  end
+  values = unique!(rand(rng) < 0.7 ? [column(pair[1])[1], column(pair[2])[1]] : [column()[1] for _ in 1:rand(rng, 1:3)])
+  filters = Any[]
+  for _ in 1:rand(rng, (0, 0, 0, 1, 2))
+    path, table = column()
+    c = String(last(split(path, "__")))
+    push!(filters, (path, only(v for (k, v) in COLUMNS[table] if k == c), rand(rng, (:eq, :eq, :isnull, :or))))
+  end
+  extra = rand(rng) < 0.25 ? (rand(rng, (:order, :window, :outer_ref)), column()[1]) : nothing
+  return (; base, values, filters, ons = Any[], link = nothing, extra, styles = [rand(rng, (:plain, :plain, :coalesce, :case)) for _ in values])
 end
 _model(m, base) = getproperty(m, Symbol(uppercasefirst(String(base))))
 # The query's own table, with its `cjoin` link and its `on(…)` paths.
@@ -274,6 +299,10 @@ filtered(h, q) = foldl((h, (p, v, how)) -> h.filter(how === :eq ? p => v : how =
 rows_of(q, list) = sort!([Tuple(_plain(r[Symbol("c$(i)")]) for i in eachindex(q.values)) for r in list]; by = repr)
 _plain(x) = x === missing ? nothing : x isa Integer ? Int(x) : x isa AbstractString ? String(x) : x
 expected(q) = answer(q.base, q.values, q.filters, q.ons; q.link, also = q.extra === nothing ? String[] : [q.extra[2]])
+# Does the answer change when the path that comes first decides a shared join's type, as it did for a query with no `on(…)`?
+# One whose answer does not cannot show that fault.
+depends_on_the_rule(q) = any(perm -> answer(q.base, q.values[perm], q.filters, q.ons; q.link, first_decides = true) !=
+  answer(q.base, q.values[perm], q.filters, q.ons; q.link), (eachindex(q.values), reverse(eachindex(q.values))))
 # Does the answer depend on an `on(…)` or `cjoin` condition? A query whose answer does not cannot show one being lost.
 function depends_on_conditions(q)
   bare = Any[(p, Tuple{Symbol,Any}[], t) for (p, _, t) in q.ons]

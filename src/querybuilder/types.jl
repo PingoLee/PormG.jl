@@ -605,6 +605,10 @@ end
   # column of `__@isnull => true` (`RenderScope.outer`). `_promote_outer_joins!` makes such a reverse
   # or ManyToMany join LEFT.
   outer::Bool = false
+  # #74: a ManyToMany path reached the row, whatever reached it first, so it hangs from a link row; and whether each link row
+  # has one such row, which a link key that names a column not declared unique does not say.
+  many_to_many::Bool = false
+  one_per_link::Bool = true
 end
 
 # #2042: what a relation path (`raceid__circuitid`) resolved to in this build, so the next column behind it looks
@@ -617,7 +621,7 @@ struct RelationJoin
   reaches::Union{Nothing,Vector{JoinReach}}
 end
 
-# #2067: one relation hop of a query with an `on()` / `cjoin` path, as it was reached: the row it is joined by (the alias that
+# #2067: one relation hop, as it was reached: the row it is joined by (the alias that
 # survived dedup), its canonical path (a ManyToMany's two rows both have its path), the join type the relation gives it on
 # that path, before any `on(join_type = …)`, and whether it is a reverse or ManyToMany hop (`outward`), which a parent may
 # have no row for. Two paths that reach one row leave two of these, and `_settle_shared_joins!` gives the row what both ask for.
@@ -2175,8 +2179,9 @@ end
   # dedup survivor's alias (`_finish_hop!`). `_promote_outer_joins!` derives a join type and never
   # replaces a stated one. `nothing` until the first such hop, for #41's reason.
   stated_join_types::Union{Nothing,Set{String}} = nothing
-  # #2067: every relation hop of a query that has an `on()` / `cjoin` path, and whether two of them share a join. `nothing`
-  # and `false` for every other query, which `_settle_shared_joins!` leaves as it is.
+  # #2067: every relation hop of a query that has an `on()` / `cjoin` path, and whether two of them share a join. In any other
+  # query only a hop that asks for INNER where an earlier path joined LEFT (`_record_hop!`), so most leave them `nothing` and
+  # `false`.
   join_hops::Union{Nothing,Vector{JoinHop}} = nothing
   joins_shared::Bool = false
   # #2067: in such a query, the canonical paths a WHERE leaf that must see a parent with no row there crosses (`RenderScope.outer`,

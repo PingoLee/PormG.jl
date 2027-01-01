@@ -10,6 +10,7 @@
 46.255	unit/test_many_to_many.jl
 43.758	unit/test_docs_error_types.jl
 41.557	unit/test_expression_kind_matrix.jl
+40	unit/test_query_oracle.jl
 35.568	unit/test_connection_pool_reaping.jl
 35.055	unit/test_mysql_render.jl
 35.019	unit/test_read_joins_trim_1599.jl

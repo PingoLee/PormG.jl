@@ -240,6 +240,16 @@ gh workflow run floor-resolve.yml --ref <branch>
 `test/unit/test_compat_guards.jl` records why some floors are load-bearing and must not be raised;
 read a red run against that file before moving a bound.
 
+**Query oracle.** `test/unit/helper_query_oracle.jl` writes random queries and works their answers out in Julia, without reading
+the SQL. The unit suite runs a fixed seed. A change to the joins, the filters, the aggregates, a write or a terminal is worth a few
+minutes of other seeds, one family at a time; each wrong answer is printed made small, with its SQL and the rows it needs. Its header
+lists the families. `PORMG_DB` runs it on a test database, in tables of its own:
+
+```
+julia -t 1 --project=test/integration test/oracle/long_run.jl writes 300 7
+PORMG_DB=db_2 julia -t auto --project=test/integration test/oracle/long_run.jl aggregates 300 7
+```
+
 **Docs build** — the package environment has no Documenter:
 
 ```

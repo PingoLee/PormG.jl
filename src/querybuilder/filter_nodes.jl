@@ -1644,12 +1644,21 @@ end
 # #1310: an ordering pair (`"date__@gt" => F("meta__round")`, `"meta__d__@range" => […]`) is checked
 # as its `F` spelling is (`_checking_unnamed_temporal`, `expression_render.jl`), after both sides render.
 function _get_filter_query(v::SQLTypeOper, instruc::SQLInstruction)
+  # #2079: nothing is a member of an empty list, so `__@nin => []` is true for every row, one with nothing attached included: it
+  # reads no row, whatever text the engine gives it (`(1 = 1)`, or `<> ALL` of an empty array).
+  instruc.scope.set_reads !== nothing && _in_where_filter(instruc) && _excludes_nothing(v) &&
+    return _with_render_scope(() -> _get_filter_query(v, instruc), instruc; set_reads = nothing)
   return _checking_unnamed_temporal(instruc) do pending
     sql = _render_filter_oper(v, instruc)
     pending === nothing ||
       _queue_unnamed_temporal!(pending, _filter_column_node(_oper_column(v), instruc), _oper_value_check_node(v), v.operator)
     return sql
   end
+end
+function _excludes_nothing(v::SQLTypeOper)::Bool
+  (v.operator == "NOT IN" && _oper_value_node(v) === nothing) || return false
+  list = _oper_literal(v)
+  return list isa Union{AbstractVector,Tuple,AbstractSet} && isempty(list)
 end
 # A pair's value is a literal where it is a string, never a path; an alias filtered in a `Q` is the
 # expression it projects.

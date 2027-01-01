@@ -101,8 +101,20 @@ end
           msg = replace(sprint(showerror, e), r"\e\[[0-9;]*m" => "")
           @test e isa UnsafeMutationError && occursin("State join_type = \"INNER\"", msg) && !occursin(".filter(", msg)
         end
+        # An empty `__@in` list matches nothing, in a `Q` too. An INNER beside the link's field gives way to a LEFT stated later or before.
+        @test laps(() -> poles(M).on("driver", brazilian).filter(Q("driver__nationality__@in" => String[])), M) == ([], [])
+        link(q) = q.cjoin("driver" => "Driver", filters = [brazilian], field = PormG.Models.ForeignKey(M.Driver; pk_field = "id"), join_type = "INNER", warn = false)
+        @test refused(laps(() -> link(poles(M)).on("driver", join_type = "LEFT"), M)) && refused(laps(() -> link(poles(M).on("driver", join_type = "LEFT")), M))
         e = try poles(M).cjoin("driver" => "Driver", filters = [brazilian], warn = false).delete(); nothing catch e; e end
-        @test occursin("a cjoin with no join_type is LEFT", sprint(showerror, e))
+        @test occursin("a default the call does not show", sprint(showerror, e))
+      end
+      # On PostgreSQL an empty list is bound as an array, `<> ALL($1)`, and the column is printed: it reads no row there either.
+      let (M, back) = first(sets)
+        PormG.Configuration.register_offline("mutation_join_pg"; adapter = :postgres)
+        PormG.Models.set_models(M; key = "mutation_join_pg")
+        @test_throws UnsafeMutationError poles(M).on("driver", brazilian).filter("driver__nationality__@nin" => String[]).update("mark" => 7, show_query = :sql)
+        @test occursin("<> ALL", poles(M).on("driver", brazilian, join_type = "INNER").filter("driver__nationality__@nin" => String[]).update("mark" => 7, show_query = :sql))
+        PormG.Models.set_models(M, back); delete!(PormG.config, "mutation_join_pg")
       end
     end
 

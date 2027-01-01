@@ -297,12 +297,13 @@ M.Driver.objects.on("qualifying", "position" => 1).filter("qualifying__qualifyin
 
 A `how` on the model's key is not stated by the query, so it does not count. A filter on the key itself (`"driverid__@gt" => 0`)
 reads the base row, not the driver. A `SET` that reads the joined row is not a filter either, and neither is an empty
-`__@nin => []` list, which reads no column.
+`__@nin => []` list, which is true for every row.
 
 !!! warning "Two cases the refusal does not cover"
-    - **A filter that accepts a row with nothing attached.** Over a forward key, an arm of a `Qor`, `__@isnull => true` and
-      `Coalesce(...)` keep such a row only when the join does, and with no `join_type` that still comes from the key. State
-      `join_type = "LEFT"` or `"INNER"` beside such a filter.
+    - **A filter that accepts a row with nothing attached.** An arm of a `Qor` and `__@isnull => true` over a forward key, and
+      `Coalesce(...)`, `Case(...)` or `NotExists(...)` over any relation, keep such a row only when the join does, and with no
+      `join_type` that still comes from the key. So does a `Qor` in the `on` of a `cjoin_on`. State `join_type = "LEFT"` or
+      `"INNER"` beside such a filter.
     - **A condition inside a subquery of the filter**, as in `filter("id__@in" => M.Qualifying.objects.on("driverid", …))`. Put it in
       the subquery's own `filter(...)`.
 

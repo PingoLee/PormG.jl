@@ -549,10 +549,9 @@ end
 # key, unless the query states a type that narrows.
 #
 # Read off a build of the query, thrown away, and not off the path names: two paths can reach one row (#2067), so a filter
-# through `races` reads the row `on("results", …)` conditions. A row is needed when the WHERE clause names a column of it, when the
+# through `races` reads the row `on("results", …)` conditions. A row is needed when a filter renders a column of it, when the
 # query states INNER or RIGHT for it (`RIGHT` keeps only matches: a mutation writes no row the base table has not), or when the
-# ON clause of a needed row names it. The clauses are read as they rendered: an empty `__@nin` list is `(1 = 1)`, which reads no
-# column, whatever its filter says. `cjoin_on` is INNER by its own default, whatever the models say, so that default counts as
+# ON clause of a needed row names it, read as it rendered. An empty `__@nin` list reads no row (`_get_filter_query`). `cjoin_on` is INNER by its own default, whatever the models say, so that default counts as
 # stated. A model's `how` does not: the query does not show it.
 #
 # Only a query that carries such a condition is built twice. It runs before any statement, so the answer never depends on the rows.
@@ -562,9 +561,6 @@ function _refuse_unread_join_condition(q::SQLObjectQuery, connection::_SQLEngine
   needed = Set{String}()
   instruct = build(_mutation_copy(q); connection = connection, semi_join = true, mutation = true,
                    defer_outer_join_check = true, where_reads = needed)
-  "(1 = 0)" in instruct._where && return nothing   # an empty `__@in` list: no row is written
-  names(sql, alias) = occursin(string(quote_identifier(alias, connection), "."), sql)
-  filter!(alias -> any(sql -> names(sql, alias), instruct._where), needed)
   hops = something(instruct.join_hops, JoinHop[])
   for hop in hops
     _keeps_matches_only(_stated_join_type(instruct, hop.key)) && push!(needed, hop.alias)
@@ -572,12 +568,16 @@ function _refuse_unread_join_condition(q::SQLObjectQuery, connection::_SQLEngine
   for (alias, cfg) in q.alias_join
     _keeps_matches_only(cfg.join_type) && push!(needed, alias)
   end
+  rows = instruct.row_join
+  # The `join_type` beside a link's own `field`, unless another call states another type for the same join.
   for (path, cfg) in q.custom_join
     _keeps_matches_only(cfg.link_type) || continue
     key = _join_key(instruct, path)
-    for hop in hops; hop.key == key && push!(needed, hop.alias); end
+    for hop in hops
+      hop.key == key && any(r -> _join_alias_b(r) == hop.alias && _keeps_matches_only(_join_how(r)), rows) && push!(needed, hop.alias)
+    end
   end
-  rows = instruct.row_join
+  names(sql, alias) = occursin(string(quote_identifier(alias, connection), "."), sql)
   for i in reverse(eachindex(rows))   # a row comes after every row its ON clause names
     _join_alias_b(rows[i]) in needed || continue
     for j in 1:i-1
@@ -612,8 +612,9 @@ _keeps_matches_only(type::Union{Nothing,String})::Bool = type == "INNER" || type
   inner = "\e[4m\e[32mjoin_type = \"INNER\"\e[0m on that join, to change only the rows with a match"
   advice = isempty(columns) ? "State $(inner). Or read that row in a filter, on \e[4m\e[32m\"$(path)__<column>\"\e[0m" :
     "Put the condition in the filter: \e[4m\e[32m.filter($(join(("\"$(c)\" => value" for c in columns), ", ")))\e[0m. Or state $(inner)"
-  why = api == "cjoin" && stated in (nothing, "LEFT") ?
-    "No filter reads that row, and a cjoin with no join_type is LEFT, which keeps every row, so the condition narrows nothing" : stated === nothing ?
+  why = stated === nothing && api == "cjoin" ?
+    "No filter reads that row and the query states no join type, so the rows changed would depend on a default the call does not show" :
+    stated === nothing ?
     "No filter reads that row and the query states no join type, so the rows changed would depend on whether the key can be NULL" :
     "No filter reads that row, and a $(stated) join keeps every row, so the condition narrows nothing"
   throw(UnsafeMutationError(

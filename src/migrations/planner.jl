@@ -1982,7 +1982,7 @@ function _plan_column_change!(conn::_SQLEngine,
 
   # 4. Add the constraint for an `:add` or a `:repoint` — and #830's finding for it: the rows whose
   #    value no parent holds fail the new key, on either engine.
-  append!(lossy_alters, _lossy_foreign_key(delta, conn; table = String(catalog_table), column = drop_column))
+  append!(lossy_alters, _lossy_foreign_key(delta, conn; table = String(catalog_table), column = drop_column, field = new_field))
   _add_fk_constraint_in_alteration(conn, migration_plan, model_name, field_name, new_field, delta,
                                    hashed_name; drop_key_column = drop_column)
   return nothing

@@ -133,9 +133,11 @@ _values_row_prefix(@nospecialize(conn::PormGMySQL)) = "ROW"
 # `TEXT` and `utf8mb3` columns too). A match key gets none: a `CAST` would give it a collation of its own to compare with.
 _bulk_source_type(@nospecialize(conn::PormGPostgres), @nospecialize(field)) = ""
 _bulk_source_type(@nospecialize(conn::PormGSQLite), @nospecialize(field)) = ""
-_bulk_source_type(@nospecialize(conn::PormGMySQL), @nospecialize(field)) =
-  field isa Union{Models.sTextField, Models.sJSONField, Models.sImageField, Models.sEmailField} ? "CHAR(1073741823)" :
-  field isa Models.sBinaryField ? "BINARY(4294967295)" : ""
+function _bulk_source_type(@nospecialize(conn::PormGMySQL), @nospecialize(field))
+  held = Models.value_field(field)   # a key's column holds what it references (#2081)
+  held isa Union{Models.sTextField, Models.sJSONField, Models.sImageField, Models.sEmailField} && return "CHAR(1073741823)"
+  return held isa Models.sBinaryField ? "BINARY(4294967295)" : ""
+end
 
 # A formatted cell as `bulk_update`'s row source holds it. MySQL assigns a timestamp from the source's text column, and
 # converts an offset there only for an instant from 1970 to 3001: `1950-05-13T14:00:00.000+00:00` was refused (1292),
@@ -144,7 +146,7 @@ _bulk_source_type(@nospecialize(conn::PormGMySQL), @nospecialize(field)) =
 _bulk_source_cell(@nospecialize(conn::PormGPostgres), @nospecialize(field), @nospecialize(cell)) = cell
 _bulk_source_cell(@nospecialize(conn::PormGSQLite), @nospecialize(field), @nospecialize(cell)) = cell
 _bulk_source_cell(@nospecialize(conn::PormGMySQL), @nospecialize(field), @nospecialize(cell)) =
-  field isa Models.sDateTimeField && cell isa String ? String(chopsuffix(cell, "+00:00")) : cell
+  cell isa String && Models.value_field(field) isa Models.sDateTimeField ? String(chopsuffix(cell, "+00:00")) : cell
 
 # A pre-allocated id written into a `generated_always` identity needs `OVERRIDING SYSTEM VALUE`.
 # SQLite has no identity column to override.

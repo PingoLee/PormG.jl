@@ -185,7 +185,8 @@ A key has the type of the column it references ([The type of a key](../fields.md
 changes the column as well. On **SQLite**, a table created before
 [#2081](https://github.com/PingoLee/PormG.jl/issues/2081) has an `INTEGER` column for a key to a text one, and there `"007"` was
 stored as `7`. The plan rebuilds the table with a text column and keeps every row; the lost zeros cannot be recovered. A row whose
-value no parent holds is counted first, and `migrate` refuses the plan until you correct it. On PostgreSQL and MySQL a number does not
+value no parent holds is counted first, with `db_constraint = false` too, and `migrate` refuses the plan until you correct it (or
+mark the finding `handled=pre`). On PostgreSQL and MySQL a number does not
 become a date or a UUID: the plan is refused, and the column has to be changed by hand.
 
 On PostgreSQL a constraint cannot be re-pointed in place, so the plan drops it and adds it back. Re-pointing `Result.statusid` from `Status` to a new `RaceStatus` model, with `on_delete = CASCADE`, generates:

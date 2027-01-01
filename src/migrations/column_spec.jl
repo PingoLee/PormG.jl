@@ -414,11 +414,12 @@ function _column_reference(field::PormGField)::Union{Nothing, ForeignKeyRef}
   # and #408: a `db_constraint = false` key is physically just its integer column, and the live side
   # reads back as exactly that (`sIntegerField` on SQLite, `sBigIntegerField` on PostgreSQL).
   field.db_constraint || return nothing
-  return ForeignKeyRef(Models._fk_reference_table(field),
-                       Models._fk_target_binding(field),
-                       Models.fk_target_column(field),
-                       Models._foreign_key_on_delete_sql(field.on_delete))
+  return _key_reference(field)
 end
+# What a key points at, with or without a constraint.
+_key_reference(field)::ForeignKeyRef =
+  ForeignKeyRef(Models._fk_reference_table(field), Models._fk_target_binding(field), Models.fk_target_column(field),
+                Models._foreign_key_on_delete_sql(field.on_delete))
 
 """
     column_spec(field::PormGField, conn; name = "") -> ColumnSpec
@@ -1349,21 +1350,24 @@ function _lossy_alters(delta::ColumnDelta, conn::_SQLEngine;
 end
 
 """
-    _lossy_foreign_key(delta, conn; table, column) -> Vector{LossyAlter}
+    _lossy_foreign_key(delta, conn; table, column, field = nothing) -> Vector{LossyAlter}
 
 The `:add_foreign_key` finding for a column change that adds or re-points a foreign key (#830): rows
 whose value has no parent row fail the constraint. `table` and `column` are the catalog's names.
 None when the parent's physical table is unknown, or when the same change retypes the column — the
 count would compare the child's OLD type against the parent key, which PostgreSQL may reject as a
 query; the database still checks such a key when the migration runs. The exception is SQLite's number
-column that becomes text (#2081), counted as the text it will hold.
+column that becomes text (#2081), counted as the text it will hold, also for a `field` with no
+constraint (`db_constraint = false`): its rows joined as numbers, and would stop joining with no error.
 """
-function _lossy_foreign_key(delta::ColumnDelta, conn::_SQLEngine; table::AbstractString, column::AbstractString)::Vector{LossyAlter}
+function _lossy_foreign_key(delta::ColumnDelta, conn::_SQLEngine; table::AbstractString, column::AbstractString, field = nothing)::Vector{LossyAlter}
   ref, old_ref = delta.new_spec.reference, delta.old_spec.reference
   # #2081: an INTEGER key column that becomes text keeps the numbers SQLite made of the text it was given: 7 for "007", which
   # no parent holds. Those rows are counted, and the plan is refused, instead of failing the rebuild's own key check.
-  if ref !== nothing && ref.table !== nothing && :type in delta && _key_text_was_numbered(conn, delta.old_spec.type, delta.new_spec.type)
-    return [LossyAlter(:add_foreign_key, table, column, delta.old_spec.raw, delta.new_spec.raw; references = (ref.table, ref.column))]
+  if :type in delta && _key_text_was_numbered(conn, delta.old_spec.type, delta.new_spec.type)
+    parent = ref === nothing && field isa Models.sRelationalColumn ? _key_reference(field) : ref
+    (parent === nothing || parent.table === nothing) && return LossyAlter[]
+    return [LossyAlter(:add_foreign_key, table, column, delta.old_spec.raw, delta.new_spec.raw; references = (parent.table, parent.column))]
   end
   (ref === nothing || ref.table === nothing || :type in delta) && return LossyAlter[]
   # The same decision `_fk_constraint_action` makes: a new key, or one whose target moved.

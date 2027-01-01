@@ -1455,7 +1455,7 @@ function format_key_default(x::AbstractString)::Union{Int64,String}
   number = tryparse(Int64, x; base = 10)
   return number !== nothing && string(number) == x ? number : String(x)
 end
-format_key_default(x::Union{Date, DateTime, Time, UUIDs.UUID, AbstractFloat})::String = string(x)
+format_key_default(x::Union{Date, DateTime, ZonedDateTime, Time, UUIDs.UUID, AbstractFloat})::String = string(x)
 
 # The default as the referenced field's value, or the contradiction it is.
 function _settle_key_default!(out::Vector{ModelContradiction}, model::PormGModel, field_name::AbstractString,
@@ -1486,16 +1486,16 @@ end
 # without it. A target declared in another module that is not registered yet is not followed further.
 function _collect_key_chain_contradiction!(out::Vector{ModelContradiction}, model::PormGModel,
                                            field_name::AbstractString, field::AnyField)
-  passed = AnyField[]
+  passed = Set{UInt}()   # by identity; a closure over `at` would box it
   at = field
   while at isa sRelationalColumn
-    if any(f -> f === at, passed)
+    if objectid(at) in passed
       push!(out, ModelContradiction(model.name, field_name,
         "references a key that leads back to itself, so the column has no type",
         "Point one of the keys at a field that is not a key: pk_field = \"<field>\"."))
       return out
     end
-    push!(passed, at)
+    push!(passed, objectid(at))
     target, pk = at.to, at.pk_field
     (target isa ModelType && pk !== nothing) || return out
     name = referenced_field_name(target, String(pk))
@@ -2885,7 +2885,15 @@ function referenced_field_name(target::ModelType, pk_field::String)::Union{Nothi
   for (name, field) in target.fields
     field_db_column(field, name) == pk_field && return name
   end
-  return nothing
+  # SQLite and MySQL name a column in any case, and `inspectdb` writes the constraint's spelling of it: `REFERENCES driver(driverid)`
+  # over `driverId`. One field that differs in case only is that field.
+  found = nothing
+  for (name, field) in target.fields
+    (lowercase(name) == lowercase(pk_field) || lowercase(field_db_column(field, name)) == lowercase(pk_field)) || continue
+    found === nothing || return nothing
+    found = name
+  end
+  return found
 end
 
 # The field `field` ends in: itself when it is no key, and a key that references a key is followed. `nothing` when the

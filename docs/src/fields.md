@@ -1784,11 +1784,13 @@ M.Result.objects.create("driver" => "007")
 M.Result.objects.filter("driver" => "007")      # never the results of "7"
 ```
 
-- A `default` is a value of the referenced field too, and `set_models` checks it.
+- A `default` is a value of the referenced field too, given as a number, a string, a `Date`, a `DateTime`, a `Time` or a `UUID`, and
+  `set_models` checks it.
 - A target given by name (`ForeignKey("Driver")`) is found by `set_models`. Until then the key is taken as an integer one, so read
   `Dialect` types and run queries after it. The migration commands find the targets themselves.
 - `set_models` raises `ModelDefinitionError` for a key that leads back to itself (`A`'s key references `B`'s, which references
-  `A`'s), since its column would have no type, and for a `pk_field` that names no field or column of the target.
+  `A`'s), since its column would have no type, and for a `pk_field` that names no field or column of the target (a difference in letter case
+  only is accepted).
 
 ### OneToOneField(to_model)
 

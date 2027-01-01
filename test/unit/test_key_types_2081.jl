@@ -9,7 +9,8 @@ SQLite "007" was stored as 7, which joined the rows of "7" and was deleted with 
 
 using Test
 using PormG
-using Dates, UUIDs
+using Dates, UUIDs, DataFrames
+using PormG.QueryBuilder: F
 using PormG: ModelDefinitionError, Models, Migrations
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
 isdefined(Main, :KeyTypes2081) || include(joinpath(@__DIR__, "helper_key_types_2081.jl"))
@@ -93,6 +94,61 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
+  # What: a key beside a plain field of the same type, over types PormG treats by their struct: a duration, a decimal, a timestamp.
+  # Expected SQL: the same for both, with the column's name changed.
+  # Why: each place that asked "is this a DurationField?" of the key itself got no. On SQLite 100 hours sorted before 90, and on
+  #   MySQL "01:30:00" was compared with a number of microseconds.
+  # ─────────────────────────────────────────────────────────────────────────────
+  @testset "a key behaves as a plain field of its type" begin
+    text = """module models\nimport PormG.Models
+      Stint = Models.Model("pormg_kt_stint", id = Models.IDField(), lasted = Models.DurationField(unique = true), cost = Models.DecimalField(max_digits = 6, decimal_places = 2, unique = true), at = Models.DateTimeField(unique = true))
+      Lap = Models.Model("pormg_kt_lap", id = Models.IDField(), n = Models.IntegerField(), k = Models.ForeignKey("Stint", pk_field = "lasted", null = true, related_name = "by_k"), v = Models.DurationField(null = true),
+        dk = Models.ForeignKey("Stint", pk_field = "cost", null = true, related_name = "by_dk"), dv = Models.DecimalField(max_digits = 6, decimal_places = 2, null = true),
+        tk = Models.ForeignKey("Stint", pk_field = "at", null = true, related_name = "by_tk", db_constraint = false), tv = Models.DateTimeField(null = true))
+      Models.@models Stint Lap\nend\n"""
+    kt_scratch("key_types_plain") do pool, settings, folder, key
+      KeyTypes2081.plan(pool, settings, folder, text); KeyTypes2081.apply(pool, settings)
+      @test KeyTypes2081.plan(pool, settings, folder, text) == ""
+      M = KeyTypes2081.load_models(text, key)
+      Base.invokelatest() do
+        hours = (9, 90, 100)
+        for (i, h) in enumerate(hours)
+          M.Stint.objects.create("lasted" => Hour(h), "cost" => i + 0.25, "at" => DateTime(1950, 5, i))
+          M.Lap.objects.create("n" => h, "k" => Hour(h), "v" => Hour(h), "dk" => i + 0.25, "dv" => i + 0.25, "tk" => DateTime(1950, 5, i), "tv" => DateTime(1950, 5, i))
+        end
+        laps(q) = [r.n for r in q.order_by("n").list()]
+        for (lookup, value, want) in (("__@gt", Hour(90), [100]), ("__@gte", Hour(90), [90, 100]), ("__@lt", Hour(90), [9]), ("__@range", [Hour(80), Hour(200)], [90, 100]), ("", Hour(90), [90]), ("__@in", [Hour(9), Hour(100)], [9, 100]))
+          @test laps(M.Lap.objects.filter("k$lookup" => value)) == laps(M.Lap.objects.filter("v$lookup" => value)) == want
+        end
+        @test [r.n for r in M.Stint.objects.get("lasted" => Hour(100)).by_k.all().list()] == [100]
+        refused(f) = try f(); nothing catch e; typeof(e) end
+        for column in ("dk", "dv")
+          @test refused(() -> M.Lap.objects.filter("n" => 9).update(column => F("n") / 3.0)) === PormG.QueryBuildError
+          @test refused(() -> M.Lap.objects.filter("n" => 9).update(column => F("n") * 1000000)) !== nothing
+        end
+        @test M.Lap.objects.get("n" => 9).dk == M.Lap.objects.get("n" => 9).dv
+        fields = M.Lap.fields
+        QB = PormG.QueryBuilder
+        for (k, v) in (("k", "v"), ("tk", "tv"))
+          @test QB._bulk_source_cell(KtMy(), fields[k], "1950-05-13T14:00:00.000+00:00") == QB._bulk_source_cell(KtMy(), fields[v], "1950-05-13T14:00:00.000+00:00")
+        end
+        # A time the server would round is refused by COPY as by every other write.
+        @test refused(() -> QB._copy_value(fields["k"], Nanosecond(1500))) === refused(() -> QB._copy_value(fields["v"], Nanosecond(1500))) !== nothing
+      end
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # What: a `pk_field` in another letter case, as `inspectdb` writes the constraint `REFERENCES driver(driverid)` over `driverId`.
+  # Why: SQLite and MySQL take any case. Such a model worked, and its key to an integer must not be refused now.
+  # ─────────────────────────────────────────────────────────────────────────────
+  @testset "a pk_field that differs in case only" begin
+    parent = Models.Model("kt_parent", driverId = Models.IDField(), code = Models.CharField(max_length = 3, unique = true))
+    @test Models.referenced_field_name(parent, "driverid") == "driverId" && Models.referenced_field_name(parent, "driver") === nothing
+    @test PormG.Dialect._get_column_type(Models.ForeignKey(parent; pk_field = "CODE"), KtMy()) == "VARCHAR(3)"
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
   # What: a SQLite table PormG made before: the plan changes the key's type and keeps every row, and the rows whose zeros SQLite
   #   dropped are counted first and stop the plan when no parent holds what is left.
   # Expected SQL: the twelve-step rebuild, INSERT INTO new (…) SELECT … FROM old.
@@ -103,8 +159,9 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
       Driver = Models.Model("pormg_kt_old_driver", id = Models.IDField(), code = Models.CharField(max_length = 3, unique = true))
       Result = Models.Model("pormg_kt_old_result", id = Models.IDField(), points = Models.IntegerField(), driver = Models.ForeignKey("Driver", pk_field = "code", on_delete = "CASCADE"))
       Models.@models Driver Result\nend\n"""
-    for orphan in (false, true)
-      kt_scratch("key_types_old_$orphan") do pool, settings, folder, key
+    for (orphan, constraint) in ((false, true), (true, true), (true, false))
+      models = constraint ? models : replace(models, "pk_field = \"code\"" => "pk_field = \"code\", db_constraint = false")
+      kt_scratch("key_types_old_$(orphan)_$constraint") do pool, settings, folder, key
         sql(s) = PormG.ConnectionPool.fetch(pool, s)
         # The models with an integer key, then the column pointed at `code`, as 0.14.0 created it.
         KeyTypes2081.plan(pool, settings, folder, models); KeyTypes2081.apply(pool, settings)

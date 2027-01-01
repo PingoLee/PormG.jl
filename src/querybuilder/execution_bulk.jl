@@ -2841,6 +2841,8 @@ end
 _copy_value(f_meta, @nospecialize(value)) =
   f_meta isa Models.sDurationField ? _pg_written_duration(value) :   # #1886: a duration's text too
   f_meta isa Models.sTimeField ? _pg_written_time(value) : value     # #2005
+_copy_value(f_meta::Models.sRelationalColumn, @nospecialize(value)) =   # #2081: as the field the key ends in
+  (ends = Models.value_field(f_meta); ends === f_meta ? value : _copy_value(ends, value))
 function _format_copy_column(model::PormGModel, field::AbstractString, f_meta, source::AbstractVector,
                              first_row::Int, nrows::Int)
   check = _value_check(f_meta)   # #1859: the column's value check, decided once for the chunk

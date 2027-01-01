@@ -1271,7 +1271,7 @@ function _is_duration_column(v::SQLTypeOper, instruc::SQLInstruction)::Bool
   column = col.field
   if column isa CTEReference
     occursin("__@", column.path) && return false
-    return memo_field(instruc, memo_key(column)) isa Models.sDurationField
+    return Models.value_field(memo_field(instruc, memo_key(column))) isa Models.sDurationField
   end
   (column isa String && _is_bare_column(column)) || return false
   field = get(instruc.object.model.fields, column, nothing)
@@ -1279,7 +1279,7 @@ function _is_duration_column(v::SQLTypeOper, instruc::SQLInstruction)::Bool
     key = memo_key(col)   # a joined path's terminal field (#474); `nothing` for no name
     key === nothing || (field = memo_field(instruc, key))
   end
-  return field isa Models.sDurationField
+  return Models.value_field(field) isa Models.sDurationField   # a key to one holds durations too (#2081)
 end
 # #1130 — on MySQL an interval is the count it stores, so a filter that compares an interval column
 # with an expression that is not an interval, or a column that is not one with an interval

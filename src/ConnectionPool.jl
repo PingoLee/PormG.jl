@@ -4044,7 +4044,8 @@ here, and a dropped connection is not retried — see [`acquire_connection`](@re
 
 Without `conn` and outside a transaction, a dropped connection renews the failed connection and
 retires the pool's idle ones. The statement is retried once only when it provably never ran: the
-server reported the backend gone with an error code, or the driver refused before sending it. Any
+server reported the backend gone with an error code (not `08006` under Postgres.jl, which the driver
+also raises for a statement it sent), or the driver refused before sending it. Any
 other drop raises [`OperationalError`](@ref), because the statement may already have run (#1042).
 Wrap a read you know is safe to run twice in [`with_read_retry`](@ref) to retry it.
 """

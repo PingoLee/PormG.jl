@@ -80,7 +80,7 @@ M.Driver.objects.
 | `.get(pairs...)` | Exactly one `PormGRow`, or `DoesNotExist` / `MultipleObjectsReturned` |
 | `.list(T)` / `.first(T)` / `.get(T, pairs...)` | `Vector{T}` / `T` or `nothing` / `T` for a struct or `NamedTuple` type you declare — type-stable rows; no `values()` projects `fieldnames(T)`, with `values()` the aliases must equal `fieldnames(T)`; NULL needs `Union{Nothing,X}` or `Union{Missing,X}`; integer widths convert, float↔Decimal and float→Int are refused |
 | `.list(show_query = :struct)` | The struct `T` that query needs, as source text (`String`) to paste and review — the way to get `T`; never hand-derive the field types. Nullable columns are `Union{Nothing,X}`, an untypable column is a `# TODO` line; `list(T, show_query = :struct)` shows where a declared `T` differs |
-| `.count()` / `.exists()` | `Int` / `Bool`, for the rows `.list()` would return: with a reverse, many-to-many or CTE column in `values()`, the joined rows, without a base row that has no match. For a total of the base rows, count before `values()`. A relation only `order_by()` reaches is not counted |
+| `.count()` / `.exists()` | `Int` / `Bool`, for the rows `.list()` would return: with a reverse, many-to-many or CTE column in `values()`, the joined rows; a base row with no match is left out unless that join is `LEFT`, as across a nullable reverse key. For a total of the base rows, count before `values()`. A relation only `order_by()` reaches is not counted |
 | `.aggregate("alias" => Agg(...), ...)` | One `NamedTuple` of scalars, no `GROUP BY` |
 
 A row holds only what was projected, and **PormG never lazy-loads a relation**:

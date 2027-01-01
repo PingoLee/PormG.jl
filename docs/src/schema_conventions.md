@@ -545,7 +545,8 @@ registration = Models.ForeignKey("driver_registry", pk_field="licence_no", on_de
 ## Column defaults
 
 A **literal** column default round-trips: introspection reads it back as the field's `default`, and
-a re-run of `makemigrations` proposes nothing.
+a re-run of `makemigrations` proposes nothing. One that no field can declare, such as a date in year 0, is left out with a
+warning.
 
 ```julia
 # live: points INTEGER DEFAULT 0  |  status VARCHAR(10) DEFAULT 'active'

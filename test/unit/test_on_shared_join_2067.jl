@@ -252,19 +252,23 @@ _sql_os(s) = replace(s, r"\s+" => " ", '`' => '"', r"\$\d+" => "?")
     @eval Main module OnShared2067Codes
     import PormG.Models
     Race = Models.Model("pormg_oc_race", id = Models.IDField(generated = false), code = Models.CharField(max_length = 3))
+    Team = Models.Model("pormg_oc_team", id = Models.IDField(generated = false), budget = Models.IntegerField())
     Driver = Models.Model("pormg_oc_driver", id = Models.IDField(generated = false), surname = Models.CharField(max_length = 40),
-      races = Models.ManyToManyField(Race, through = "Entry", related_name = "drivers"))
+      races = Models.ManyToManyField(Race, through = "Entry", related_name = "drivers"),
+      teams = Models.ManyToManyField(Team, through = "Entry", related_name = "drivers"))
     Entry = Models.Model("pormg_oc_entry", id = Models.IDField(generated = false), driver = Models.ForeignKey(Driver, related_name = "entries"),
-      race = Models.ForeignKey(Race, pk_field = "code", db_constraint = false, related_name = "entries"), points = Models.IntegerField())
-    Models.@models Race Driver Entry
+      race = Models.ForeignKey(Race, pk_field = "code", db_constraint = false, related_name = "entries"), points = Models.IntegerField(),
+      team = Models.ForeignKey(Team, related_name = "entries"))
+    Models.@models Race Team Driver Entry
     end
     m = Base.invokelatest(getglobal, Main, :OnShared2067Codes)
     Base.invokelatest(PormG.Models.set_models, m, "on_2067_sl")
     Base.invokelatest() do
       foreach(_run_os, ("CREATE TABLE pormg_oc_race (id BIGINT PRIMARY KEY, code VARCHAR(3))", "CREATE TABLE pormg_oc_driver (id BIGINT PRIMARY KEY, surname VARCHAR(40))",
-        "CREATE TABLE pormg_oc_entry (id BIGINT PRIMARY KEY, driver BIGINT, race VARCHAR(3), points BIGINT)",
+        "CREATE TABLE pormg_oc_entry (id BIGINT PRIMARY KEY, driver BIGINT, race VARCHAR(3), points BIGINT, team BIGINT)",
+        "CREATE TABLE pormg_oc_team (id BIGINT PRIMARY KEY, budget BIGINT)", "INSERT INTO pormg_oc_team VALUES (1, 100)",
         "INSERT INTO pormg_oc_race VALUES (1, 'JPN'), (2, 'JPN'), (3, 'BRA')", "INSERT INTO pormg_oc_driver VALUES (1, 'Senna')",
-        "INSERT INTO pormg_oc_entry VALUES (1, 1, 'JPN', 9), (2, 1, 'BRA', 6)"))
+        "INSERT INTO pormg_oc_entry VALUES (1, 1, 'JPN', 9, 1), (2, 1, 'BRA', 6, 1)"))
       D() = m.Driver.objects
       points, races = "p" => Sum("entries__points"), "n" => Count("races__id")
       @test D().values("surname", points).list()[1].p == 15
@@ -276,6 +280,51 @@ _sql_os(s) = replace(s, r"\s+" => " ", '`' => '"', r"\$\d+" => "?")
       @test D().values("surname", races).list()[1].n == 3
       @test sort!([(r.entries__id, r.n) for r in D().values("entries__id", races).list()]) ==
             sort!([(r.entries__id, r.n) for r in D().values(races, "entries__id").list()]) == [(1, 2), (2, 1)]
+      # A second many-to-many over the same link, whose own key is unique: the races repeat its rows as well.
+      budget = "b" => Sum("teams__budget")
+      @test D().values("surname", budget).list()[1].b == 200
+      for columns in ((budget, races), (races, budget), (budget, "races__code"), ("races__code", budget))
+        @test_throws QueryBuildError D().values("surname", columns...).list()
+      end
+      @test_throws QueryBuildError D().values("surname", budget).filter("races__id__@gt" => 0).list()
+      @test D().values("surname", races).filter("teams__budget" => 100).list()[1].n == 3   # the teams do not repeat the races
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # A JSON key behind a CTE path that `values()` already joined
+  # Expected SQL: LEFT joins down to the race, in both column orders, for `@isnull => true` and for an arm of a `Qor`: a driver
+  #   with no entry, or whose entry has no race, has no key there. The path ends before its last segment, so a lookup of the
+  #   relation by every segment but the last found nothing, and an INNER join dropped those drivers.
+  # ─────────────────────────────────────────────────────────────────────────
+  @testset "a JSON key behind a CTE path" begin
+    @eval Main module OnShared2067Json
+    import PormG.Models
+    Race = Models.Model("pormg_oj_race", id = Models.IDField(generated = false), name = Models.CharField(max_length = 9), meta = Models.JSONField(null = true))
+    Driver = Models.Model("pormg_oj_driver", id = Models.IDField(generated = false), surname = Models.CharField(max_length = 9),
+      races = Models.ManyToManyField(Race, through = "Entry", related_name = "drivers"))
+    Entry = Models.Model("pormg_oj_entry", id = Models.IDField(generated = false), driver = Models.ForeignKey(Driver, related_name = "entries", null = true),
+      race = Models.ForeignKey(Race, related_name = "entries", null = true))
+    Seat = Models.Model("pormg_oj_seat", id = Models.IDField(generated = false), driver = Models.ForeignKey(Driver, related_name = "seats"))
+    Models.@models Race Driver Entry Seat
+    end
+    m = Base.invokelatest(getglobal, Main, :OnShared2067Json)
+    Base.invokelatest(PormG.Models.set_models, m, "on_2067_sl")
+    Base.invokelatest() do
+      foreach(_run_os, ("CREATE TABLE pormg_oj_race (id BIGINT PRIMARY KEY, name VARCHAR(9), meta TEXT)", "CREATE TABLE pormg_oj_driver (id BIGINT PRIMARY KEY, surname VARCHAR(9))",
+        "CREATE TABLE pormg_oj_entry (id BIGINT PRIMARY KEY, driver BIGINT, race BIGINT)", "CREATE TABLE pormg_oj_seat (id BIGINT PRIMARY KEY, driver BIGINT)",
+        "INSERT INTO pormg_oj_race VALUES (1, 'Japan', '{\"weather\":\"wet\"}'), (2, 'Brazil', '{}')",
+        "INSERT INTO pormg_oj_driver VALUES (1, 'Senna'), (2, 'Prost'), (3, 'Nobody'), (4, 'Mansell')",
+        "INSERT INTO pormg_oj_entry VALUES (1, 1, 1), (2, 2, 2), (3, 4, NULL)", "INSERT INTO pormg_oj_seat VALUES (1, 1), (2, 2), (3, 3), (4, 4)"))
+      base() = m.Driver.objects
+      cte() = base().with("w" => m.Seat.objects.values("drv" => "driver"), join_field = "id" => "drv", join_type = "INNER")
+      for (a, b) in (("entries__race__meta__weather", "races__name"), ("races__name", "entries__race__meta__weather"), ("races__meta__weather", "id"))
+        key = occursin("meta", a) ? a : b
+        for (leaf, want) in ((p -> p * "__@isnull" => true, ["Mansell", "Nobody", "Prost"]), (p -> Qor(p => "wet", "id" => 3), ["Nobody", "Senna"]))
+          @test sort!([r.surname for r in base().values("surname", a, b).filter(leaf(key)).list()]) == want
+          @test sort!([r.surname for r in cte().values("surname", "w__drv__" * a, "w__drv__" * b).filter(leaf("w__drv__" * key)).list()]) == want
+        end
+      end
     end
   end
 

@@ -584,9 +584,9 @@ function _check_aggregate_fanout(instruct::SQLInstruction)
   many = Set{String}()
   # A ManyToMany is two rows and one repetition: its link row repeats the base row, and a link row has one related row. So
   # `repeats` holds the link row for it, and a ManyToMany and the reverse key of its link table count once, whichever came first.
-  # When the link's key names a column that is not unique, a link row can have several related rows: it is still one relation to
-  # aggregate the related column over, but the link's own columns are repeated (`inflated`).
-  repeats, inflated = Set{String}(), Set{String}()
+  # When the link's key names a column that is not unique, a link row can have several related rows (`loose`). They repeat the
+  # link row and every other relation behind it, so only their own columns can be aggregated.
+  repeats, loose = Set{String}(), Set{String}()
   cjoin_on_many = String[]   # #174: the to-many aliases that are `cjoin_on` rows, for the message
   for r in instruct.row_join
     _to_many(r) || continue
@@ -596,7 +596,7 @@ function _check_aggregate_fanout(instruct::SQLInstruction)
     if reach !== nothing && reach.many_to_many
       push!(repeats, r.alias_a)
       push!(many, r.alias_a)
-      reach.one_per_link || push!(inflated, r.alias_a)
+      reach.one_per_link || push!(loose, r.alias_b)
     else
       push!(repeats, r.alias_b)
     end
@@ -605,8 +605,8 @@ function _check_aggregate_fanout(instruct::SQLInstruction)
   for a in instruct.agg_sources::Vector{AggSource}
     a.distinct && continue
     ambiguous = a.alias == "\0AMBIGUOUS"
-    # Safe only when the aggregate reads a column of the one relation that repeats.
-    (!ambiguous && n == 1 && a.alias in many && !(a.alias in inflated)) && continue
+    # Safe only when the aggregate reads a column of the one relation that repeats, and nothing repeats that relation.
+    (!ambiguous && n == 1 && a.alias in many && all(==(a.alias), loose)) && continue
     throw(QueryBuildError(_fanout_error_msg(a, many, ambiguous; cjoin_on_many = cjoin_on_many)))
   end
   return nothing

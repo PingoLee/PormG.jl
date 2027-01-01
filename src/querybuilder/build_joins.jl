@@ -813,12 +813,25 @@ function _outer_join_key!(instruct::SQLInstruction, key::String)
 end
 
 # The same for a path that starts at a CTE, whose hops have no canonical path: the relation memo holds their reaches (#2042).
+# A JSON key or an array index ends the path before its last segment (`w__race__meta__weather`), so the longest relation of it
+# that the build joined is the one.
 function _outer_cte_path!(instruct::SQLInstruction, name::String, path::String)
-  known = memo_relation(instruct, memo_key(:cte, _relation_name(String[name; split(path, "__")])))
-  (known === nothing || known.reaches === nothing) && return nothing
-  for r in known.reaches
-    r.outer = true
+  segments = String[name; split(path, "__")]
+  while length(segments) > 1
+    known = memo_relation(instruct, memo_key(:cte, _relation_name(segments)))
+    if known !== nothing
+      known.reaches === nothing || foreach(r -> (r.outer = true), known.reaches)
+      return nothing
+    end
+    pop!(segments)
   end
+  return nothing
+end
+# A path from a CTE that ends in a JSON key or an array index, `rest`: what it joined, for `_outer_cte_path!`. The full walk
+# notes its own at the end.
+function _note_cte_value_path!(instruct::SQLInstruction, field::Vector{String}, rest::Int, alias::String,
+                               @nospecialize(model), reaches::Union{Nothing,Vector{JoinReach}})::Nothing
+  memo_relation!(instruct, memo_key(:cte, _relation_name(field[1:end-rest+1])), RelationJoin(alias, model::Models.ModelType, reaches))
   return nothing
 end
 
@@ -1347,11 +1360,13 @@ function _build_row_join(field::Vector{String}, instruct::SQLInstruction; as::Bo
     # extraction on the joined table's alias, not a further hop. size(vector) > 1 here, so the
     # trailing segments are a JSON path.
     if haskey(new_object.fields, first_column) && Models.is_json_field(new_object.fields[first_column])
+      cte && _note_cte_value_path!(instruct, field, length(vector), tb_alias, new_object, reaches)
       return _render_json_lookup(instruct, tb_alias, new_object.fields[first_column], first_column, String.(vector[2:end]), field; cte=cte)
     end
     # #28: an `ArrayField` reached through a ForeignKey or rooted in a CTE (`fk__tags__0`,
     # `CTE("ev", "tags__0")`) — the first-hop gate's twin, as the JSON one above is.
     if haskey(new_object.fields, first_column) && new_object.fields[first_column] isa sArrayField
+      cte && _note_cte_value_path!(instruct, field, length(vector), tb_alias, new_object, reaches)
       return _render_array_subscript(instruct, tb_alias, new_object.fields[first_column], first_column, String.(vector[2:end]), field; cte=cte)
     end
 

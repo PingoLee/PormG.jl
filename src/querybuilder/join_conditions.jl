@@ -577,12 +577,12 @@ function _refuse_unread_join_condition(q::SQLObjectQuery, connection::_SQLEngine
       hop.key == key && any(r -> _join_alias_b(r) == hop.alias && _keeps_matches_only(_join_how(r)), rows) && push!(needed, hop.alias)
     end
   end
-  names(sql, alias) = occursin(string(quote_identifier(alias, connection), "."), sql)
+  mentions(sql, alias) = occursin(quote_identifier(alias, connection) * ".", sql)
   for i in reverse(eachindex(rows))   # a row comes after every row its ON clause names
     _join_alias_b(rows[i]) in needed || continue
     for j in 1:i-1
       alias = _join_alias_b(rows[j])
-      names(instruct.join[i], alias) && push!(needed, alias)
+      mentions(instruct.join[i], alias) && push!(needed, alias)
     end
   end
   for (path, cfg) in q.custom_join

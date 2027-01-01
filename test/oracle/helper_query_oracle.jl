@@ -1200,4 +1200,17 @@ function show_tables(tables::Tables)
   end
 end
 
+
+# ── families in files of their own ────────────────────────────────────────────────────────────────
+# A family in `families/<name>.jl` registers itself here, and both runners find it by its name. What it gives:
+#   target(mod, key)                the models defined and bound to `key`, and their tables made;
+#   tables(rng), fill(t, tables)    random rows, and the database filled with them;
+#   random(rng, tables)             a query or a write, as a `NamedTuple`;
+#   check(t, q, tables)             `(findings, accepted, reason)`, as `check_write`; a finding is `(name, got, want)`;
+#   refill                          whether `q` changes rows, so the tables are filled again before the next;
+#   drop(t), sample                 the tables dropped, and how many queries the fixed-seed sample runs.
+const FAMILIES = Dict{Symbol,NamedTuple}()
+let folder = joinpath(@__DIR__, "families")
+  isdir(folder) && foreach(include, filter(endswith(".jl"), sort!(readdir(folder; join = true))))
+end
 end

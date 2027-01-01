@@ -87,6 +87,26 @@ end
     end
 
     # ─────────────────────────────────────────────────────────────────────────────
+    # What: a filter that renders no column of the joined row reads nothing, and the message never names a filter that takes more
+    #   rows than the condition did.
+    # Expected SQL: none; an empty `__@nin` list is `(1 = 1)`.
+    # Why: the list is often data, and with it empty the call deleted every pole position again. The message left out a `Qor`.
+    # ─────────────────────────────────────────────────────────────────────────────
+    @testset "an empty list, and what the message may say" begin
+      for (M, _) in sets
+        @test refused(laps(() -> poles(M).on("driver", brazilian).filter("driver__nationality__@nin" => String[]), M))
+        @test laps(() -> poles(M).on("driver", brazilian).filter("driver__nationality__@in" => String[]), M) == ([], [])
+        for conditions in ((brazilian, Qor("wins" => 5, "wins" => 6)), (brazilian, F("wins") > 3), ("team__@isnull" => true,), (Q(brazilian),))
+          e = try poles(M).on("driver", conditions...).delete(); nothing catch e; e end
+          msg = replace(sprint(showerror, e), r"\e\[[0-9;]*m" => "")
+          @test e isa UnsafeMutationError && occursin("State join_type = \"INNER\"", msg) && !occursin(".filter(", msg)
+        end
+        e = try poles(M).cjoin("driver" => "Driver", filters = [brazilian], warn = false).delete(); nothing catch e; e end
+        @test occursin("a cjoin with no join_type is LEFT", sprint(showerror, e))
+      end
+    end
+
+    # ─────────────────────────────────────────────────────────────────────────────
     # What: a stated INNER, and a filter that reads the joined row, run, and touch the same rows over both keys.
     # Expected SQL: … INNER JOIN driver … ON … AND nationality = ?; LEFT JOIN where the filter must see a row with no match.
     # Why: each says by itself which rows it means. `@isnull => true` is the rows with no match, and a Qor arm adds to them.
@@ -98,6 +118,15 @@ end
         @test laps(() -> inner(M.Qualifying.objects.filter("position__@gt" => 0)), M) == ([10, 12, 13], [10, 12, 13])
         @test laps(() -> poles(M).cjoin("driver" => "Driver", filters = [brazilian], join_type = "INNER", warn = false), M) == ([10, 12], [10, 12])
         @test laps(() -> poles(M).on("driver", brazilian).on("driver__team", join_type = "INNER"), M) == ([10], [10])   # Piquet has no team, and no team no driver
+        # The join type given beside the link's own field, which has no `how`.
+        link(null) = poles(M).cjoin("driver" => "Driver", filters = [brazilian], field = PormG.Models.ForeignKey(M.Driver; pk_field = "id", null), join_type = null ? "LEFT" : "INNER", warn = false)
+        @test laps(() -> link(false), M) == ([10, 12], [10, 12]) && refused(laps(() -> link(true), M))
+        # An alias that is needed needs the rows its ON clause names, an alias or a path.
+        d = [Joined("d", "id") == F("driver"), Joined("d", "nationality") => "Brazilian"]
+        t(on) = (; alias = "t", on = [Joined("t", "id") == on])
+        @test laps(() -> poles(M).cjoin_on("Driver"; alias = "d", on = d, join_type = "LEFT").cjoin_on("Team"; t(Joined("d", "team"))...), M) == ([10], [10])
+        @test laps(() -> poles(M).cjoin_on("Driver"; alias = "d", on = d, join_type = "LEFT").cjoin_on("Team"; t(Joined("d", "team"))..., join_type = "LEFT").filter(Joined("t", "name") => "McLaren"), M) == ([10], [10])
+        @test laps(() -> poles(M).on("driver", brazilian).cjoin_on("Team"; t(F("driver__team"))...), M) == ([10], [10])
         @test laps(() -> poles(M).on("driver", join_type = "LEFT"), M) == ([10, 11, 12], [10, 11, 12])                  # no condition to lose
         @test laps(() -> poles(M).on("driver", brazilian).filter("driver__wins" => 0), M) == ([10, 12], [10, 12])
         @test laps(() -> poles(M).on("driver", brazilian).filter("driver__team__name" => "McLaren"), M) == ([10], [10])

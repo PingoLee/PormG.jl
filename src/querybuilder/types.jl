@@ -1088,7 +1088,9 @@ struct PathJoin
   filters::Vector{JoinCondition}       # ON predicates as written; bound onto the path at build
   field::Union{PormGField,Nothing}     # `cjoin`'s link (its join type folded into `field.how`); `nothing` for an `on()`-only entry
   join_type::Union{String,Nothing}     # explicit `on(join_type = …)` override; `nothing` = derived from the relation (#474)
+  link_type::Union{String,Nothing}     # the `join_type` given beside `cjoin(field = …)`, which agrees with the field's: what the query states (#2079)
 end
+PathJoin(filters, field, join_type) = PathJoin(filters, field, join_type, nothing)
 
 # #484 — one `cjoin_on(...)` entry, keyed in `alias_join` by its USER ALIAS.
 #
@@ -2011,7 +2013,7 @@ end
 function _copy_path_joins(m::OrderedCollections.OrderedDict{String,PathJoin})::OrderedCollections.OrderedDict{String,PathJoin}
   out = OrderedCollections.OrderedDict{String,PathJoin}()
   for (path, config) in m
-    out[path] = PathJoin(copy(config.filters), config.field, config.join_type)
+    out[path] = PathJoin(copy(config.filters), config.field, config.join_type, config.link_type)
   end
   return out
 end

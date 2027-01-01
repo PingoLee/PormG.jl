@@ -1024,7 +1024,7 @@ const DOCERR_CASES = [
         () -> begin
             q = DOCERR_DRIVER_PG.objects
             q.cjoin_on(DOCERR_DRIVER_PG, alias = "d", join_type = "LEFT", on = [Joined("d", "driverid") == F("driverid")])
-            q.filter("driverid" => 1)
+            q.filter("driverid" => 1, Joined("d", "nationality") => "Brazilian")   # read by a filter, or #2079 refuses it first
             q.update("surname" => Joined("d", "surname"), show_query = :dict)
         end,
     ),

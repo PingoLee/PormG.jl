@@ -312,6 +312,7 @@ struct _Rollback174 <: Exception end
     left = M.Result.objects
     left.filter("raceid" => raceid)
     left.cjoin_on("Driver", alias = "d", join_type = "LEFT", on = [Joined("d", "driverid") == F("driverid")])
+    left.filter(Joined("d", "code") => "HAM")   # read by a filter, or #2079 refuses it first
     @test_throws PormG.QueryBuildError left.update("positiontext" => Joined("d", "code"))
     many = M.Result.objects
     many.filter("raceid" => raceid)
@@ -346,6 +347,7 @@ struct _Rollback1414 <: Exception end
             q = M.Result.objects
             q.filter("resultid" => ham.resultid[1])
             q.cjoin_on("Driver", alias = "R1", join_type = "LEFT", on = [Joined("R1", "driverid") == F("driverid")])
+            q.filter(Joined("R1", "code") => "HAM")   # a LEFT copy that no filter reads is refused (#2079)
             seen[:n] = q.update("positiontext" => Subquery(code))
             seen[:text] = only(M.Result.objects.filter("resultid" => ham.resultid[1]).values("positiontext") |> DataFrame).positiontext
             throw(_Rollback1414())

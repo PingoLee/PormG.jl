@@ -26,12 +26,19 @@ These run as before: a stated `join_type = "INNER"`; a filter that reads the joi
 included; `cjoin_on` with no `join_type`, which is always `INNER`; and `on(path, join_type = ...)` with no condition. A `how` on the
 model's key does not count as stated.
 
+Two cases are **not** refused, and can still take other rows when a key becomes nullable: a filter that accepts a row with nothing
+attached (a `Qor` arm, `__@isnull => true` or `Coalesce(...)` over a forward key), and an `on(...)` inside a subquery of the filter.
+State `join_type` on the first, and put the condition in the subquery's `filter(...)` on the second.
+
+One error changes its type. An `update()` that sets a column **from** the joined row, with such a condition, raised `QueryBuildError` and
+now raises `UnsafeMutationError`. Both are `UsageError`.
+
 ### How to find the calls to migrate
 
 List the chains that have a join condition, and read those that end in `update(` or `delete(`:
 
 ```
-grep -rnE '\.(on|cjoin|cjoin_on)\(' --include=*.jl .
+grep -rnE '(^|[^A-Za-z0-9_])(on|cjoin|cjoin_on)\(' --include=*.jl .
 ```
 
 The search also finds the same calls in reads, which do not change. A handler built in several statements has its `update` or
@@ -39,7 +46,8 @@ The search also finds the same calls in reads, which do not change. A handler bu
 
 ### Migrate your app
 
-Move the condition to the filter, or state the join. Both touch only the rows with a match:
+Move the condition to the filter, or state the join. Both touch only the rows with a match (for an `__@isnull => true` condition, state
+the join: in a filter it also takes a row with nothing attached):
 
 ```julia
 # before

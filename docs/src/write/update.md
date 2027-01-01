@@ -296,7 +296,15 @@ M.Driver.objects.on("qualifying", "position" => 1).filter("qualifying__qualifyin
 | `on(path, join_type = ...)` with no condition | run, as that join type says |
 
 A `how` on the model's key is not stated by the query, so it does not count. A filter on the key itself (`"driverid__@gt" => 0`)
-reads the base row, not the driver. A `SET` that reads the joined row is not a filter either.
+reads the base row, not the driver. A `SET` that reads the joined row is not a filter either, and neither is an empty
+`__@nin => []` list, which reads no column.
+
+!!! warning "Two cases the refusal does not cover"
+    - **A filter that accepts a row with nothing attached.** Over a forward key, an arm of a `Qor`, `__@isnull => true` and
+      `Coalesce(...)` keep such a row only when the join does, and with no `join_type` that still comes from the key. State
+      `join_type = "LEFT"` or `"INNER"` beside such a filter.
+    - **A condition inside a subquery of the filter**, as in `filter("id__@in" => M.Qualifying.objects.on("driverid", …))`. Put it in
+      the subquery's own `filter(...)`.
 
 ---
 
@@ -483,7 +491,7 @@ Both conditions belong to `UPDATE … FROM`, so they apply only when the `SET` c
 table: a `Joined(alias, column)` or a related `F` path, directly, inside a function, or through an
 `OuterRef` path inside a subquery. A `cjoin_on` that the `SET` clause does not read only scopes the
 rows. Such an `update()` selects its rows through the primary key, with the join in that selection, so
-a `LEFT` copy builds there. The names a subquery gives its own tables do not count as reading the
+a `LEFT` copy builds there when a filter reads it ([otherwise it narrows nothing, and is refused](#A-join-condition-is-not-a-filter)). The names a subquery gives its own tables do not count as reading the
 copy, even when a `cjoin_on` alias has the same name (#1414).
 
 The joined column can go into a field of any type, a number field included. The type checks an `F`

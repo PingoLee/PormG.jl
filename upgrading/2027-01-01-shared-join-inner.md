@@ -26,7 +26,8 @@ path through a CTE that `values()` also reads, where it returned too few rows. I
 `update()` and `delete()` calls on the old version, none changed a wrong row: their filters already decide which unmatched rows count.
 
 The fan-out guard (#74) had the same dependence on the order. It now counts the two paths as one repetition, because each link row
-has one related row. These raised `QueryBuildError` in one column order or in both, and now run:
+has one related row. Where the link's key names a column that is not unique it can have several, and such a query is still
+refused. These raised `QueryBuildError` in one column order or in both, and now run:
 
 ```julia
 M.Driver.objects.values("results__resultid", "n" => Count("races__raceid"))

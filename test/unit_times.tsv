@@ -287,6 +287,7 @@
 1.76	unit/test_sqlite_decimal_overflow_1110.jl
 1.748	unit/test_upgrade_guide.jl
 1.736	unit/test_cjoin_declared_target_1704.jl
+2.0	unit/test_cjoin_join_type_field.jl
 1.712	unit/test_resync_sequences.jl
 1.703	unit/test_complex_queries.jl
 1.697	unit/test_positive_small_integer_check.jl

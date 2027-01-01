@@ -529,7 +529,7 @@ function _covers_unique_key(target::PormGModel, keyed::Set{String})::Bool
 end
 
 # #2067: the join type a path STATES: its `on(join_type = …)`, or the `how` of the `cjoin` link it is (`cjoin(join_type = …)`
-# folds into it, and a `field =` of the caller's carries its own).
+# folds into it, and a `field =` of the caller's carries its own, which a `join_type` beside it must agree with).
 function _stated_join_type(instruct::SQLInstruction, key::String)::Union{Nothing,String}
   type = _lazy_get(instruct.join_type_overrides, key, nothing)
   type === nothing || return type
@@ -1475,6 +1475,7 @@ function _cjoin(
       "cjoin's `field` names no target model: the $(_field_kind_name(field)) passed has none. Pass the relation " *
       "that names it, Models.ForeignKey(<Model>, pk_field = \"<target column>\")."))
     foreign_model = _relation_target(q.model, field_to)   # a model as is; a name through the declared models
+    (join_type === nothing || isempty(join_type)) || _check_link_join_type(main_join.first, field, join_type)
   end
 
   # #977: the conditions are STORED as written and bound onto the path at build
@@ -1504,6 +1505,21 @@ function _cjoin(
 
 
   return q
+end
+
+# The field given to `cjoin(field = …)` sets the join's type: its `how`, and without one LEFT for `null = true` and INNER
+# otherwise (`_hop_join_type`). A `join_type` beside it was ignored with no error, so one that says something else is refused.
+# Any other field is not one of PormG's relations, and the hop decides about it.
+function _check_link_join_type(path::String, @nospecialize(field::PormGField), join_type::String)::Nothing
+  field isa Models.sRelationalColumn || return nothing
+  asked, set = _normalize_join_type(join_type), _hop_join_type(field, nothing, nothing, nothing)
+  asked == set && return nothing
+  how = field.how
+  source = how === nothing || isempty(how) ? "has no how and null = $(field.null)" : "has how = \"$(how)\""
+  throw(QueryBuildError(
+    "cjoin(\"$(path)\" => …) was given join_type = \e[4m\e[31m\"$(asked)\"\e[0m and a field whose join type is " *
+    "\e[4m\e[31m\"$(set)\"\e[0m: the field $(source). With field =, the join type is the field's.\n" *
+    "  Write how = \e[4m\e[32m\"$(asked)\"\e[0m in the field, or leave join_type out to keep \"$(set)\"."))
 end
 
 # Convenience function for ObjectHandler

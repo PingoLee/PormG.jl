@@ -279,8 +279,9 @@ What the shared join is when the paths ask for different things, in any query:
 
 - **conditions** declared on any of the paths all hold, combined with `AND`
 - **a join type** stated on one of them is the join's type: `on(…; join_type = …)`, `cjoin(…; join_type = …)`, or the `how` of the
-  field given to `cjoin(…; field = …)`, which takes no `join_type`. Two different stated types raise `QueryBuildError`, which
-  names both paths. The `how` of a model's own `ForeignKey` is not a stated type here
+  field given to `cjoin(…; field = …)`. Two different stated types raise `QueryBuildError`, which names both paths. A `join_type` beside
+  a `field` is only checked against the field: to state the type of a shared join there, write it as the field's `how`. The `how` of a
+  model's own `ForeignKey` is not a stated type here
 - **a stated `LEFT`** is also the type of the joins after it. `on("results", join_type = "LEFT")` with `races__name` keeps
   a driver who has no result, as it does with `results__raceid__name`
 - **with no stated type**, the join is `INNER` when one of the paths asks for `INNER`, which a many-to-many always does. This
@@ -793,8 +794,8 @@ query.cjoin(main_join; filters=[], field=nothing, join_type="LEFT")
 |----------|------|-------------|
 | `main_join` | `Pair{String, String}` | Field name => Target model name (e.g., `"result" => "Result"`) |
 | `filters` | `Vector` | Optional conditions for the ON clause. Supports `Pair`, `Q()`, `Qor()`, operator suffixes, or F expressions. Plain field names in filters are automatically prefixed with the join path. |
-| `field` | `PormGField` | Optional custom field definition |
-| `join_type` | `String` | Join type: `"LEFT"`, `"INNER"`, `"RIGHT"`, `"FULL"` (default: `"LEFT"`). `"CROSS"` raises `QueryBuildError`; see the cross-product note in the `cjoin_on` section above. `"RIGHT"` and `"FULL"` are capability rows (`right_joins`, `full_joins`): MySQL has no `FULL JOIN`, and SQLite has neither before 3.39.0 ([Backends](../backends.md)) |
+| `field` | `PormGField` | Optional link field, `Models.ForeignKey(M.Driver, pk_field = "…", …)`. It sets the join type: its `how`, and without one `LEFT` for `null = true` and `INNER` otherwise |
+| `join_type` | `String` | Join type: `"LEFT"`, `"INNER"`, `"RIGHT"`, `"FULL"` (default: `"LEFT"`). `"CROSS"` raises `QueryBuildError`; see the cross-product note in the `cjoin_on` section above. `"RIGHT"` and `"FULL"` are capability rows (`right_joins`, `full_joins`): MySQL has no `FULL JOIN`, and SQLite has neither before 3.39.0 ([Backends](../backends.md)). With `field`, leave it out: one that differs from the field's own type raises `QueryBuildError` |
 
 ### Filter Types in `.cjoin()`
 

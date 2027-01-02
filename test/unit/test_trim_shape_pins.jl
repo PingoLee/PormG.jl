@@ -6323,6 +6323,20 @@ else
     end
   end
 
+  # What: what `set_models` does for each key since #2081: follow it to the field it ends in, and check its default.
+  # Expected: no dynamic call, at the types registration has (`ModelType` models, a field of any type).
+  # Why: a trimmed app registers its models as it starts. One field lookup was a run-time call, and every trimmed binary stopped there; the
+  #   default's check called a field's constructor, whose keywords a trimmed image has no code for.
+  @testset "a key's type and default are settled at concrete types (#2081)" begin
+    M = PormG.Models
+    MT, AF, out = M.ModelType, M.AnyField, Vector{M.ModelContradiction}
+    for (f, A) in ((M._collect_key_chain_contradiction!, (out, MT, String, AF)), (M._settle_key_default!, (out, MT, String, M.sForeignKey, AF)),
+                   (M._settle_key_default!, (out, MT, String, M.sOneToOneField, AF)), (M.held_default, (M.sForeignKey,)), (M.held_default, (M.sOneToOneField,)),
+                   (M.key_end_field, (AF, Nothing)), (M._key_value_field, (M.sForeignKey,)), (M.referenced_field_name, (MT, String)), (M._own_spelling, (MT, String)))
+      @test (nameof(f), A, _dynamic_calls(f, A)) == (nameof(f), A, String[])
+    end
+  end
+
   # What: the bulk writers' error pass (`_depuration_values_bulk_insert`), which runs in the row loop's `catch` when a row
   #   fails and names the cell that cannot be formatted.
   # Expected: it reads its cell through the frame's column walk (`_bulk_cell`), never by indexing the untyped column.
@@ -6969,7 +6983,7 @@ else
       @test all(x -> occursin(r"_concat_operand_label|_non_number_math_refusal", x), d)
     end
     roots = QB._trim_render_roots()
-    @test length(roots) == 26   # 24, and a window function's two keyword roots (#1599 layer 5, the joins slice)
+    @test length(roots) == 34   # 24, a window function's two keyword roots (#1599 layer 5, the joins slice), and a cast operand's eight (#2081)
     for (f, T) in roots
       @test (T, length(methods(f, Tuple{T...}))) == (T, 1)
     end

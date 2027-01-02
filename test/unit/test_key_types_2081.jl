@@ -11,8 +11,10 @@ using Test
 using PormG
 using Dates, UUIDs, DataFrames
 using PormG.QueryBuilder: F
-using PormG: ModelDefinitionError, Models, Migrations
+using PormG: ModelDefinitionError
 isdefined(Main, :SQLite) || include(joinpath(@__DIR__, "..", "load_drivers.jl"))
+import PormG.Migrations
+const Models = PormG.Models   # a `const`, as the other unit files bind it: an import here fails the later ones in a one-process run (#1960)
 isdefined(Main, :KeyTypes2081) || include(joinpath(@__DIR__, "helper_key_types_2081.jl"))
 
 struct KtPg <: PormG.PormGPostgres end

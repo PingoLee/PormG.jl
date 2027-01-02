@@ -1457,26 +1457,45 @@ function format_key_default(x::AbstractString)::Union{Int64,String}
 end
 format_key_default(x::Union{Date, DateTime, ZonedDateTime, Time, UUIDs.UUID, AbstractFloat})::String = string(x)
 
-# The default as the referenced field itself would hold it: that field's own constructor reads the text, so the DDL prints
-# `'14:30:00'` for `default = "14:30"`, as the field does. A row filled with any other spelling would match no parent.
+# The default as the referenced field itself would hold it, so the DDL prints `'14:30:00'` for `default = "14:30"`, as the field does: a
+# row filled with any other spelling would match no parent. Read by the converter of that field's constructor, with its checks, and not by
+# the constructor: `set_models` runs this, and a trimmed image (`juliac --trim`) has no code for a constructor's keywords.
 function held_default(field::AnyField)
   default = field.default
   (default isa String && field isa sRelationalColumn) || return default
   ends = value_field(field)
-  ends isa sDateTimeField && return DateTimeField(; default).default
-  ends isa sTimeField && return TimeField(; default).default
-  ends isa sDurationField && return DurationField(; default).default
-  ends isa sDateField && return DateField(; default).default
-  ends isa sFloatField && return FloatField(; default).default
-  ends isa sGenericIPAddressField && return GenericIPAddressField(; default).default
-  ends isa sCIDRField && return CIDRField(; default).default
-  ends isa sDecimalField && return DecimalField(; max_digits = ends.max_digits, decimal_places = ends.decimal_places, default).default
+  try
+    if ends isa sDateTimeField
+      held = normalize_datetime_default(default)
+      _check_default_year(held, "DateTimeField")
+      return held
+    elseif ends isa sDateField
+      day = normalize_date_default(default)
+      _check_default_year(day, "DateField")
+      return day
+    elseif ends isa sDecimalField
+      number = format2decimal(default)
+      reason = _decimal_default_bounds(number, ends.max_digits, ends.decimal_places)
+      reason === nothing || throw(FieldValidationError(reason))
+      return number
+    end
+    ends isa sTimeField && return normalize_time_default(default)
+    ends isa sDurationField && return format_duration_sql(default)
+    ends isa sFloatField && return format2float64(default)
+    ends isa sCIDRField && return _network_default("CIDRField", default, format_cidr_sql)
+    ends isa sGenericIPAddressField && return ends.unpack_ipv4 ?
+      _network_default("GenericIPAddressField", default, format_inet_unpacked_sql, ends.protocol) :
+      _network_default("GenericIPAddressField", default, format_inet_sql, ends.protocol)
+  catch e
+    (e isa PormGError || e isa InterruptException || e isa StackOverflowError) && rethrow()
+    throw(FieldValidationError("it is not a value of that field"))   # a raw parse error is no reason written for the caller
+  end
   return default
 end
 
 # The default as the referenced field's value, or the contradiction it is.
-function _settle_key_default!(out::Vector{ModelContradiction}, model::PormGModel, field_name::AbstractString,
-                              field::sRelationalColumn, referenced::AnyField)
+@noinline function _settle_key_default!(out::Vector{ModelContradiction}, model::PormGModel, field_name::AbstractString,
+                                        @nospecialize(field::sRelationalColumn), @nospecialize(referenced::AnyField))
   default = field.default
   default === nothing && return out
   try
@@ -1493,7 +1512,7 @@ function _settle_key_default!(out::Vector{ModelContradiction}, model::PormGModel
   catch e
     e isa PormGError || rethrow()
     push!(out, ModelContradiction(model.name, field_name,
-      "has a default that the field it references cannot hold: $(error_message(e))",
+      "has a default that the field it references cannot hold: $(_refusal_text(e))",
       "Give it a value of that field, a $(string(nameof(typeof(referenced)))[2:end])."))
   end
   return out
@@ -1502,6 +1521,10 @@ end
 # #2081: what a key's reference must be for the key to have a type: a field of the target, reached without coming back to a
 # key already passed. Asked once every target is resolved, by `set_models` and by the migration commands, which load models
 # without it. A target declared in another module that is not registered yet is not followed further.
+@noinline _refusal_text(@nospecialize(e::PormGError))::String =
+  e isa FieldValidationError ? error_message(e) : e isa InvalidValueError ? error_message(e) : _refusal_text_other(e)
+@noinline _refusal_text_other(@nospecialize(e))::String = error_message(e)
+
 function _collect_key_chain_contradiction!(out::Vector{ModelContradiction}, model::PormGModel,
                                            field_name::AbstractString, field::AnyField)
   passed = Set{UInt}()   # by identity; a closure over `at` would box it
@@ -1514,13 +1537,15 @@ function _collect_key_chain_contradiction!(out::Vector{ModelContradiction}, mode
       return out
     end
     push!(passed, objectid(at))
-    target, pk = at.to, at.pk_field
-    (target isa ModelType && pk !== nothing) || return out
+    target = at.to
+    target isa ModelType || return out
+    pk = at.pk_field
+    pk === nothing && return out
     name = referenced_field_name(target, String(pk))
     if name === nothing
       at === field && push!(out, ModelContradiction(model.name, field_name,
         "names pk_field = \"$(pk)\", and $(target.name) has no such field or column",
-        "Name one of its fields: $(join(target.field_names, ", "))."))
+        "Name one of its fields: $(join(target.field_names::Vector{String}, ", "))."))
       return out
     end
     at = target.fields[name]

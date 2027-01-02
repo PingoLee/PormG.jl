@@ -2103,7 +2103,15 @@ _text_cast_on_sqlite(field::PormGField) = _is_uuid_field(field) || _is_network_f
 # lookup's `_column_kind(field, policy)` dispatched at run time, and a trimmed image found nothing compiled
 # for the field it met.
 # #2081: the field that says what the column's values are. The declared one, a key included, is `_declared_column_field`.
-_alias_column_field(column, instruc::SQLInstruction) = Models.value_field(_declared_column_field(column, instruc))
+# One method per kind of column, each with its type: answered by a single untyped method, the callers' own calls lost theirs, and a
+# trimmed image had no code for them.
+_alias_column_field(column::String, instruc::SQLInstruction)::Union{Nothing,Models.AnyField} =
+  _values_field(_declared_column_field(column, instruc))
+_alias_column_field(column::Union{CTEReference,JoinedReference}, instruc::SQLInstruction)::Union{Nothing,Models.AnyField} =
+  _values_field(_declared_column_field(column, instruc))
+_alias_column_field(::Any, ::SQLInstruction) = nothing
+_values_field(::Nothing) = nothing
+_values_field(field::Models.AnyField)::Models.AnyField = field isa Models.sRelationalColumn ? Models._key_value_field(field) : field
 _declared_column_field(column::String, instruc::SQLInstruction)::Union{Nothing,Models.AnyField} =
   haskey(instruc.object.model.fields, column) ? instruc.object.model.fields[column] :
                                                 memo_field(instruc, memo_key(:base, column))

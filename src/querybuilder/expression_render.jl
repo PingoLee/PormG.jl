@@ -1054,6 +1054,11 @@ _trim_render_roots() = (
   # render is entered from the projection walk's own recursion, as a function's is.
   Tuple((Core.kwcall, (NamedTuple{(:_as,),Tuple{A}}, typeof(_get_select_query), WindowFunction, InstructionObject))
         for A in (Nothing, String))...,
+  # What a cast or a `Concat` makes of its operand (`_cast_divergent_operand`'s call over `p.column`): the classifier calls itself on a
+  # node's parts, so its own inference ran in that cycle too. A column name's kept its code only while the cycle happened to close
+  # elsewhere; following a key to the field it ends in (#2081) moved that.
+  Tuple((_concat_textless_operand, (N, InstructionObject))
+        for N in (String, SQLText, FObject, WindowFunction, FExpression, SubqueryObject, CTEReference, JoinedReference))...,
 )
 # The nested builds a scalar `Subquery`, `__@in` a queryset and `Exists` open from inside the render, for a pool type
 # `P` (their keyword calls carry the pool and its parameter collector): `query()` with each `built` callback

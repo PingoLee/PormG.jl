@@ -367,10 +367,17 @@ _prefetch_unmatched(source::PrefetchSource) = QueryBuildError(
 # under a case-insensitive collation the two may be spelled apart and still match, and only the parent's own spelling
 # is the one its row holds. For a many-to-many, projecting it is also what declares the join, which PormG otherwise
 # refuses for repeating rows (#1002): here a related row of two parents is wanted twice.
+# The column that says whose row each one is: the foreign key itself when it holds integers. Any other key is read off the
+# parent's row, in the parent's own spelling, which is what the groups are keyed by: a collation can match `mcl` to `MCL`.
+function _prefetch_key_path(source::PrefetchSource, fk::String)::String
+  target = _prefetch_owner_field(source)
+  return Models.holds_integers(_m2m_key_field(source.owner, target)) ? fk : fk * "__" * target
+end
+
 function _related_query(source::PrefetchSource, keys::Vector{Any})::ObjectHandler
   relation = source.relation
   path = relation isa Models.ReverseRelation ?
-    String(relation.fk_field) :
+    _prefetch_key_path(source, String(relation.fk_field)) :
     relation.inverse_accessor * "__" * relation.owner_pk
   q = _own_or_all(source)
   q.object.connect_key = source.connect_key

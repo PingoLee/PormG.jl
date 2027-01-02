@@ -154,10 +154,9 @@ end
   @test sort([r[:surname] for r in Rev2045SL.Team.objects.get("code" => "MCL").drivers.all().list()]) == ["Prost", "Senna"]
   @test [r[:surname] for r in Rev2045SL.Team.objects.get("code" => "007").drivers.all().list()] == ["Mansell"]
 
-  # A text key is compared on the parent's own column: PormG types every foreign key BIGINT, so a filter on it
-  # refuses "MCL" and would bind "007" as 7.
+  # A text key is compared on its own column, which has the type of the field it references (#2081): "007" is bound as text.
   shown = inspect_query(PormGRow(Dict{Symbol,Any}(:code => "007"), Rev2045PG.Team).drivers.all())
-  @test occursin("WHERE \"Tb_1\".\"code\" = \$1", shown[:sql_text])
+  @test occursin("WHERE \"Tb\".\"team\" = \$1", shown[:sql_text])
   @test shown[:parameters] == Any["007"]
 
   @test [r[:car] for r in senna.plates.all().list()] == ["MP4/4"]
@@ -181,9 +180,9 @@ end
   @test [r.name for r in SL.Badge.objects.get("name" => "zeros").holders.all().list()] == ["Bond"]
   @test [r.name for r in SL.Badge.objects.get("name" => "plain").holders.all().list()] == ["Seven"]
   @test [r.name for r in SL.Badge.objects.get("name" => "letters").holders.all().list()] == ["Senna"]
-  # Followed to the column the two relations end in, where a text value is compared as text.
+  # A key to a key has the type the two end in, so its own column is compared, with a text value (#2081).
   shown = inspect_query(PormGRow(Dict{Symbol,Any}(:code => "007"), Rev2045PG.Badge).holders.all())
-  @test occursin("WHERE \"Tb_2\".\"id\" = \$1", shown[:sql_text]) && shown[:parameters] == Any["007"]
+  @test occursin("WHERE \"Tb\".\"badge\" = \$1", shown[:sql_text]) && shown[:parameters] == Any["007"]
 
   # An alias that takes the key's column name is not the key.
   row = SL.Circuit.objects.filter("name" => "Monaco").values("ref", "circuit_pk" => PormG.F("ref") + 1).first()

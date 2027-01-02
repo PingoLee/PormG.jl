@@ -999,7 +999,7 @@ function ForeignKey(to::Union{AbstractString, PormGModel}; kwargs...)
   # Validate boolean parameters
 
   # Validate default
-  default = validate_default(default, Union{Int64, String, Nothing}, "ForeignKey", format_key_default)
+  default = validate_default(default isa AbstractString ? format_key_default(default) : default, Union{Int64, String, Nothing}, "ForeignKey", format_key_default)
 
   # Validate optional string parameters
   !(pk_field isa Union{Nothing, AbstractString, Symbol}) &&
@@ -1366,7 +1366,7 @@ function OneToOneField(to::Union{AbstractString, PormGModel}; kwargs...)
   # Validate boolean parameters
 
   # Validate default
-  default = validate_default(default, Union{Int64, String, Nothing}, "OneToOneField", format_key_default)
+  default = validate_default(default isa AbstractString ? format_key_default(default) : default, Union{Int64, String, Nothing}, "OneToOneField", format_key_default)
 
   # Validate optional string parameters
   # #603: these three were `String`-only while `ForeignKey`'s own siblings were already

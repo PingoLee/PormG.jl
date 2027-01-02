@@ -85,11 +85,45 @@ kt_rows(pool, sql) = [Tuple(r) for r in PormG.ConnectionPool.fetch(pool, sql)]
         e = register(parent * """B = Models.Model("kt_b", id = Models.IDField(), a = Models.ForeignKey("A", pk_field = "$pk", default = $default))\nModels.@models A B""")
         @test occursin("has a default", message(e))
       end
+      # An integer key's default takes the spellings an integer field's does (#614, #780), and is that integer.
+      int_key(kind, default) = parent * """B = Models.Model("kt_b", id = Models.IDField(), a = Models.$kind("A", default = $default))\nModels.@models A B"""
+      for kind in ("ForeignKey", "OneToOneField")
+        for default in ("\"0x10\"", "\"0b10\"", "\"0o10\"", "\"+ 1\"", "\"12.5\"", "\"not a number\"", "5.0", "3.5")
+          @test occursin("has a default", message(register(int_key(kind, default))))
+        end
+        for default in ("16", "\"16\"", "\" 16 \"", "\"+16\"", "\"00016\"")
+          M = KeyTypes2081.load_models("module models\nimport PormG.Models\n$(int_key(kind, default))\nend", "key_types_refused")
+          @test Base.invokelatest(() -> M.B.fields["a"].default) === Int64(16)
+        end
+      end
+      @test Models.ForeignKey("A", default = "5").default === Int64(5) && Models.ForeignKey("A", default = "007").default == "007"
       good = parent * """B = Models.Model("kt_b", id = Models.IDField(), day = Models.ForeignKey("A", pk_field = "day", default = "1988-05-15", related_name = "b1"),
         code = Models.ForeignKey("A", pk_field = "code", default = "007", related_name = "b2"), a = Models.ForeignKey("A", default = "7", related_name = "b3"))\nModels.@models A B"""
       @test register(good) === nothing
       # A chain of any length that ends somewhere is no cycle, and a model may reference itself.
       @test register("""A = Models.Model("kt_a", code = Models.CharField(max_length = 3, primary_key = true), boss = Models.ForeignKey("A", null = true))\nModels.@models A""") === nothing
+    end
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # What: a text key whose column compares without case (SQLite's `NOCASE`; MySQL's default collation), and a child spelled `mcl` under `MCL`.
+  # Expected: `prefetch_related` gives the rows the accessor gives, both of them; its second query reads `"Tb_1"."code"`, the parent's column.
+  # Why: the groups are keyed by the parent's spelling. Read off the child's own column, `mcl` belonged to no group and the read raised.
+  # ─────────────────────────────────────────────────────────────────────────────
+  @testset "prefetch_related groups by the parent's spelling of the key" begin
+    kt_scratch("key_types_nocase") do pool, settings, folder, key
+      foreach(s -> PormG.ConnectionPool.fetch(pool, s), ("CREATE TABLE kt_nc_team (code TEXT COLLATE NOCASE PRIMARY KEY)",
+        "CREATE TABLE kt_nc_member (id INTEGER PRIMARY KEY, team TEXT COLLATE NOCASE)", "INSERT INTO kt_nc_team VALUES ('MCL'), ('007')",
+        "INSERT INTO kt_nc_member VALUES (1, 'MCL'), (2, 'mcl'), (3, '007')"))
+      M = KeyTypes2081.load_models("""module models\nimport PormG.Models
+        Team = Models.Model("kt_nc_team", code = Models.CharField(max_length = 3, primary_key = true))
+        Member = Models.Model("kt_nc_member", id = Models.IDField(), team = Models.ForeignKey("Team", related_name = "members"))
+        Models.@models Team Member\nend""", key)
+      Base.invokelatest() do
+        ids(team) = sort([m.id for m in team.members.all().list()])
+        @test [ids(t) for t in M.Team.objects.order_by("code").list()] == [[3], [1, 2]]
+        @test [ids(t) for t in M.Team.objects.order_by("code").prefetch_related("members").list()] == [[3], [1, 2]]
+      end
     end
   end
 

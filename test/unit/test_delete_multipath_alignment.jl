@@ -156,7 +156,7 @@ end
 _dmp_joined_root() = begin
   q = DMP.Dmp_a.objects
   q.filter("code" => "WHEREVAL")
-  q.cjoin("root" => "Dmp_root", filters = ["tag" => "ONVAL"], warn = false)
+  q.cjoin("root" => "Dmp_root", filters = ["tag" => "ONVAL"], join_type = "INNER", warn = false)   # stated, since no filter reads it (#2079)
   q
 end
 

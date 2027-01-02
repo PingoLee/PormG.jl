@@ -262,6 +262,51 @@ WHERE "Tb"."resultid" IN (SELECT DISTINCT "Tb"."resultid"
 -- Parameters: ["%Monaco%", 7654, 11, "%Monaco%", 7654]
 ```
 
+### A join condition is not a filter
+
+A condition in `on(...)` or `cjoin(filters = ...)` says which related row is **attached**, not which rows to change. Whether a row
+with nothing attached stays is the join's type, and when the query states none, it comes from the model: `INNER` over a `NOT NULL`
+key, `LEFT` over a nullable one. One `update()` or `delete()` would then touch different rows on two schemas. So both are refused
+with `UnsafeMutationError`, before any statement runs, when no filter reads the row the condition chose and the query states no join
+type ([#2079](https://github.com/PingoLee/PormG.jl/issues/2079)):
+
+```julia
+# ✗ raises UnsafeMutationError. The pole positions of Brazilians are 29 rows, and all of them are 494
+M.Qualifying.objects.filter("position" => 1).on("driverid", "nationality" => "Brazilian").delete()
+
+# ✓ the condition in the filter: 29 rows
+M.Qualifying.objects.filter("position" => 1, "driverid__nationality" => "Brazilian").delete()
+
+# ✓ the join type stated: only the rows with a match, the same 29
+M.Qualifying.objects.filter("position" => 1).
+    on("driverid", "nationality" => "Brazilian", join_type = "INNER").
+    delete()
+
+# ✓ a filter that reads the joined row: the drivers with no pole position
+M.Driver.objects.on("qualifying", "position" => 1).filter("qualifying__qualifyingid__@isnull" => true).update("code" => "-")
+```
+
+| The query | What `update()` and `delete()` do |
+|---|---|
+| `join_type = "INNER"` (or `"RIGHT"`) in the query | run, on the rows with a match |
+| a filter reads the joined row, or one joined onto it: a comparison, `__@isnull => true`, an arm of a `Qor` | run, on the rows the filter keeps |
+| no join type, and no filter reads it | `UnsafeMutationError`, over a `NOT NULL` key too, and with `allow_delete_all = true` |
+| `join_type = "LEFT"` or `"FULL"`, and no filter reads it | `UnsafeMutationError`: the condition narrows nothing |
+| `cjoin_on(...)` with no `join_type` | run: it is `INNER` by its own default, whatever the model says |
+| `on(path, join_type = ...)` with no condition | run, as that join type says |
+
+A `how` on the model's key is not stated by the query, so it does not count. A filter on the key itself (`"driverid__@gt" => 0`)
+reads the base row, not the driver. A `SET` that reads the joined row is not a filter either, and neither is an empty
+`__@nin => []` list, which is true for every row.
+
+!!! warning "Two cases the refusal does not cover"
+    - **A filter that accepts a row with nothing attached.** An arm of a `Qor` and `__@isnull => true` over a forward key, and
+      `Coalesce(...)`, `Case(...)`, `NotExists(...)` or `__@nin` with a query that returns no rows over any relation, keep such a row only when the join does, and with no
+      `join_type` that still comes from the key. So does a `Qor` in the `on` of a `cjoin_on`. State `join_type = "LEFT"` or
+      `"INNER"` beside such a filter.
+    - **A condition inside a subquery of the filter**, as in `filter("id__@in" => M.Qualifying.objects.on("driverid", …))`. Put it in
+      the subquery's own `filter(...)`.
+
 ---
 
 ## F Expressions
@@ -447,7 +492,7 @@ Both conditions belong to `UPDATE … FROM`, so they apply only when the `SET` c
 table: a `Joined(alias, column)` or a related `F` path, directly, inside a function, or through an
 `OuterRef` path inside a subquery. A `cjoin_on` that the `SET` clause does not read only scopes the
 rows. Such an `update()` selects its rows through the primary key, with the join in that selection, so
-a `LEFT` copy builds there. The names a subquery gives its own tables do not count as reading the
+a `LEFT` copy builds there when a filter reads it ([otherwise it narrows nothing, and is refused](#A-join-condition-is-not-a-filter)). The names a subquery gives its own tables do not count as reading the
 copy, even when a `cjoin_on` alias has the same name (#1414).
 
 The joined column can go into a field of any type, a number field included. The type checks an `F`

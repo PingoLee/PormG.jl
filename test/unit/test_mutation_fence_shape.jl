@@ -331,7 +331,7 @@ _mf_locks(steps) = [s for s in steps if s[:operation] == :lock]
 
   @testset "PostgreSQL: a cjoin root and a two-hop root take only the key read as their lock" begin
     q = MF.Mf_run.objects
-    q.cjoin("stats" => "Mf_run_stats_v", filters = ["score" => 5], warn = false)
+    q.cjoin("stats" => "Mf_run_stats_v", filters = ["score" => 5], join_type = "INNER", warn = false)   # stated, since no filter reads it (#2079)
     q.filter("status" => "OPEN")
     @test [s[:model] for s in _mf_locks(_mf_steps(q, _MF_PG))] == ["mf_run", "mf_task"]
 
@@ -430,7 +430,7 @@ end
 @testset "a joined delete / update binds both builds in text order on SQLite (#765 / #432)" begin
   q = MF.Mf_task.objects
   q.filter("status" => "WHEREVAL")
-  q.cjoin("run" => "Mf_run", filters = ["status" => "ONVAL"], warn = false)
+  q.cjoin("run" => "Mf_run", filters = ["status" => "ONVAL"], join_type = "INNER", warn = false)   # stated, since no filter reads it (#2079)
   # `mf_task` cascades, so its two builds are the key read's predicate (#1342); its DELETE is keyed.
   key = first(_mf_steps(q, _MF_SL))
   @test key[:operation] == :select && key[:model] == "mf_task"
@@ -441,7 +441,7 @@ end
   # build lifted behind it. SET first, then IN(ON, WHERE), then EXISTS(ON, WHERE).
   q = MF.Mf_task.objects
   q.filter("status" => "WHEREVAL")
-  q.cjoin("run" => "Mf_run", filters = ["status" => "ONVAL"], warn = false)
+  q.cjoin("run" => "Mf_run", filters = ["status" => "ONVAL"], join_type = "INNER", warn = false)   # stated, since no filter reads it (#2079)
   insp = _mf_update(q, "name" => "SETVAL"; conn = _MF_SL)
   assert_marker_count(insp, :sqlite)
   assert_bound_in_text_order(insp, ["SETVAL", "ONVAL", "WHEREVAL", "ONVAL", "WHEREVAL"])

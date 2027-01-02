@@ -382,6 +382,7 @@ function _use_update_aliased(pairs::Pair...; conn, alias::String, join_type::Str
   q = USE.Use_result.objects
   q.filter("resultid" => 1)
   q.cjoin_on("Use_driver", alias = alias, on = [_UJoined(alias, "driverid") == _UF("driverid")], join_type = join_type)
+  join_type == "LEFT" && q.filter(_UJoined(alias, "number") => 27)   # read by a filter, or #2079 refuses it
   for (k, v) in pairs
     q.object.insert[k] = v
   end

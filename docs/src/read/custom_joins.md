@@ -251,6 +251,9 @@ The reverse join is `LEFT` here because that is what PormG derives for it, not b
 - an explicit `join_type` on any `on()` call for a path stays in effect for later `on()` calls on
   that same path
 - `.filter(...)` keeps its existing `WHERE` semantics and is not silently rewritten into `ON`
+- **in an `update()` or a `delete()`, a condition needs a filter that reads the joined row, or a stated
+  `join_type="INNER"`**. Without either, which rows change would depend on whether the key can be `NULL`, and both raise
+  `UnsafeMutationError` ([A join condition is not a filter](../write/update.md#A-join-condition-is-not-a-filter))
 
 ### When two paths share a join
 

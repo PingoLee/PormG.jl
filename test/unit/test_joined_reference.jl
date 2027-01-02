@@ -689,7 +689,7 @@ end
   @testset "a LEFT alias is refused, used by SET or not" begin
     q = JN.Jn_result.objects
     q.cjoin_on("Jn_driver", alias = "d", join_type = "LEFT", on = [Joined("d", "id") == F("driver")])
-    q.filter("id" => 1)
+    q.filter("id" => 1, Joined("d", "points") => 3)   # read by a filter, or #2079 refuses it first
     err = _jn_catch(() -> _jn_update(q, "note" => Joined("d", "surname")))
     @test err isa PormG.QueryBuildError
     msg = _jn_no_ansi(sprint(showerror, err))
@@ -697,7 +697,7 @@ end
 
     q = _jn_query()
     q.cjoin_on("Jn_driver", alias = "e", join_type = "LEFT", on = [Joined("e", "id") == F("driver")])
-    q.filter("id" => 1)
+    q.filter("id" => 1, Joined("e", "points") => 3)
     err = _jn_catch(() -> _jn_update(q, "note" => Joined("d", "surname")))
     @test err isa PormG.QueryBuildError
     @test occursin("alias \"e\" is a LEFT join", _jn_no_ansi(sprint(showerror, err)))

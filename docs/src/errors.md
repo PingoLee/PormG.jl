@@ -54,6 +54,7 @@ with `FilterError`.** So a bad value — the part of a filter an end user usuall
 | `create` / `update` / `delete`, bulk, M2M mutators | `WritesDisabledError` | The connection has `change_data: false` — see [Creating Records](write/create.md) |
 | `update` / `delete` with no filter | `UnsafeMutationError` | Refused as unsafe; `delete` accepts `allow_delete_all = true` |
 | `delete` with `limit`/`offset`/`order_by`/`distinct`/aggregates | `UnsafeMutationError` | Those shapes make cascade counting unreliable — see [Deleting Records](write/delete.md) |
+| `update` / `delete` with an `on(...)` or `cjoin` condition that no filter reads, and no stated `join_type` | `UnsafeMutationError` | Which rows change would depend on whether the key can be `NULL` — see [Updating Records](write/update.md#A-join-condition-is-not-a-filter) |
 | `update` on a handler with a filter on a `values()` alias | `UnsafeMutationError` | The filter resolves through the projection, which an `UPDATE` does not carry; a plain `values()` is ignored — see [Updating Records](write/update.md) |
 | `bulk_update` on a handler with `limit`/`offset`/`order_by`/`distinct`/aggregates, a CTE, a `cjoin`, or a filter on a `values()` alias | `UnsafeMutationError` | An `UPDATE` cannot express them; the handler's plain filters are kept — see [Bulk Operations](write/bulk.md) |
 | `delete` of a row referenced with `on_delete = PROTECT` | `ProtectedError` | The *data* forbids it; reassign or delete the referencing rows first |

@@ -271,6 +271,10 @@ julia -t 1 --project=test/integration test/oracle/long_run.jl filters 300 7
 PORMG_DB=db_2 julia -t auto --project=test/integration test/oracle/long_run.jl writes 300 7
 ```
 
+Some families live in files of their own, `test/oracle/families/<name>.jl`, each written with the correction of a bug that
+changed or joined the wrong rows with no error. `long_run.jl` takes their names like the nine, and a release runs them too. Run
+the one whose subject your change touches, beside the families above.
+
 After a change to the oracle itself, run the fixed-seed sample, which also checks that a wrong answer is reported:
 
 ```

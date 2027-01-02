@@ -1024,7 +1024,7 @@ const DOCERR_CASES = [
         () -> begin
             q = DOCERR_DRIVER_PG.objects
             q.cjoin_on(DOCERR_DRIVER_PG, alias = "d", join_type = "LEFT", on = [Joined("d", "driverid") == F("driverid")])
-            q.filter("driverid" => 1)
+            q.filter("driverid" => 1, Joined("d", "nationality") => "Brazilian")   # read by a filter, or #2079 refuses it first
             q.update("surname" => Joined("d", "surname"), show_query = :dict)
         end,
     ),
@@ -2063,6 +2063,17 @@ const DOCERR_CASES = [
         UnsafeMutationError,
         () -> DOCERR_RESULT_PG.objects.filter("points" => 0).distinct().
             delete(show_query = :dict),
+    ),
+    # #2079: one rule, refused at both terminals.
+    (
+        "write/delete.md, write/update.md, read/custom_joins.md, errors.md — delete() rejects an on() condition no filter reads (#2079)",
+        UnsafeMutationError,
+        () -> DOCERR_RESULT_PG.objects.filter("points" => 0).on("driverid", "nationality" => "Brazilian").delete(show_query = :dict),
+    ),
+    (
+        "write/update.md, errors.md — update() rejects an on() condition no filter reads, over a LEFT join too (#2079)",
+        UnsafeMutationError,
+        () -> DOCERR_RESULT_PG.objects.filter("points" => 0).on("driverid", "nationality" => "Brazilian", join_type = "LEFT").update("points" => 1, show_query = :dict),
     ),
     (
         "write/delete.md — a filterless delete() needs allow_delete_all = true",

@@ -54,6 +54,8 @@ Safety guards (each raises; see [`errors.md`](errors.md)):
 - `update`/`delete` with **no filter** → `UnsafeMutationError`. To delete every row, opt in:
   `M.Model.objects.delete(allow_delete_all = true)`.
 - `delete` with `limit`/`offset`/`order_by`/`distinct`/aggregates → `UnsafeMutationError`.
+- `update`/`delete` with an `on("path", ...)` or `cjoin` condition that no `filter` reads → `UnsafeMutationError`. Put it in the
+  filter (`filter("driverid__nationality" => "Brazilian")`), or state `join_type = "INNER"`.
 - Deleting a row a `PROTECT`/`RESTRICT` key still references → `ProtectedError`.
 - A connection with `change_data: false` refuses every write → `WritesDisabledError`.
 - On SQLite, an expression into a `DecimalField` that can carry more than its `decimal_places`

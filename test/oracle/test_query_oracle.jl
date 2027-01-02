@@ -40,6 +40,21 @@ function qo_run(t, family, n, seed; seen = identity)
   return wrong, accepted
 end
 
+# The same for a family in a file of its own (`QueryOracle.FAMILIES`).
+function qo_run_own(own, t, n, seed; seen = identity)
+  rng = MersenneTwister(seed)
+  wrong, accepted, tables = Any[], 0, nothing
+  for i in 1:n
+    i % 8 == 1 && (tables = own.tables(rng))
+    (i % 8 == 1 || own.refill) && own.fill(t, tables)
+    q = own.random(rng, tables)
+    found, ok, _ = own.check(t, q, seen(tables))
+    accepted += ok
+    isempty(found) || push!(wrong, (query = q, name = found[1][1], got = found[1][2], want = found[1][3]))
+  end
+  return wrong, accepted
+end
+
 @testset "random queries against answers worked out in Julia" begin
   dir = mktempdir()
   pool = PormG.ConnectionPool.SQLiteConnectionPool(joinpath(dir, "oracle.sqlite"); pool_size = 2)
@@ -75,6 +90,24 @@ end
         end
       end
       Base.invokelatest(QueryOracle.drop_tables, t)
+      # ─────────────────────────────────────────────────────────────────────────────
+      # What: the same two checks for each family in a file of its own, `families/`: no wrong answer, and one reported when the
+      #   answers are worked out from tables with a row fewer.
+      # Expected SQL: none read.
+      # Why: as above; each of them was written for a bug that changed or joined the wrong rows with no error.
+      # ─────────────────────────────────────────────────────────────────────────────
+      for (family, own) in sort!(collect(QueryOracle.FAMILIES); by = first)
+        @testset "$family" begin
+          t = Base.invokelatest(own.target, Symbol(:QueryOracleSample_, family), QO_KEY)
+          wrong, accepted = Base.invokelatest(qo_run_own, own, t, own.sample, 2027)
+          foreach(w -> (println(stderr, "wrong answer, ", family, ": ", w)), first(wrong, 3))
+          @test isempty(wrong)
+          @test accepted >= own.sample ÷ 3
+          fewer(tables) = typeof(tables)(k => v[1:max(end - 1, 0)] for (k, v) in tables)
+          @test !isempty(Base.invokelatest(qo_run_own, own, t, 10, 2027; seen = fewer)[1])
+          Base.invokelatest(own.drop, t)
+        end
+      end
     end
   finally
     delete!(PormG.config, QO_KEY)

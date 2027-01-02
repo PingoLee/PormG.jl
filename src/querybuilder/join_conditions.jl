@@ -541,6 +541,98 @@ function _stated_join_type(instruct::SQLInstruction, key::String)::Union{Nothing
   return how === nothing || isempty(how) ? nothing : _normalize_join_type(how)
 end
 
+# ── #2079: a mutation never guesses ─────────────────────────────────────────────────────────────
+# `on(…)`, `cjoin(filters = …)` and a `cjoin_on` LEFT say which row is ATTACHED. Whether the base row goes when nothing is
+# attached is the join's type, and an unstated one comes from the key's nullability: INNER over a NOT NULL key, LEFT over a
+# nullable one. So `filter("position" => 1).on("driverid", "nationality" => "Brazilian").delete()` removed 29 rows on one
+# schema and every pole position, 494, on the other. An UPDATE or DELETE whose condition no filter reads is refused, on every
+# key, unless the query states a type that narrows.
+#
+# Read off a build of the query, thrown away, and not off the path names: two paths can reach one row (#2067), so a filter
+# through `races` reads the row `on("results", …)` conditions. A row is needed when a filter renders a column of it, when the
+# query states INNER or RIGHT for it (`RIGHT` keeps only matches: a mutation writes no row the base table has not), or when the
+# ON clause of a needed row names it, read as it rendered. An empty `__@nin` list reads no row (`_get_filter_query`). `cjoin_on` is INNER by its own default, whatever the models say, so that default counts as
+# stated. A model's `how` does not: the query does not show it.
+#
+# Only a query that carries such a condition is built twice. It runs before any statement, so the answer never depends on the rows.
+function _refuse_unread_join_condition(q::SQLObjectQuery, connection::_SQLEngine, op::String)::Nothing
+  (any(cfg -> !isempty(cfg.filters), values(q.custom_join)) ||
+   any(cfg -> !_keeps_matches_only(cfg.join_type), values(q.alias_join))) || return nothing
+  needed = Set{String}()
+  instruct = build(_mutation_copy(q); connection = connection, semi_join = true, mutation = true,
+                   defer_outer_join_check = true, where_reads = needed)
+  hops = something(instruct.join_hops, JoinHop[])
+  for hop in hops
+    _keeps_matches_only(_stated_join_type(instruct, hop.key)) && push!(needed, hop.alias)
+  end
+  for (alias, cfg) in q.alias_join
+    _keeps_matches_only(cfg.join_type) && push!(needed, alias)
+  end
+  rows = instruct.row_join
+  # The `join_type` beside a link's own `field`, unless another call states another type for the same join.
+  for (path, cfg) in q.custom_join
+    _keeps_matches_only(cfg.link_type) || continue
+    key = _join_key(instruct, path)
+    for hop in hops
+      hop.key == key && any(r -> _join_alias_b(r) == hop.alias && _keeps_matches_only(_join_how(r)), rows) && push!(needed, hop.alias)
+    end
+  end
+  mentions(sql, alias) = occursin(quote_identifier(alias, connection) * ".", sql)
+  for i in reverse(eachindex(rows))   # a row comes after every row its ON clause names
+    _join_alias_b(rows[i]) in needed || continue
+    for j in 1:i-1
+      alias = _join_alias_b(rows[j])
+      mentions(instruct.join[i], alias) && push!(needed, alias)
+    end
+  end
+  for (path, cfg) in q.custom_join
+    isempty(cfg.filters) && continue
+    key = _join_key(instruct, path)
+    any(hop -> hop.key == key && hop.alias in needed, hops) ||
+      _refuse_unread_path(q.model.name, path, cfg, _stated_join_type(instruct, key), op)
+  end
+  for (alias, cfg) in q.alias_join
+    alias in needed || _refuse_unread_alias(alias, cfg.join_type, op)
+  end
+  return nothing
+end
+
+_keeps_matches_only(type::Union{Nothing,String})::Bool = type == "INNER" || type == "RIGHT"
+
+@noinline function _refuse_unread_path(model::String, path::String, cfg::PathJoin, stated::Union{Nothing,String}, op::String)
+  api = cfg.field === nothing ? "on" : "cjoin"
+  # The filter is written out only when it says all that the condition says. A `Qor` or an `F()` condition is not repeated here,
+  # and a filter with the others alone takes more rows; `__@isnull => true` in a filter also takes a row with nothing attached.
+  columns = String[]
+  for condition in cfg.filters
+    key = condition isa Pair ? condition.first : nothing
+    key isa String && !endswith(key, "@isnull") || (empty!(columns); break)
+    push!(columns, startswith(key, path * "__") ? key : string(path, "__", key))
+  end
+  inner = "\e[4m\e[32mjoin_type = \"INNER\"\e[0m on that join, to change only the rows with a match"
+  advice = isempty(columns) ? "State $(inner). Or read that row in a filter, on \e[4m\e[32m\"$(path)__<column>\"\e[0m" :
+    "Put the condition in the filter: \e[4m\e[32m.filter($(join(("\"$(c)\" => value" for c in columns), ", ")))\e[0m. Or state $(inner)"
+  why = _keeps_matches_only(cfg.link_type) ?
+    "No filter reads that row, and another path to the same join states a type that keeps every row" :
+    stated === nothing && api == "cjoin" ?
+    "No filter reads that row and the query states no join type, so the rows changed would depend on a default the call does not show" :
+    stated === nothing ?
+    "No filter reads that row and the query states no join type, so the rows changed would depend on whether the key can be NULL" :
+    "No filter reads that row, and a $(stated) join keeps every row, so the condition narrows nothing"
+  throw(UnsafeMutationError(
+    "Cannot call $(op) on $(model): the condition \e[4m\e[31m$(api)(\"$(path)\", …)\e[0m says which related row is attached, not " *
+    "which rows to change. $(why).\n  " *
+    "$(advice) (#2079)."))
+end
+
+@noinline function _refuse_unread_alias(alias::String, type::String, op::String)
+  throw(UnsafeMutationError(
+    "Cannot call $(op): \e[4m\e[31mcjoin_on(…, alias = \"$(alias)\", join_type = \"$(type)\")\e[0m keeps every row, and no filter " *
+    "reads \"$(alias)\", so its conditions narrow nothing.\n  " *
+    "Leave join_type out (\e[4m\e[32mINNER\e[0m) to change only the rows with a match, or read the alias in a filter: " *
+    "\e[4m\e[32m.filter(Joined(\"$(alias)\", \"<column>\") => value)\e[0m (#2079)."))
+end
+
 # The canonical key of a hop being built (`_finish_hop!`, the PATH loop) — the one `_bind_join_conditions!`
 # files its conditions under.
 _join_key(instruct::SQLInstruction, join_path::AbstractString) = _canonical_join_path(instruct.object, join_path)
@@ -1353,7 +1445,8 @@ function _on(q::SQLObject, join_path::String, filters::AbstractVector; join_type
   q.custom_join[join_path] = PathJoin(
     existing === nothing ? parsed_filters : vcat(existing.filters, parsed_filters),
     existing === nothing ? nothing : existing.field,
-    join_type === nothing ? (existing === nothing ? nothing : existing.join_type) : _normalize_join_type(join_type))
+    join_type === nothing ? (existing === nothing ? nothing : existing.join_type) : _normalize_join_type(join_type),
+    existing === nothing ? nothing : existing.link_type)
 
   return q
 end
@@ -1433,6 +1526,7 @@ function _cjoin(
 
   @pormg_debug false
   foreign_model::Union{PormGModel,Nothing} = nothing
+  link_type::Union{String,Nothing} = nothing
 
   if field === nothing
     # No field provided, create a default PormGField for the join
@@ -1475,7 +1569,10 @@ function _cjoin(
       "cjoin's `field` names no target model: the $(_field_kind_name(field)) passed has none. Pass the relation " *
       "that names it, Models.ForeignKey(<Model>, pk_field = \"<target column>\")."))
     foreign_model = _relation_target(q.model, field_to)   # a model as is; a name through the declared models
-    (join_type === nothing || isempty(join_type)) || _check_link_join_type(main_join.first, field, join_type)
+    if !(join_type === nothing || isempty(join_type))
+      _check_link_join_type(main_join.first, field, join_type)
+      link_type = _normalize_join_type(join_type)
+    end
   end
 
   # #977: the conditions are STORED as written and bound onto the path at build
@@ -1496,9 +1593,9 @@ function _cjoin(
   # it, after that entry's conditions — declaration order does not decide whether the two meet.
   existing = get(q.custom_join, main_join.first, nothing)
   if existing === nothing
-    q.custom_join[main_join.first] = PathJoin(conditions, field, nothing)
+    q.custom_join[main_join.first] = PathJoin(conditions, field, nothing, link_type)
   elseif existing.field === nothing
-    q.custom_join[main_join.first] = PathJoin(vcat(existing.filters, conditions), field, existing.join_type)
+    q.custom_join[main_join.first] = PathJoin(vcat(existing.filters, conditions), field, existing.join_type, link_type)
   else
     throw(QueryBuildError("Join path '$(main_join.first)' already exists"))
   end

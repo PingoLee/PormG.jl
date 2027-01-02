@@ -119,6 +119,20 @@ See [Connection YML](../configuration/connection_yml.md) for the `change_data` c
     A query carrying `group_by`/aggregate annotations is refused for the same reason. There is no
     "delete the first N rows" form — filter by primary key.
 
+!!! warning "`delete()` rejects a join condition that no filter reads"
+    A condition in `on(...)` or `cjoin(filters = ...)` chooses the related row attached, and on a nullable key it narrows
+    nothing. With no filter that reads the joined row and no stated `join_type`, `delete()` raises `UnsafeMutationError`:
+
+    ```julia
+    # ✗ raises UnsafeMutationError: with a nullable key this deleted every pole position
+    M.Qualifying.objects.filter("position" => 1).on("driverid", "nationality" => "Brazilian").delete()
+
+    # ✓ only the Brazilians' pole positions
+    M.Qualifying.objects.filter("position" => 1, "driverid__nationality" => "Brazilian").delete()
+    ```
+
+    The full rule is the same for `update()`: [A join condition is not a filter](update.md#A-join-condition-is-not-a-filter).
+
 ---
 
 ## Bulk Deletion

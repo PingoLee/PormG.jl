@@ -1522,7 +1522,7 @@ end
     q = M.Result.objects.filter("raceid__year" => 1990)
 
     # Add a custom join with a filter (lands in :join bucket)
-    q.cjoin("driverid" => "Driver", filters=["nationality" => "Brazilian"], warn=false)
+    q.cjoin("driverid" => "Driver", filters=["nationality" => "Brazilian"], join_type="INNER", warn=false)   # stated, since no filter reads it (#2079)
 
     # Run UPDATE inspection
     insp = q.update("points" => 25, show_query=:inspection)

@@ -50,6 +50,7 @@ Every check below runs before any SQL is generated:
 | The query has `distinct()` set | [`UnsafeMutationError`](@ref) |
 | The query carries `group_by()` / aggregate annotations | [`UnsafeMutationError`](@ref) |
 | The query has no filter and `allow_delete_all` is `false` | [`UnsafeMutationError`](@ref) |
+| An `on()` / `cjoin` condition no filter reads, with no stated `join_type` | [`UnsafeMutationError`](@ref) |
 
 The three query-shape guards share one rationale: the deletion collector walks the *complete*
 filtered set so row counts, cascades and constraint handling stay deterministic. Any shape that
@@ -232,6 +233,10 @@ function delete(objct::SQLObjectHandler;
         "Model.objects.delete(allow_delete_all = true) or delete(query; allow_delete_all = true)."
       ))
     end
+
+    # #2079: before the probe below, so the answer does not depend on the rows; under `allow_delete_all` too, where a condition
+    # that narrows nothing contradicts the query that carries it.
+    _refuse_unread_join_condition(objct.object, connection, "delete()")
   
     # If no objects to delete, return early (unless we're just inspecting the query)
     #

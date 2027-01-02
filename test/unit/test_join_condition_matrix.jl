@@ -360,7 +360,7 @@ else
   @testset "#977: a correlated UPDATE ... FROM refuses a join condition" begin
     for (backend, mod) in _JCM_MODELS
       q = mod.Result.objects
-      q.on("driverid", "code" => "X")
+      q.on("driverid", "code" => "X", join_type = "INNER")   # stated: unstated, #2079 refuses it first
       q.filter("grid" => 3)
       err = try q.update("number" => F("driverid__number"), show_query = :inspection); nothing catch e; e end
       @test err isa QueryBuildError

@@ -4880,7 +4880,8 @@ else
   #   measured with `with_pool`). A render that opens its scope through `with_scope` brings that back.
   @testset "the clause-level with_scope is not called by a render function (#1728)" begin
     QB = PormG.QueryBuilder
-    clause_sites = Dict("src/querybuilder/build_query.jl" => 4, "src/querybuilder/execution_write.jl" => 1,
+    clause_sites = Dict("src/querybuilder/build_query.jl" => 5,   # the WHERE's twice: one collects what the filters read (#2079)
+                        "src/querybuilder/execution_write.jl" => 1,
                         # its docstring's signature line and its definition
                         "src/querybuilder/types.jl" => 2)
     root = pkgdir(PormG)

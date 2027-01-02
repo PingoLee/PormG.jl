@@ -147,11 +147,12 @@ end
   for (name, ctor) in _INT_FIELDS614
     @test_throws PormG.FieldValidationError ctor(true)
     @test_throws PormG.FieldValidationError ctor(false)
-    @test_throws PormG.FieldValidationError ctor(5.0)
-    @test_throws PormG.FieldValidationError ctor(3.5)
+    key = name in ("ForeignKey", "OneToOneField")   # #2081: may reference a float or a text, so `set_models` refuses these (test_key_types_2081.jl)
+    key || @test_throws PormG.FieldValidationError ctor(5.0)
+    key || @test_throws PormG.FieldValidationError ctor(3.5)
     @test_throws PormG.FieldValidationError ctor(:five)
     @test_throws PormG.FieldValidationError ctor([1, 2])
-    @test_throws PormG.FieldValidationError ctor("not a number")
+    key || @test_throws PormG.FieldValidationError ctor("not a number")
 
     # `Int64(big(2)^70)` is an InexactError inside the converter. It must surface as the field
     # taxonomy's error, not as a raw InexactError and not as a silently truncated width.

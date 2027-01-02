@@ -103,6 +103,7 @@ include("leak_detector.jl")
     @testset "Lossy ALTERs (#803)"          begin checked_include("test_lossy_alter.jl")        end
     @testset "Schema Drift Gate (#738)"     begin checked_include("test_schema_drift_check.jl") end
     @testset "ensure_table! (#1230)"        begin checked_include("test_ensure_table.jl")        end
+    @testset "A Key Takes Its Target's Type (#2081)" begin checked_include("test_key_types_2081.jl") end
     @testset "Having (Aggregates)"          begin checked_include("test_having.jl")             end
     @testset "Field Validation DB Tests"    begin checked_include("test_field_validation_db_roundtrip.jl") end
     @testset "requires(:feature) (#1129)"   begin checked_include("test_requires_feature.jl")   end

@@ -1950,7 +1950,7 @@ function _bulk_returning_key_value(numeric::Vector{Bool}, key_metas::Vector{Mode
     value = _bulk_cell(columns[j], i)
     (value === nothing || value === missing) && return nothing
     formatted = _format_single(key_metas[j], key[j], value, "bulk_insert")
-    push!(parts, key_metas[j] isa Models.sFloatField ? _bulk_float_key_text(formatted) : _bulk_returning_key_text(numeric[j], formatted))
+    push!(parts, Models.value_field(key_metas[j]) isa Models.sFloatField ? _bulk_float_key_text(formatted) : _bulk_returning_key_text(numeric[j], formatted))
   end
   return parts
 end
@@ -1959,7 +1959,7 @@ end
 # foreign-key fields alike — and `field_canonical_kind` cannot say so (it knows the temporal kinds and
 # DECIMAL only). Read once per key column (#1836).
 _bulk_key_numeric(key_metas::Vector{Models.AnyField})::Vector{Bool} =
-  Bool[meta.formatter === Models.format_number_sql for meta in key_metas]
+  Bool[Models.value_field(meta).formatter === Models.format_number_sql for meta in key_metas]
 
 # A `FloatField` key is compared as the double it is (#2054): the database hands back a `Float64`, and the caller may have
 # given any text of it, `"0.6"` or `"0.59999999999999998"`, or a `Decimal`. `+ 0.0` makes the two zeros one, which SQLite does.
@@ -2841,6 +2841,8 @@ end
 _copy_value(f_meta, @nospecialize(value)) =
   f_meta isa Models.sDurationField ? _pg_written_duration(value) :   # #1886: a duration's text too
   f_meta isa Models.sTimeField ? _pg_written_time(value) : value     # #2005
+_copy_value(f_meta::Models.sRelationalColumn, @nospecialize(value)) =   # #2081: as the field the key ends in
+  (ends = Models.value_field(f_meta); ends === f_meta ? value : _copy_value(ends, value))
 function _format_copy_column(model::PormGModel, field::AbstractString, f_meta, source::AbstractVector,
                              first_row::Int, nrows::Int)
   check = _value_check(f_meta)   # #1859: the column's value check, decided once for the chunk
@@ -3196,7 +3198,7 @@ function _bulk_row_refusal(e::InvalidValueError, mapping::Dict{String, String}, 
   f_meta = model.fields[field]
   value = _bulk_cell(_bulk_column(df, col_name), Int(index))
   try
-    _depuration_format_at(f_meta.formatter, _written_value(f_meta, nothing, value))
+    _depuration_format_at(Models.value_field(f_meta).formatter, _written_value(f_meta, nothing, value))
   catch err
     (err isa InterruptException || err isa StackOverflowError) && rethrow()
     _refuse_bulk_shape(model, field, value, something(e.op, "bulk_insert"), index)
@@ -3221,7 +3223,7 @@ function _depuration_values_bulk_insert(fields::Vector{String}, mapping::Dict{St
     # replaced by `MethodError(getindex, (Vector{Int64}, Int64))`.
     value = _bulk_cell(_bulk_column(df, col_name), Int(index))
     try
-      _depuration_format_at(model.fields[field].formatter, _written_value(model.fields[field], nothing, value))   # refuses what the write refuses
+      _depuration_format_at(Models.value_field(model.fields[field]).formatter, _written_value(model.fields[field], nothing, value))   # refuses what the write refuses
     catch e
       (e isa InterruptException || e isa StackOverflowError) && rethrow()
       # A collection gets the refusal every writer raises (#716), not the generic message below: the

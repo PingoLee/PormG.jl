@@ -214,8 +214,8 @@ unresolvable `ForeignKey`). Catch `DefinitionError` to get both.
 | `BinaryField()` | `BYTEA` / `BLOB` | `Vector{UInt8}`; `max_length` counts **bytes** |
 | `PasswordField()` | `TEXT` | **storage only — PormG does not hash.** Hash in your app (Django `pbkdf2_sha256$…` format) and assign the string; `auto_hash` is accepted for Django compatibility and does nothing |
 | `ImageField()` | `TEXT` | stores a path |
-| `ForeignKey(Model)` | `BIGINT` + FK constraint | `on_delete`, `related_name`, `null` |
-| `OneToOneField(Model)` | `BIGINT UNIQUE` + FK | `on_delete` |
+| `ForeignKey(Model)` | the referenced field's type (`BIGINT` for an integer key) + FK constraint | `on_delete`, `related_name`, `null` |
+| `OneToOneField(Model)` | the referenced field's type, `UNIQUE` + FK | `on_delete` |
 | `ManyToManyField(Model)` | a join table | managed from a row — see [`writing.md`](writing.md) |
 
 **On every field:** `null = false`, `blank = false`, `unique = false`, `default = nothing`,

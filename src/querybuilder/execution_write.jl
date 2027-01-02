@@ -1987,9 +1987,9 @@ function update(objct::SQLObject; table_alias::Union{Nothing, SQLTableAlias} = n
           marks = (parameter_mark(instruction), nested_parameter_mark(instruction))
           f_value = _set_update_query(value, instruction)
           _refuse_update_non_number(model.fields[field], field, value, instruction)
-          _refuse_update_scale_departure(model.fields[field], field, value, instruction)
+          _refuse_update_scale_departure(Models.value_field(model.fields[field]), field, value, instruction)
           # #1330: on an engine that does not check a decimal's width on assignment, the value checks itself.
-          f_value = _decimal_assignment_guard(model.fields[field], field, f_value, marks, instruction)
+          f_value = _decimal_assignment_guard(Models.value_field(model.fields[field]), field, f_value, marks, instruction)
           push!(set_fields, field); push!(set_clause_parts, "$(quoted_field) = $(f_value)")
         else
           formatted_value = _format_single(model.fields[field], field, value, "update"; conn = connection)

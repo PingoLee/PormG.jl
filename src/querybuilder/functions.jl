@@ -893,6 +893,10 @@ end
 # `numeric(10,2)` on both engines, and the rules for a declared scale (#1040, #1087) read it as they
 # read the string `"numeric(10,2)"`. `DecimalField()` is `(10, 2)`: an unscaled cast is the string `"numeric"`.
 _field_cast_type(f::PormGField) = f.type
+function _field_cast_type(f::Models.sRelationalColumn)   # #2081
+  referenced = Models.value_field(f)
+  return referenced === f ? f.type : _field_cast_type(referenced)
+end
 _field_cast_type(f::Models.sDecimalField) = "numeric($(f.max_digits),$(f.decimal_places))"
 # #1252: a `CharField` given a length is that `varchar(n)`, as Django's `Cast(x, CharField(max_length = n))`
 # is; `CharField()` declares none, so it stays the unbounded text it has always cast to. The sized name
@@ -1233,7 +1237,7 @@ To change the result type, wrap it in [`Cast`](@ref) — e.g. on PostgreSQL,
 `Cast(Extract("date", "epoch"), "bigint")`.
 """
 function Extract(x::_TemporalOperand, part::AbstractString; formatter::Union{Nothing, Function, PormGField} = nothing)
-  isa(formatter, PormGField) && (formatter = formatter.formatter)
+  isa(formatter, PormGField) && (formatter = Models.value_field(formatter).formatter)
   # #691: refuse an unknown part at build time on both engines. The node keeps the caller's
   # spelling — the dialect renders the canonical one — so the `"YEAR"` range rewrite in
   # `filter_operators.jl` sees exactly what it saw before.
@@ -1446,7 +1450,7 @@ Named `ToChar` since `0.3.0` (previously `To_char`, with a `formater` keyword).
 See also [Functions and Dates](@ref).
 """
 function ToChar(x::_TemporalOperand, format::AbstractString; formatter::Union{Nothing, Function, PormGField} = nothing)
-  isa(formatter, PormGField) && (formatter = formatter.formatter)
+  isa(formatter, PormGField) && (formatter = Models.value_field(formatter).formatter)
   # #1070: the one mask with a row (`_temporal_row_of`) checks a filter's value as `@yyyy_mm` does —
   # `@yyyy_mm` is this call. Any other mask is free text. An explicit `formatter=` still wins.
   formatter === nothing && format == "YYYY-MM" && (formatter = Models.format_yyyy_mm)

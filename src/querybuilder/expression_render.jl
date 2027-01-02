@@ -39,10 +39,10 @@ const _SQLITE_INTERVAL_UNIT = Dict(:year => "years", :month => "months", :day =>
 function _date_field_type(field_name::String, instruc::SQLInstruction)::Union{String, Nothing}
   model = instruc.object.model
   if haskey(model.fields, field_name)
-    t = model.fields[field_name].type
+    t = Models.value_field(model.fields[field_name]).type
     return t in ("DATE", "TIMESTAMPTZ", "TIMESTAMP") ? t : nothing
   else
-    memoized = memo_field(instruc, memo_key(:base, field_name))   # #474: base-model namespace
+    memoized = Models.value_field(memo_field(instruc, memo_key(:base, field_name)))   # #474: base-model namespace
     if memoized !== nothing
       return memoized.type in ("DATE", "TIMESTAMPTZ", "TIMESTAMP") ? memoized.type : nothing
     end
@@ -119,10 +119,10 @@ end
 function _operand_column_field(@nospecialize(field_name), instruc::SQLInstruction)::Union{Models.AnyField,Nothing}
   if field_name isa String
     model = instruc.object.model
-    haskey(model.fields, field_name) && return model.fields[field_name]
-    return memo_field(instruc, memo_key(:base, field_name))   # #474: base-model namespace
+    haskey(model.fields, field_name) && return Models.value_field(model.fields[field_name])   # #2081
+    return Models.value_field(memo_field(instruc, memo_key(:base, field_name)))   # #474: base-model namespace
   end
-  field_name isa JoinedReference && return memo_field(instruc, memo_key(field_name))
+  field_name isa JoinedReference && return Models.value_field(memo_field(instruc, memo_key(field_name)))
   field_name isa FExpression && return _operand_column_field(_fexpr_left(field_name), instruc)
   return nothing
 end
@@ -1054,6 +1054,11 @@ _trim_render_roots() = (
   # render is entered from the projection walk's own recursion, as a function's is.
   Tuple((Core.kwcall, (NamedTuple{(:_as,),Tuple{A}}, typeof(_get_select_query), WindowFunction, InstructionObject))
         for A in (Nothing, String))...,
+  # What a cast or a `Concat` makes of its operand (`_cast_divergent_operand`'s call over `p.column`): the classifier calls itself on a
+  # node's parts, so its own inference ran in that cycle too. A column name's kept its code only while the cycle happened to close
+  # elsewhere; following a key to the field it ends in (#2081) moved that.
+  Tuple((_concat_textless_operand, (N, InstructionObject))
+        for N in (String, SQLText, FObject, WindowFunction, FExpression, SubqueryObject, CTEReference, JoinedReference))...,
 )
 # The nested builds a scalar `Subquery`, `__@in` a queryset and `Exists` open from inside the render, for a pool type
 # `P` (their keyword calls carry the pool and its parameter collector): `query()` with each `built` callback

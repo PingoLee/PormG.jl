@@ -333,6 +333,7 @@ function _column_default(field::PormGField, conn::_SQLEngine)::ColumnDefault
   db_expr === nothing || return ExpressionDefault(canonical_db_default(db_expr))
   value = _slot(field, :default, nothing)
   value === nothing && return NoDefault()
+  field isa Models.sRelationalColumn && (value = Models.held_default(field))   # #2081: a key's is held as text
   return _literal_default(value)
 end
 
@@ -410,11 +411,12 @@ function _column_reference(field::PormGField)::Union{Nothing, ForeignKeyRef}
   # and #408: a `db_constraint = false` key is physically just its integer column, and the live side
   # reads back as exactly that (`sIntegerField` on SQLite, `sBigIntegerField` on PostgreSQL).
   field.db_constraint || return nothing
-  return ForeignKeyRef(Models._fk_reference_table(field),
-                       Models._fk_target_binding(field),
-                       Models.fk_target_column(field),
-                       Models._foreign_key_on_delete_sql(field.on_delete))
+  return _key_reference(field)
 end
+# What a key points at, with or without a constraint.
+_key_reference(field)::ForeignKeyRef =
+  ForeignKeyRef(Models._fk_reference_table(field), Models._fk_target_binding(field), Models.fk_target_column(field),
+                Models._foreign_key_on_delete_sql(field.on_delete))
 
 """
     column_spec(field::PormGField, conn; name = "") -> ColumnSpec
@@ -1015,7 +1017,17 @@ function column_delta(new_field::PormGField, old_spec::ColumnSpec,
                       conn::_SQLEngine;
                       name::AbstractString = "")::ColumnDelta
   new_spec = _spec_or_degraded(new_field, conn, "<uncompilable:new>"; name = name)
+  old_spec = _in_declared_case(new_spec, old_spec, conn)
   return ColumnDelta(new_spec, old_spec, column_delta(new_spec, old_spec))
+end
+# The live side with its parent's column spelled as the declared side spells it, where the engine reads both as one name.
+function _in_declared_case(new_spec::ColumnSpec, old_spec::ColumnSpec, conn::_SQLEngine)::ColumnSpec
+  ref, live = new_spec.reference, old_spec.reference
+  (ref === nothing || live === nothing || ref.column == live.column || !_column_names_ignore_case(conn) ||
+   lowercase(ref.column) != lowercase(live.column)) && return old_spec
+  s = old_spec
+  return ColumnSpec(s.name, s.type, s.nullable, s.primary_key, s.unique, s.default, ForeignKeyRef(live.table, live.binding, ref.column, live.on_delete),
+                    s.checks, s.identity, s.raw)
 end
 
 # ── Lossy column changes (#803) ──────────────────────────────────────────────────────────────────
@@ -1142,6 +1154,7 @@ Every kind a [`LossyAlter`](@ref) can carry, with its class — the closed set, 
 | `:drop_timezone` | PostgreSQL | `:silent` | `timestamptz` becomes `timestamp`, dropping the offset |
 | `:text_affinity` | SQLite | `:silent` | text becomes a numeric/boolean column, so `'0042'` stores as `42` |
 | `:text_cast` | PostgreSQL, MySQL | `:rows` | text becomes a number, boolean, date, timestamp, UUID, JSON, an IP address or network, or an array (the plan casts with `USING`) — or an array's element type changes other than by widening (it converts through text) — and some values do not parse |
+| `:key_text` | SQLite | `:rows` | the number column of a key with no constraint becomes text, and rows that join now as numbers (7 and `"007"`) would stop joining |
 | `:host_bits` | PostgreSQL | `:rows` | an IP address (`inet`) becomes a network (`cidr`), and some values have bits set right of their mask (`10.0.0.1/24`) |
 | `:to_boolean` | PostgreSQL, MySQL | `:silent` | a number becomes a boolean (`USING "c" <> 0`), so every non-zero value becomes `true` |
 | `:drop_default` | PostgreSQL, MySQL | `:silent` | a `USING` retype (on MySQL, any retype) must drop a database default the model does not declare, and nothing puts it back |
@@ -1173,6 +1186,7 @@ const LOSSY_ALTER_KINDS = (
   decimal_scale      = :silent,
   text_cast          = :rows,
   host_bits          = :rows,
+  key_text           = :rows,
   to_integer         = :silent,
   to_boolean         = :silent,
   drop_default       = :silent,
@@ -1267,7 +1281,8 @@ function _pg_no_implicit_cast(old::CanonicalType, new::CanonicalType)::Bool
   old isa CTsVector && return !(new isa _TextType)
   old isa _TextType && return new isa Union{_NumericType, CBool, CDate, CDateTime, CUUID, CJSON, CInet, CCidr}
   old isa CBool && return new isa _NumericType
-  old isa _NumericType && return new isa CBool
+  # #2081: a number is no date and no UUID. A key whose table was made before its column took the referenced type reaches these.
+  old isa _NumericType && return new isa Union{CBool, CDate, CDateTime, CUUID}
   return false
 end
 
@@ -1344,16 +1359,25 @@ function _lossy_alters(delta::ColumnDelta, conn::_SQLEngine;
 end
 
 """
-    _lossy_foreign_key(delta; table, column) -> Vector{LossyAlter}
+    _lossy_foreign_key(delta, conn; table, column, field = nothing) -> Vector{LossyAlter}
 
 The `:add_foreign_key` finding for a column change that adds or re-points a foreign key (#830): rows
 whose value has no parent row fail the constraint. `table` and `column` are the catalog's names.
 None when the parent's physical table is unknown, or when the same change retypes the column — the
 count would compare the child's OLD type against the parent key, which PostgreSQL may reject as a
-query; the database still checks such a key when the migration runs.
+query; the database still checks such a key when the migration runs. The exception is SQLite's number
+column that becomes text (#2081), counted as the text it will hold. For a `field` with no constraint
+(`db_constraint = false`) the finding is `:key_text`: the rows that join now as numbers and would stop joining.
 """
-function _lossy_foreign_key(delta::ColumnDelta; table::AbstractString, column::AbstractString)::Vector{LossyAlter}
+function _lossy_foreign_key(delta::ColumnDelta, conn::_SQLEngine; table::AbstractString, column::AbstractString, field = nothing)::Vector{LossyAlter}
   ref, old_ref = delta.new_spec.reference, delta.old_spec.reference
+  # #2081: an INTEGER key column that becomes text keeps the numbers SQLite made of the text it was given: 7 for "007", which
+  # no parent holds. Those rows are counted, and the plan is refused, instead of failing the rebuild's own key check.
+  if :type in delta && _key_text_was_numbered(conn, delta.old_spec.type, delta.new_spec.type)
+    parent = ref === nothing && field isa Models.sRelationalColumn ? _key_reference(field) : ref
+    (parent === nothing || parent.table === nothing) && return LossyAlter[]
+    return [LossyAlter(ref === nothing ? :key_text : :add_foreign_key, table, column, delta.old_spec.raw, delta.new_spec.raw; references = (parent.table, parent.column))]
+  end
   (ref === nothing || ref.table === nothing || :type in delta) && return LossyAlter[]
   # The same decision `_fk_constraint_action` makes: a new key, or one whose target moved.
   (old_ref === nothing || !isempty(reference_delta(ref, old_ref))) || return LossyAlter[]

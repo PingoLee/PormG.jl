@@ -1213,7 +1213,7 @@ function _filter_in_parent!(q::ObjectHandler, column::String, @nospecialize(pare
 end
 @noinline _filter_in_parent_other!(q::ObjectHandler, column::String, @nospecialize(parent)) = q.filter(column => parent)
 
-function _push_field_update!(collector::DeletionCollector, bucket::Tuple{String, Union{Nothing, Int64}},
+function _push_field_update!(collector::DeletionCollector, bucket::Tuple{String, Union{Nothing, Int64, String}},
   related_model::PormGModel, keys::Dict{Symbol, Union{String, SQLObjectHandler}}, field_name::Union{String, Symbol})
   per_model = collector.field_updates[bucket]
   entries = get!(() -> Vector{Dict{Symbol, Union{String, SQLObjectHandler}}}(), per_model, related_model)
@@ -1265,7 +1265,7 @@ function handle_on_delete!(collector::DeletionCollector, field_name::Union{Strin
     _push_field_update!(collector, (field_name |> string, nothing), related_model, keys, field_name)
 
   elseif action === SET_DEFAULT
-    # #1599 layer 7: read once, so the check narrows it to the `Int64` the bucket's key holds.
+    # #1599 layer 7: read once, so the check narrows it to the number or the text (#2081) the bucket's key holds.
     default_value = field.default
     # check that there is a default to set — symmetric with the SET_NULL guard above (#287), and
     # per-field/immediate for the same reason spelled out there (#303).
@@ -1276,13 +1276,18 @@ function handle_on_delete!(collector::DeletionCollector, field_name::Union{Strin
     end
 
     # Add field update to set field to default value
-    if !haskey(collector.field_updates, (field_name |> string, default_value))
-      collector.field_updates[(field_name |> string, default_value)] = Dict{PormGModel, Vector{Dict{Symbol, Union{String, SQLObjectHandler}}}}()
-    end    
-    
-    # Add to field updates using _query object like CASCADE — one entry per cascade path.
-    _push_field_update!(collector, (field_name |> string, default_value), related_model, keys, field_name)
+    _set_key_default!(collector, default_value, related_model, keys, field_name)
   end
+end
+# The bucket of one default, built where its type is known: a number, or the text of a key to a column of another type (#2081).
+function _set_key_default!(collector::DeletionCollector, default_value::Union{Int64, String}, related_model::PormGModel,
+  keys::Dict{Symbol, Union{String, SQLObjectHandler}}, field_name::Union{String, Symbol})
+  bucket = (string(field_name), default_value)
+  haskey(collector.field_updates, bucket) ||
+    (collector.field_updates[bucket] = Dict{PormGModel, Vector{Dict{Symbol, Union{String, SQLObjectHandler}}}}())
+  # Add to field updates using _query object like CASCADE — one entry per cascade path.
+  _push_field_update!(collector, bucket, related_model, keys, field_name)
+  return nothing
 end
 
 """
@@ -1710,6 +1715,16 @@ function _value_sql(@nospecialize(x))::String
   return _value_sql_other(x)
 end
 @noinline _value_sql_other(@nospecialize(x))::String = string(x)
+# A key's default, as the literal the statement holds. An integer key's is the number; one that ends in a column of another
+# type (#2081) is quoted as the column's DEFAULT clause quotes it.
+function _key_default_sql(field::Models.AnyField, @nospecialize(value), connection)::String
+  referenced = Models.value_field(field)
+  formatted = Models.apply_formatter(_field_formatter(referenced), value)
+  referenced === field && return _value_sql(formatted)
+  formatted isa String && return Dialect._format_default_sql_value(formatted, connection)
+  return _key_default_sql_other(formatted, connection)
+end
+@noinline _key_default_sql_other(@nospecialize(x), @nospecialize(connection))::String = Dialect._format_default_sql_value(x, connection)
 function update_field(connection::_SQLEngine, model::PormGModel, field::String, value::Any, keys::Vector{Dict{Symbol, Union{String, SQLObjectHandler}}}, show_query::Symbol, @nospecialize(conn))
   # Update field values using query object like CASCADE
   @pormg_debug false
@@ -1727,7 +1742,7 @@ function update_field(connection::_SQLEngine, model::PormGModel, field::String, 
   # #1599 layer 7: the field's formatter read at the field's type (`_field_formatter`), and the formatted value as the
   # `String` the formatter returns (another value is interpolated as before, behind one call). On the field union the
   # slot read and the interpolation were run-time calls (`SET_DEFAULT`'s update).
-  value_sql = value === nothing ? "NULL" : _value_sql(Models.apply_formatter(_field_formatter(model.fields[field]), value))
+  value_sql = value === nothing ? "NULL" : _key_default_sql(model.fields[field], value, connection)
 
   # One predicate per cascade path, ORed together — the same renderer, and the same single-collector
   # discipline, as `delete_objects` (#452). Before #459 (a) this function took ONE entry because the

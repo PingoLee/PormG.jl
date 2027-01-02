@@ -828,7 +828,7 @@ mutable struct sForeignKey <: PormGField
   null::Bool
   db_index::Bool
   db_column::Union{String, Nothing}
-  default::Union{Int64, Nothing}
+  default::Union{Int64, String, Nothing}   # a String for a key to a column that holds no integer (#2081)
   editable::Bool
   to::Union{String, PormGModel, Nothing}
   pk_field::Union{String, Symbol, Nothing}
@@ -886,7 +886,7 @@ The `ForeignKey` field represents a relationship where many records in the curre
 - `blank::Bool = false`: Whether the field can be left blank in forms
 - `null::Bool = false`: Whether the database column can store NULL values
 - `db_index::Bool = true`: Whether to create a database index on this field (recommended for performance)
-- `default::Union{Int64, Nothing} = nothing`: Default value for the field (ID of the referenced record)
+- `default::Union{Int64, String, Nothing} = nothing`: Default value for the field, a value of the referenced field (its ID, or its text, date or UUID)
 - `db_default::Union{String, NamedTuple, Nothing} = nothing`: A database-side expression default, rendered verbatim into the DDL (#496). `"CURRENT_TIMESTAMP"` and `"CURRENT_DATE"` render on every engine; any other expression must name its engine — `(postgres = "now()",)`, with `sqlite` and `mysql` keys beside it — and raises `BackendCapabilityError` on an engine it does not name rather than emitting DDL that engine would reject. Mutually exclusive with `default`. Full rules: the *Column defaults* section of the Schema Conventions guide
 - `editable::Bool = false`: Whether the field should be editable in forms
 - `pk_field::Union{String, Symbol, Nothing} = nothing`: Which field in the target model to reference (defaults to primary key)
@@ -897,7 +897,7 @@ The `ForeignKey` field represents a relationship where many records in the curre
 - `db_column::Union{String, Nothing} = nothing`: Map the local FK column to a differently-named physical column (#50). The *referenced* parent column follows `pk_field` (resolved through the parent field's own `db_column` when the target is a resolved model). Defaults to the field name
 
 # Database Mapping
-- **PostgreSQL Type**: BIGINT with foreign key constraint
+- **PostgreSQL Type**: the type of the field it references (`BIGINT` for any integer, `VARCHAR(n)`, `DATE`, `UUID`, …), with foreign key constraint (#2081)
 - **Constraint**: Creates `FOREIGN KEY` constraint linking to target table
 - **Index**: Automatically indexed for query performance
 
@@ -973,8 +973,8 @@ Message::Models.ModelType = Models.Model(
   are warned about and ignored
 
 # Notes
-- The field stores the primary key value of the referenced object
-- Uses BIGINT type to match IDField primary keys
+- The field stores the value of the referenced object's field: its primary key, or the one `pk_field` names
+- The type is found once `set_models` has resolved the target; a target still held as a name counts as an integer key
 - Deferrability is not configurable (#516): PostgreSQL emits every foreign-key constraint
   `DEFERRABLE INITIALLY DEFERRED`, and SQLite renders no deferrability clause at all
 - No `ON UPDATE` clause is rendered on either backend
@@ -999,7 +999,7 @@ function ForeignKey(to::Union{AbstractString, PormGModel}; kwargs...)
   # Validate boolean parameters
 
   # Validate default
-  default = validate_default(default, Union{Int64, Nothing}, "ForeignKey", format2int64)
+  default = validate_default(default isa AbstractString ? format_key_default(default) : default, Union{Int64, String, Nothing}, "ForeignKey", format_key_default)
 
   # Validate optional string parameters
   !(pk_field isa Union{Nothing, AbstractString, Symbol}) &&
@@ -1169,7 +1169,7 @@ mutable struct sOneToOneField <: PormGField
   null::Bool
   db_index::Bool
   db_column::Union{String, Nothing}
-  default::Union{Int64, Nothing}
+  default::Union{Int64, String, Nothing}   # a String for a key to a column that holds no integer (#2081)
   editable::Bool
   to::Union{String, PormGModel, Nothing}
   pk_field::Union{String, Symbol, Nothing}
@@ -1225,7 +1225,7 @@ The `OneToOneField` represents a strict one-to-one relationship where each recor
 - `blank::Bool = false`: Whether the field can be left blank in forms
 - `null::Bool = false`: Whether the database column can store NULL values
 - `db_index::Bool = true`: Whether to create a database index on this field (recommended for performance)
-- `default::Union{Int64, Nothing} = nothing`: Default value for the field (ID of the referenced record)
+- `default::Union{Int64, String, Nothing} = nothing`: Default value for the field, a value of the referenced field (its ID, or its text, date or UUID)
 - `db_default::Union{String, NamedTuple, Nothing} = nothing`: A database-side expression default, rendered verbatim into the DDL (#496). `"CURRENT_TIMESTAMP"` and `"CURRENT_DATE"` render on every engine; any other expression must name its engine — `(postgres = "now()",)`, with `sqlite` and `mysql` keys beside it — and raises `BackendCapabilityError` on an engine it does not name rather than emitting DDL that engine would reject. Mutually exclusive with `default`. Full rules: the *Column defaults* section of the Schema Conventions guide
 - `editable::Bool = false`: Whether the field should be editable in forms
 - `pk_field::Union{String, Symbol, Nothing} = nothing`: Which field in the target model to reference (defaults to primary key)
@@ -1236,7 +1236,7 @@ The `OneToOneField` represents a strict one-to-one relationship where each recor
 - `db_column::Union{String, Nothing} = nothing`: Map the local column to a differently-named physical column (#50); defaults to the field name
 
 # Database Mapping
-- **PostgreSQL Type**: BIGINT with unique foreign key constraint
+- **PostgreSQL Type**: the type of the field it references (`BIGINT` for any integer, `VARCHAR(n)`, `DATE`, `UUID`, …), with unique foreign key constraint (#2081)
 - **Constraint**: Creates `FOREIGN KEY` constraint with `UNIQUE` constraint
 - **Index**: Automatically indexed for query performance and uniqueness enforcement
 
@@ -1366,7 +1366,7 @@ function OneToOneField(to::Union{AbstractString, PormGModel}; kwargs...)
   # Validate boolean parameters
 
   # Validate default
-  default = validate_default(default, Union{Int64, Nothing}, "OneToOneField", format2int64)
+  default = validate_default(default isa AbstractString ? format_key_default(default) : default, Union{Int64, String, Nothing}, "OneToOneField", format_key_default)
 
   # Validate optional string parameters
   # #603: these three were `String`-only while `ForeignKey`'s own siblings were already

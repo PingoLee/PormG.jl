@@ -139,6 +139,10 @@ end
   _VC_ARRAY
 end
 function _value_check(f_meta)::_ValueCheck
+  if f_meta isa Models.sRelationalColumn   # #2081: a key is checked as the field it ends in
+    referenced = Models.value_field(f_meta)
+    return referenced === f_meta ? _VC_INTEGER : _value_check(referenced)
+  end
   _is_integer_field(f_meta) && return _VC_INTEGER
   _is_decimal_field(f_meta) && return _VC_DECIMAL
   _is_float_field(f_meta) && return _VC_FLOAT
@@ -612,6 +616,10 @@ end
 # JSON string, a `BinaryField` wraps a `Vector{UInt8}` as one blob, an `ArrayField` prints it as one
 # array literal (#28). The binary half is keyed on the
 # field struct, so `ImageField`/`FileField` (`"BLOB"`, but they hold path text) are not among them.
+function _takes_collection(f_meta::Models.sRelationalColumn)   # #2081
+  referenced = Models.value_field(f_meta)
+  return referenced !== f_meta && _takes_collection(referenced)
+end
 _takes_collection(f_meta) = _is_json_field(f_meta) || _is_binary_field(f_meta) || _is_array_field(f_meta)
 
 # The write path's format step, used at every bind site. The raw value is checked BEFORE the
@@ -640,6 +648,11 @@ _takes_collection(f_meta) = _is_json_field(f_meta) || _is_binary_field(f_meta) |
 # per value type rather than once per field and value type (a split on both compiled 406 bodies and
 # about 9,000 verifier rows). Reading them first changes nothing: neither can raise.
 function _format_single(f_meta, field::AbstractString, @nospecialize(value), op::AbstractString; conn = nothing)
+  if f_meta isa Models.sRelationalColumn   # #2081: a key binds as the field it ends in, an integer one as it always did
+    referenced = Models.value_field(f_meta)
+    referenced === f_meta && return _format_single_at(f_meta.formatter, false, field, value, op)
+    return _format_key_value(referenced, field, value, op, conn)
+  end
   # #1877: the PostgreSQL period table's refusal names the field, as the formatter's does below.
   written = try
     _written_value(f_meta, conn, value)
@@ -649,6 +662,9 @@ function _format_single(f_meta, field::AbstractString, @nospecialize(value), op:
   end
   return _format_single_at(_write_formatter(f_meta, conn), _takes_collection(f_meta), field, written, op)
 end
+
+@noinline _format_key_value(@nospecialize(referenced), field::AbstractString, @nospecialize(value), op::AbstractString, @nospecialize(conn)) =
+  _format_single(referenced, field, value, op; conn = conn)
 
 @noinline function _format_single_at(@nospecialize(formatter), takes::Bool, field::AbstractString,
                                      @nospecialize(value), op::AbstractString)
@@ -728,12 +744,24 @@ end
 #
 # #2054: a `FloatField` write binds the shortest text of the double. Chosen here and not stored on the field, whose
 # formatter also says "a number" to every reader that compares it with `format_number_sql`, and formats its filters.
+_write_formatter(f_meta::Models.sRelationalColumn, conn) = _key_write_formatter(f_meta, conn)   # #2081
+_write_formatter(f_meta::Models.sRelationalColumn, ::Nothing) = _key_write_formatter(f_meta, nothing)
+function _key_write_formatter(f_meta::Models.sRelationalColumn, conn)
+  referenced = Models.value_field(f_meta)
+  return referenced === f_meta ? f_meta.formatter : _write_formatter(referenced, conn)
+end
 _write_formatter(f_meta, conn) = f_meta isa Models.sDurationField ? value_formatter(CInterval(), conn) :
   f_meta isa Models.sFloatField ? Models.format_float_sql : f_meta.formatter
 _write_formatter(f_meta, ::Nothing) = f_meta isa Models.sFloatField ? Models.format_float_sql : f_meta.formatter
 # #1877: the value a write formats on `conn`. A `DurationField` duration takes the backend's rule first
 # (`_written_duration`, `value_repr.jl`): on PostgreSQL the period table, which refuses a sub-microsecond count the server
 # would round silently. The formatter stays the field's own, so the formatter walk keeps calling it statically.
+_written_value(f_meta::Models.sRelationalColumn, conn, @nospecialize(value)) = _key_written_value(f_meta, conn, value)   # #2081
+_written_value(f_meta::Models.sRelationalColumn, ::Nothing, @nospecialize(value)) = _key_written_value(f_meta, nothing, value)
+function _key_written_value(f_meta::Models.sRelationalColumn, conn, @nospecialize(value))
+  referenced = Models.value_field(f_meta)
+  return referenced === f_meta ? value : _written_value(referenced, conn, value)
+end
 _written_value(f_meta, conn, @nospecialize(value)) =
   f_meta isa Models.sDurationField ? _written_duration(conn, value) :
   f_meta isa Models.sTimeField ? _written_time(conn, value) :   # #2005: refused where the column would round it
@@ -981,6 +1009,11 @@ function _validate_field_value(model::PormGModel, field::String, f_meta, check::
     if value isa _SetExpression
         operation == "update" && return true
         _refuse_expression_value(model, field, value, operation)
+    end
+
+    # #2081: a key to a column of another type holds that field's values, so its length, width and protocol are read there.
+    if check !== _VC_INTEGER && f_meta isa Models.sRelationalColumn
+        return _validate_field_value_at(model, field, Models.value_field(f_meta), check, value, operation)
     end
 
     # 5. Type validation for numeric fields.

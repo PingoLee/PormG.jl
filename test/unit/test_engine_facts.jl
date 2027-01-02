@@ -150,7 +150,9 @@ const _EF_MYSQL_DECIDED = Set([:_engine_key, :_begin_write_sql, :_after_begin_sq
                                # ... and explain(): EXPLAIN FORMAT=JSON, read as its facts.
                                :_explain_sql, :_explain_facts,
                                # #1406: a time minus a time, which MySQL refuses (#1323).
-                               :_subtracts_times])
+                               :_subtracts_times,
+                               # #2081: a key column that was a number and becomes text.
+                               :_key_text_was_numbered, :_key_after_retype, :_column_names_ignore_case])
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Engine facts: the registry read from the facts file is not empty and names real functions

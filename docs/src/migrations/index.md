@@ -181,6 +181,14 @@ Changing what a foreign key points at is a change to the **constraint**, not to 
 - the target column — a different `pk_field`, or a parent whose key is renamed through `db_column`
 - the referential action — `on_delete = CASCADE` → `on_delete = SET_NULL`
 
+A key has the type of the column it references ([The type of a key](../fields.md#The-type-of-a-key)), so a `pk_field` of another type
+changes the column as well. On **SQLite**, a table created before
+[#2081](https://github.com/PingoLee/PormG.jl/issues/2081) has an `INTEGER` column for a key to a text one, and there `"007"` was
+stored as `7`. The plan rebuilds the table with a text column and keeps every row; the lost zeros cannot be recovered. A row whose
+value no parent holds is counted first, and `migrate` refuses the plan until you correct it. With `db_constraint = false`, only the
+rows that join now and would stop joining are counted. On PostgreSQL and MySQL a number does not
+become a date or a UUID: the plan is refused, and the column has to be changed by hand.
+
 On PostgreSQL a constraint cannot be re-pointed in place, so the plan drops it and adds it back. Re-pointing `Result.statusid` from `Status` to a new `RaceStatus` model, with `on_delete = CASCADE`, generates:
 
 ```sql

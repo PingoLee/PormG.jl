@@ -1271,7 +1271,7 @@ function _is_duration_column(v::SQLTypeOper, instruc::SQLInstruction)::Bool
   column = col.field
   if column isa CTEReference
     occursin("__@", column.path) && return false
-    return memo_field(instruc, memo_key(column)) isa Models.sDurationField
+    return Models.value_field(memo_field(instruc, memo_key(column))) isa Models.sDurationField
   end
   (column isa String && _is_bare_column(column)) || return false
   field = get(instruc.object.model.fields, column, nothing)
@@ -1279,7 +1279,7 @@ function _is_duration_column(v::SQLTypeOper, instruc::SQLInstruction)::Bool
     key = memo_key(col)   # a joined path's terminal field (#474); `nothing` for no name
     key === nothing || (field = memo_field(instruc, key))
   end
-  return field isa Models.sDurationField
+  return Models.value_field(field) isa Models.sDurationField   # a key to one holds durations too (#2081)
 end
 # #1130 — on MySQL an interval is the count it stores, so a filter that compares an interval column
 # with an expression that is not an interval, or a column that is not one with an interval
@@ -1351,11 +1351,11 @@ function _operand_field(v::SQLTypeOper, instruc::SQLInstruction)::Tuple{Union{No
   name = col.field
   if name isa String
     fields = instruc.object.model.fields
-    haskey(fields, name) && return fields[name], name
+    haskey(fields, name) && return Models.value_field(fields[name]), name
   end
   key = memo_key(col)
   f = memo_field(instruc, key)
-  return f === nothing ? (nothing, "") : (f, key[2])
+  return f === nothing ? (nothing, "") : (Models.value_field(f), key[2])
 end
 
 # A model field's `formatter`, for a field held at `Models.AnyField` (#1599 layer 5). Every member of that
@@ -2067,7 +2067,7 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
       # Does this operator take `%` decoration? `add_parameter!` then routes the value through
       # `_apply_like_wildcards`, which picks the shape from the same constants (#604).
       is_like_op = v.operator in LIKE_WILDCARD_OPERATORS
-      _f_meta = instruc.object.model.fields[col.field]
+      _f_meta = Models.value_field(instruc.object.model.fields[col.field])   # #2081: what a key's values are
       _guard_vector_equality(v, _f_meta, col.field)   # #596
       # #576: was a hand-written `try` whose `catch` carried the note below; it is now the shared
       # `_guarded_format`, which also moves `add_parameter!` OUT of the guard. That is what #467
@@ -2100,6 +2100,7 @@ function _render_filter_oper(v::SQLTypeOper, instruc::SQLInstruction)
     elseif (_vc_field = memo_field(instruc, memo_key(col))) !== nothing # #474
       @pormg_debug false
       is_like_op = v.operator in LIKE_WILDCARD_OPERATORS
+      _vc_field = Models.value_field(_vc_field)   # #2081, as above
       _guard_vector_equality(v, _vc_field, memo_key(col)[2])   # #596: the joined-path twin
       # #576: unguarded, and CONFIRMED — this is the ordinary joined-path filter, not an exotic
       # one. Any FK traversal lands here, because `"driverid__dob"` is not a key of `model.fields`,

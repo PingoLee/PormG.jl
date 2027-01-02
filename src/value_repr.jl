@@ -102,6 +102,10 @@ table owns. The temporal kinds, and `CDecimal` carrying the declared width (#648
 falls through.
 """
 function field_canonical_kind(f::PormGField)::Union{CanonicalType, Nothing}
+  if f isa Models.sRelationalColumn   # #2081: a key's values are the field's it ends in
+    referenced = Models.value_field(f)
+    return referenced === f ? nothing : field_canonical_kind(referenced)
+  end
   t = f.type
   t == "TIMESTAMPTZ" && return CDateTime(true)
   t == "TIMESTAMP"   && return CDateTime(false)

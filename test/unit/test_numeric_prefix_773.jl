@@ -180,10 +180,10 @@ end
 # value does. The constructors surface `FieldValidationError` (`validate_default` relabels the
 # converter's refusal); the width keywords keep their own message, which names the keyword.
 # ─────────────────────────────────────────────────────────────────────────────
+# The two relational keys are not here: what their default may be depends on the field they reference, so `set_models` checks it
+# (#2081, `test_key_types_2081.jl`, with the same spellings).
 const _INT_DEFAULTS780 = (
     ("IDField",                   d -> Models.IDField(default = d)),
-    ("ForeignKey",                d -> Models.ForeignKey("drivers", default = d)),
-    ("OneToOneField",             d -> Models.OneToOneField("drivers", default = d)),
     ("IntegerField",              d -> Models.IntegerField(default = d)),
     ("PositiveSmallIntegerField", d -> Models.PositiveSmallIntegerField(default = d)),
     ("PositiveIntegerField",      d -> Models.PositiveIntegerField(default = d)),

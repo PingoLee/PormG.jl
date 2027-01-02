@@ -503,6 +503,10 @@ _column_kind(f, ::_EveryKind) = _field_kind(f)
 # Every type a field declares, by its `.type` — the string `Dialect` renders the column from, which is
 # also what `field_canonical_kind` reads, so the two cannot disagree on the kinds that table owns.
 function _field_kind(f::PormGField)::Union{CanonicalType,Nothing}
+  if f isa Models.sRelationalColumn   # #2081: a key's values are the field's it ends in
+    referenced = Models.value_field(f)
+    return referenced === f ? CInt64() : _field_kind(referenced)
+  end
   owned = field_canonical_kind(f)
   owned === nothing || return owned
   t = f.type

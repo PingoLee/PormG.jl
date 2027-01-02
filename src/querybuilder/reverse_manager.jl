@@ -10,15 +10,8 @@ struct ReverseManager
   loaded::Union{Nothing,LoadedRelation}   # the rows `prefetch_related` loaded for that row, when it did
 end
 
-# The parent field a foreign key references, by its name in the model. `pk_field` may hold the column's name instead
-# (`inspectdb` writes it so for a renamed key), which the join and the DDL take as it is. `nothing` when it names neither.
-function _referenced_field(owner::Models.ModelType, target::String)::Union{Nothing,String}
-  haskey(owner.fields, target) && return target
-  for (name, field) in owner.fields
-    Models.field_db_column(field, name) == target && return name
-  end
-  return nothing
-end
+# The parent field a foreign key references, by its name in the model; `nothing` when `pk_field` names no field of it.
+_referenced_field(owner::Models.ModelType, target::String)::Union{Nothing,String} = Models.referenced_field_name(owner, target)
 
 # The refusal of a row read without the key an accessor needs. It names the column to add.
 function _missing_owner_key(model::Models.ModelType, accessor::String, field::String)
@@ -47,26 +40,6 @@ function _reverse_manager(data::Dict{Symbol,Any}, model::Models.ModelType, acces
   return ReverseManager(model, accessor, relation.model_resolved::Models.ModelType, relation, data, loaded)
 end
 
-# The path that compares a child's foreign key with `target`, the parent field it references. An integer key is the
-# foreign key itself. Any other key (text, a UUID) goes through the relation, to the parent's own column: a relational
-# field's type is always `BIGINT`, so a filter on it refuses the value, or binds `"007"` as 7 (`_m2m_key_field` says
-# the same of a link). A parent key that is a relation too is followed to the column it ends in.
-function _reverse_key_path(fk::String, owner::Models.ModelType, target::String)::String
-  _m2m_integer_key(_m2m_key_field(owner, target)) && return fk
-  path = fk * "__" * target
-  field = owner.fields[target]
-  for _ in 1:8
-    field isa Models.sRelationalColumn || break
-    to, key = field.to, field.pk_field
-    (to isa Models.ModelType && key !== nothing) || break
-    path = path * "__" * String(key)
-    name = _referenced_field(to, String(key))
-    name === nothing && break
-    field = to.fields[name]
-  end
-  return path
-end
-
 # The related rows, as a query the caller can chain. `values("*")`, as the many-to-many manager's `all()`: a
 # `filter` on a relation path then needs no projection of its own.
 function _reverse_query(manager::ReverseManager)
@@ -77,7 +50,7 @@ function _reverse_query(manager::ReverseManager)
   if key === nothing || key === missing
     q.filter(fk * "__@in" => Any[])     # `fk => nothing` would be the NULL test: rows that point at nobody
   else
-    q.filter(_reverse_key_path(fk, manager.owner_model, target) => key)
+    q.filter(fk => key)
   end
   q.values("*")
   return _with_loaded_rows!(q, manager.loaded)

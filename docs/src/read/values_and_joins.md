@@ -624,9 +624,8 @@ query.order_by("driverid__surname")     # ORDER BY "Tb_1"."surname" ASC NULLS LA
     MySQL the second one's placeholders desynchronize every parameter after it. Give the two projections
     distinct names.
 
-    The rule is on the **output** name, so `"*"` counts as the physical columns the database expands
-    it to: with `note` declared `db_column = "obs"`, `.values("*", "obs" => …)` collides while
-    `.values("*", "note" => …)` does not.
+    The rule is on the **output** name, and `"*"` counts as the model's field names: with `note` declared
+    `db_column = "obs"`, `.values("*", "note" => …)` collides while `.values("*", "obs" => …)` does not.
 
     Naming the same expression under two *different* names is fine and renders two columns —
     `.values("a" => "points", "b" => "points")` gives you both, over a single join where a path is

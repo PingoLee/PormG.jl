@@ -20,35 +20,8 @@ function _referenced_field(owner::Models.ModelType, target::String)::Union{Nothi
   return nothing
 end
 
-# The value of `field` on a row's data, as `(found, value)`. A wildcard read (`list()` with no `values`) returns the
-# physical columns, so a field that declares a `db_column` is under that name there, and under its own name in a
-# projected read. The field's name comes first, and each name is read only when it can mean nothing else: a field name
-# that is also another field's column (`_name_is_shared`), or a column that is also another field's name, would return
-# that other field's value, and with it another row's relations.
-function _row_field_value(data::Dict{Symbol,Any}, model::Models.ModelType, field::String)::Tuple{Bool,Any}
-  own = Symbol(field)
-  (haskey(data, own) && !_name_is_shared(model, field)) && return (true, data[own])
-  column = Models.field_db_column(model.fields[field], field)
-  (column == field || haskey(model.fields, column)) && return (false, nothing)
-  physical = Symbol(column)
-  return haskey(data, physical) ? (true, data[physical]) : (false, nothing)
-end
-# Whether `field`'s name is also the column of another field of the model.
-function _name_is_shared(model::Models.ModelType, field::String)::Bool
-  Models.field_db_column(model.fields[field], field) == field && return false   # two fields never share one column
-  for (name, other) in model.fields
-    name != field && Models.field_db_column(other, name) == field && return true
-  end
-  return false
-end
-
-# The refusal of a row that does not hold the key an accessor needs: read without it, and then it names the column to
-# add, or read under a name that two fields of the model share as field and column.
+# The refusal of a row read without the key an accessor needs. It names the column to add.
 function _missing_owner_key(model::Models.ModelType, accessor::String, field::String)
-  _name_is_shared(model, field) && return QueryBuildError(
-    "Cannot read \e[4m\e[31m$(accessor)\e[0m from this $(model.name) row: \e[4m\e[31m$(field)\e[0m is a field of " *
-    "$(model.name) and also the column of another one, so the row does not say which of the two it holds. Query the " *
-    "relation from its own model, filtering by the key.")
   return QueryBuildError(
     "Cannot read \e[4m\e[31m$(accessor)\e[0m from this $(model.name) row: it was read without " *
     "\e[4m\e[31m$(field)\e[0m, the column the relation is matched on. Add \e[4m\e[32m\"$(field)\"\e[0m to values(...).")
@@ -64,8 +37,8 @@ function _reverse_manager(data::Dict{Symbol,Any}, model::Models.ModelType, acces
   target === nothing && throw(QueryBuildError(
     "Cannot read $(accessor) from a $(model.name) row: the foreign key behind it, $(relation.model_name).$(relation.fk_field), " *
     "references no field of $(model.name). Declare the model's primary key, or name the field in the key's pk_field."))
-  found, key = _row_field_value(data, model, target)
-  found || throw(_missing_owner_key(model, accessor, target))
+  haskey(data, Symbol(target)) || throw(_missing_owner_key(model, accessor, target))
+  key = data[Symbol(target)]
   if (key === nothing || key === missing) && model.fields[target].primary_key
     throw(QueryBuildError(
       "Cannot read $(accessor) from this $(model.name) row: its primary key $(target) is " *
@@ -100,7 +73,7 @@ function _reverse_query(manager::ReverseManager)
   q = object(manager.child_model)
   fk = String(manager.relation.fk_field)
   target = _referenced_field(manager.owner_model, String(manager.relation.target_pk))::String   # checked by `_reverse_manager`
-  _, key = _row_field_value(manager.data, manager.owner_model, target)
+  key = get(manager.data, Symbol(target), nothing)
   if key === nothing || key === missing
     q.filter(fk * "__@in" => Any[])     # `fk => nothing` would be the NULL test: rows that point at nobody
   else

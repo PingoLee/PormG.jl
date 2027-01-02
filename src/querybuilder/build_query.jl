@@ -287,7 +287,7 @@ function build(object::SQLObjectQuery;   # #1698: the body stores it in `Instruc
       with_bucket(instruct, :select) do
         with_scope(() -> get_select_query(object.values, instruct), instruct; phase = :group, introducer = :projection)
       end
-      _record_wildcard_projection_kinds!(instruct)
+      renamed_wildcard = _record_wildcard_projection_kinds!(instruct)
 
       with_bucket(instruct, :where) do
         # Two calls, so each has one concrete keyword type (#1698).
@@ -400,6 +400,7 @@ function build(object::SQLObjectQuery;   # #1698: the body stores it in `Instruc
       _check_grouped_correlation(instruct)   # #194: refuse a correlated projection on an ungrouped column
       _check_mixed_grouping(instruct)        # #798: refuse a mixed column+aggregate term on an ungrouped column
       _refuse_late_shadowed_null_key(object, instruct)   # #1130: a NULL key alias a later join shadows
+      renamed_wildcard && _name_wildcard_columns!(instruct, connection)   # #2080: last, after every reader of the select list and of the groups
 
       return instruct
     end

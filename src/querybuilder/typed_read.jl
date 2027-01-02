@@ -74,8 +74,7 @@ end
 
 # The projection a typed read runs, on the caller's copy. With no `values(...)` it IS `fieldnames(T)`,
 # so the query reads only the columns `T` needs, and each column comes back keyed by the field name
-# (`values("f")` keys a `db_column` field by its field name; a bare `SELECT *` would key it by the
-# physical column). With `values(...)`, the projected names are known before SQL runs — the same
+# (as every row is, whatever its column is called: #2080). With `values(...)`, the projected names are known before SQL runs — the same
 # `_projection_output_name` the SELECT renders the alias from — and must be exactly `fieldnames(T)`.
 function _typed_projection!(q::SQLObjectHandler, ::Type{T}) where T
   obj = q.object

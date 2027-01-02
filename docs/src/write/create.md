@@ -47,8 +47,9 @@ RETURNING "id", "name", "test_result", "test_result2", "test_result_set_null", "
 `RETURNING` names the model's columns, never `*`, so the row carries the fields the model declares and
 nothing else: a column the table has but the model does not declare is not on it. On SQLite and MySQL
 the read-back below names the same columns. Reads that select no fields (`get()`, `first()`, `list()`)
-still return every column the table has, so for a table that has a column the model does not declare,
-the row `create()` returns has fewer keys than the same row read back with `get()`. The other way
+still return every column the table has, unless a field's `db_column` differs from its name: then they name the model's columns too
+([#2080](https://github.com/PingoLee/PormG.jl/issues/2080)). So for a table that has a column the model does not declare,
+the row `create()` returns can have fewer keys than the same row read back with `get()`. The other way
 round, a field the model declares and the table does not have yet makes the write raise
 `StatementError` on every engine, so run `migrate` before code that declares a new field serves
 writes. On SQLite and MySQL the read-back is what raises, after the `INSERT` ran: inside a

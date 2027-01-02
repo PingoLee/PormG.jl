@@ -283,10 +283,7 @@ end
 # branch bypasses the memo). One rule, no per-kind carve-out: a conditional rule is exactly the kind
 # of subtlety this defect family keeps escaping through.
 #
-# `"*"` is compared as the PHYSICAL columns the database expands it to, not `field_names`. A
-# `field_names` check is wrong in BOTH directions — with `note` carrying `db_column = "obs"`,
-# `values("*", "obs" => x)` collides (the star contributes `obs`) while `values("*", "note" => x)`
-# does not, and a name-based check gets both backwards.
+# `"*"` claims the model's field names: what a wildcard row is keyed by, whatever the columns are called (#2080).
 # #1698: `q.values` is the closed `ProjectionNode`, so `name` is a `Union{Nothing,String}` and each call
 # below is static; the label goes through the slot's walk. Under `juliac --trim` the abstract element
 # made `name == "*"` a call with no compiled target (round 4 of #1600).
@@ -297,15 +294,7 @@ function _reject_duplicate_projection_names(q::SQLObjectQuery)
     name = v.custom_as !== nothing ? v.custom_as : v._as
     name === nothing && continue        # build-time raises a clearer "Field requires an alias"
     if name == "*"
-      # `unique`, because the star emits each PHYSICAL column once. Two model fields can map to one
-      # `db_column` — nothing in `src/` forbids it — and without this, `values("*")` on such a model
-      # refused itself with a message naming no projection the caller could rename. The defect there
-      # is in the model, not the query, and refusing the single most common projection over it is
-      # both wrong and unactionable.
-      model = q.model
-      for col in unique(Models.field_db_column(model.fields[f], f) for f in model.field_names)
-        _claim_projection_name!(seen, col, "\"*\"")
-      end
+      foreach(f -> _claim_projection_name!(seen, f, "\"*\""), q.model.field_names)
     else
       _claim_projection_name!(seen, name, with_projection_node(_describe_projection, v)::String)
     end
@@ -693,6 +682,73 @@ function _query_select_at(io::IO, array::Vector{<:SQLTypeField}, @nospecialize(c
   return _query_select(io, array, connection)
 end
 _query_select_on(pool, io::IO, array::Vector{<:SQLTypeField})::Nothing = _query_select(io, array, pool)
+
+# ── The wildcard names its columns when a field's column has another name (#2080) ────────────────────
+# `SELECT *` keys a row by the DATABASE's column names, and a row is keyed by the model's field names. For a model whose
+# fields and columns share their names the two are one thing, and it keeps `*`. For any other the wildcard is written out,
+# `"Tb"."driver_pk" as "id", …`, so the database itself gives every reader the field's name. Otherwise a field
+# was missing from the row, and a field named as another field's column held that one's value: `row.save()` and
+# `row.delete()` then wrote the row of another key, with no error.
+# One text for the three statements that print a wildcard, so `count()` and `exists()` read the columns `list()` does.
+function _wildcard_sql(model::Models.ModelType, alias::String, connection)::String
+  tb = quote_identifier(alias, connection)
+  _renames_a_column(model) || return string(tb, ".*")
+  io = IOBuffer()
+  for name in model.field_names
+    field = model.fields[name]
+    Models.is_many_to_many_field(field) && continue
+    position(io) > 0 && print(io, ", \n  ")
+    print(io, tb, ".", safe_column_identifier(Models.field_db_column(field, name), connection), " as ", safe_column_identifier(name, connection))   # a field's name, which the model accepted
+  end
+  return String(take!(io))
+end
+
+function _renames_a_column(model::Models.ModelType)::Bool
+  for name in model.field_names
+    Models.field_db_column(model.fields[name], name) == name || return true
+  end
+  return false
+end
+
+# The built statement's wildcard, written out (above). Last in `build()`: until then the slot of an explicit `"*"` is the
+# renderer's own `"Tb".*`, and an empty projection has no slot, which is what every reader of the select list expects.
+function _name_wildcard_columns!(instruc::SQLInstruction, connection)::Nothing
+  values = instruc.object.values
+  text = _wildcard_sql(instruc.object.model, instruc.alias, connection)
+  if isempty(values)
+    push!(instruc.select, SQLField(text, "*"))
+    return nothing
+  end
+  _group_named_wildcard!(instruc)
+  for i in eachindex(values)
+    _is_wildcard_projection(values[i]) && (instruc.select[i] = SQLField(text, "*"))
+  end
+  return nothing
+end
+
+# GROUP BY names a projection by its position. Written out, the wildcard takes one position for each column, so its own is the
+# key's (every column's, in a model with no key), and the positions after it move. Left as they were, `GROUP BY 1` grouped by the
+# model's first field, and two drivers with one surname became one row.
+function _group_named_wildcard!(instruc::SQLInstruction)::Nothing
+  isempty(instruc.group) && return nothing
+  model = instruc.object.model
+  columns = [name for name in model.field_names if !Models.is_many_to_many_field(model.fields[name])]
+  keys_at = [i for (i, name) in enumerate(columns) if model.fields[name].primary_key]
+  isempty(keys_at) && (keys_at = collect(eachindex(columns)))
+  values = instruc.object.values
+  group = String[]
+  for term in instruc.group
+    slot = tryparse(Int, term)
+    if slot === nothing
+      push!(group, term)
+      continue
+    end
+    before = count(_is_wildcard_projection, view(values, 1:slot-1)) * (length(columns) - 1)
+    _is_wildcard_projection(values[slot]) ? append!(group, string.(keys_at .+ (slot - 1 + before))) : push!(group, string(slot + before))
+  end
+  copy!(instruc.group, group)
+  return nothing
+end
 
 # The projection list as a `String`, for the two callers that splice it into a statement of their own
 # (`_exists_projection`, the `count()` projection).

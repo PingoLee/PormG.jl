@@ -1209,7 +1209,7 @@ function _exists_projection(object::SQLObject, instruction::SQLInstruction, keep
     _query_select_at(io, instruction.select, instruction.connection)
     return String(take!(io))
   end
-  object.distinct && object.offset > 0 && return "DISTINCT $(quote_identifier(instruction.alias, instruction.connection)).*"
+  object.distinct && object.offset > 0 && return "DISTINCT $(_wildcard_sql(object.model, instruction.alias, instruction.connection))"
   return "1"
 end
 
@@ -1332,7 +1332,7 @@ function _count(oq::SQLObjectHandler; column::Union{Nothing, AbstractString} = n
         # #1053: a slice applies after DISTINCT and GROUP BY, so its tail goes inside the subquery. Its
         # markers are the last in the text and bind under `:limit`, the last bucket, so the order holds on
         # both engines.
-        projection = keep_values ? _query_select(instruction.select, instruction.connection) : "$(safe_alias).*"
+        projection = keep_values ? _query_select(instruction.select, instruction.connection) : _wildcard_sql(q.object.model, instruction.alias, connection)
         resposta = """$(with_clause)SELECT COUNT(*) FROM (
         SELECT $(is_distinct ? "DISTINCT " : "")$(projection)
         $body$(_limit_offset_sql(q.object.limit, q.object.offset, parameters, instruction.connection))) as $(quote_identifier(is_distinct ? "__pormg_distinct_count" : instruction.aggregate ? "__pormg_grouped_count" : "__pormg_projected_count", instruction.connection))

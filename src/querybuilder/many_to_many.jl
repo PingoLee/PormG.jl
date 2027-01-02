@@ -145,13 +145,12 @@ function _m2m_has_extra_fields(manager::ManyToManyManager)::Bool
   return false
 end
 
-# The key a fetched row is linked by, found under its column's name too: a `list()` with no `values` returns a
-# `db_column` key as its physical column. A row read without it names the column to add.
+# The key a fetched row is linked by. A row read without it names the column to add.
 function _m2m_row_owner(row::PormGRow, descriptor::ManyToManyDescriptor)
   field = descriptor.relation.owner_pk
-  found, key = _row_field_value(getfield(row, :_data), descriptor.owner_model::Models.ModelType, field)
-  found || throw(_missing_owner_key(descriptor.owner_model::Models.ModelType, descriptor.accessor, field))
-  return key
+  data = getfield(row, :_data)
+  haskey(data, Symbol(field)) || throw(_missing_owner_key(descriptor.owner_model::Models.ModelType, descriptor.accessor, field))
+  return data[Symbol(field)]
 end
 
 function (descriptor::ManyToManyDescriptor)(owner)

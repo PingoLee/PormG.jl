@@ -36,7 +36,7 @@ whole fluent-API reference; `?query.filter` cannot, because the methods are synt
 | Method | Effect |
 | :--- | :--- |
 | `.filter(pairs..., Q(...), F(...) == F(...))` | `WHERE`, ANDed; accumulates |
-| `.values("field", "alias" => expr, ...)` | Projection. `"*"` = every column of the main table |
+| `.values("field", "alias" => expr, ...)` | Projection. `"*"` = every column of the main table, keyed by the field names (only the declared fields, when a `db_column` differs from its field) |
 | `.order_by("field", "-field")` | Sort; `-` = descending. NULLs: see [Where NULLs land](#where-nulls-land) |
 | `.limit(n)` / `.offset(n)` / `.page(limit, offset)` | Paging (positional `Integer`s only) |
 | `.distinct()` | `SELECT DISTINCT` |

@@ -441,7 +441,8 @@ Two consequences worth noting:
 - By default a column equals its field name. To map a field to a **differently-named** column, set
   `db_column` — it is **authoritative** (#50) across generated DDL, queries (SELECT/WHERE/ORDER BY/
   INSERT/UPDATE, and the bulk APIs), and the migration diff. The field name stays the identity you
-  declare and query by; only the physical column changes, and results stay keyed by the field name:
+  declare and query by; only the physical column changes, and every result is keyed by the field name, with `values(...)` or
+  without it ([#2080](https://github.com/PingoLee/PormG.jl/issues/2080)):
 
   ```julia
   sku = Models.CharField(db_column="product_sku")   # field `sku` → column "product_sku"

@@ -179,26 +179,22 @@ const _PN_DUPES = [
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
-# `"*"` is compared as PHYSICAL columns, not declared field names (#441)
-# `Pn_dbc.note` carries `db_column = "obs"`, so the star's contribution is `obs`. That makes a
-# `field_names`-based check wrong in BOTH directions, and this testset pins both — a check that
-# compared declared names would fail the first assertion and the second.
+# `"*"` claims the model's field names, which are what a wildcard row is keyed by (#441, #2080)
+# `Pn_dbc.note` carries `db_column = "obs"`, and the star is written out as `"Tb"."obs" as "note"`. So an alias `note`
+# collides and an alias `obs` does not. Until #2080 the star gave the row `obs`, and both answers were the other way round.
 # ─────────────────────────────────────────────────────────────────────────────
-@testset "the star is compared by physical column name (#441)" begin
+@testset "the star claims the field names (#441, #2080)" begin
   @test PN.Pn_dbc.field_names == ["id", "note", "qty"]
   @test [Models.field_db_column(PN.Pn_dbc.fields[f], f) for f in PN.Pn_dbc.field_names] ==
         ["id", "obs", "qty"]
 
-  # FALSE-NEGATIVE direction: `obs` is not a declared field name, but the star emits it — collision.
   @test_throws PormG.QueryBuildError inspect_query(
-    (() -> begin q = PN.Pn_dbc.objects; q.values("*", "obs" => "qty"); q end)(); connection = _PN_SL)
+    (() -> begin q = PN.Pn_dbc.objects; q.values("*", "note" => "qty"); q end)(); connection = _PN_SL)
 
-  # FALSE-POSITIVE direction: `note` IS a declared field name, but the star emits `obs`, so the
-  # output columns are id/obs/qty/note — all distinct, and the query is legal.
   sql = inspect_query(
-    (() -> begin q = PN.Pn_dbc.objects; q.values("*", "note" => "qty"); q end)(); connection = _PN_SL)[:sql_text]
-  @test occursin("\"Tb\".*", sql)
-  @test occursin("as \"note\"", sql)
+    (() -> begin q = PN.Pn_dbc.objects; q.values("*", "obs" => "qty"); q end)(); connection = _PN_SL)[:sql_text]
+  @test occursin("\"Tb\".\"obs\" as \"note\"", sql) && !occursin("\"Tb\".*", sql)
+  @test occursin("\"Tb\".\"qty\" as \"obs\"", sql)
 
   # A field with no db_column collides with the star under its own name.
   @test_throws PormG.QueryBuildError inspect_query(
